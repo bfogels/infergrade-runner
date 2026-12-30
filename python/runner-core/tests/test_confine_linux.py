@@ -659,7 +659,8 @@ results["rename inside"] = attempt(os.rename, os.path.join(scratch, "mine"), os.
     def test_a_move_into_another_folder_needs_landlock_version_2(self):
         """Linux 5.13 to 5.18 have Landlock version 1. There a confined command can move or link nothing into another
         folder, also not between two folders that it may write in: the kernel answers EXDEV, as for a move to another
-        disk. A caller that needs such a move there has to copy, as public_harness_sandbox.py does for the harness."""
+        disk. A caller that needs such a move there has to copy, as public_harness_sandbox.py does for the harness's
+        settings and for nothing else."""
         results = self.inside(
             """
 scratch = given["scratch"]

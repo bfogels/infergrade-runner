@@ -593,11 +593,11 @@ class PlaceTests(unittest.TestCase):
         return {"kind": kind, "before": ["confine", "--"], "env": {}, "cwd": self.work, "home": home, "work": self.work / "w", "replies": self.work / "replies.json",
                 "launcher": Path("/launcher.py"), "port": 8000, "copies": copies}
 
-    def test_the_trial_moves_a_file_the_way_the_harness_moves_its_settings_and_a_refusal_says_what_to_do(self):
-        """The first run on Ubuntu 22.04's own kernel asked every question and then graded nothing: the harness moves its settings from a folder
-        into the one above, and Landlock version 1 refuses that. The trial tried nothing of the kind."""
-        python, started = str(self.work / "harness/venv/bin/python"), []
-        refusal = "OSError: [Errno 18] Invalid cross-device link: '/w/tried-x/inner/settings' -> '/w/tried-x/settings'"
+    def test_the_trial_saves_settings_exactly_as_the_harness_does_and_a_refusal_says_what_to_do(self):
+        """The first run on Ubuntu 22.04's own kernel asked every LiveCodeBench question and then graded nothing: the harness moves its settings
+        from a folder into the one above, and Landlock version 1 refuses that. The trial tried nothing of the kind."""
+        python, started, configs = str(self.work / "harness/venv/bin/python"), [], str(self.work / "w/harness/configs")
+        refusal = "OSError: [Errno 18] Invalid cross-device link: '/w/harness/configs/.task-config-x/task_config.yaml' -> '/w/harness/configs/task_config.yaml'"
 
         def run(words, **_named):
             started.append(words)
@@ -606,36 +606,59 @@ class PlaceTests(unittest.TestCase):
                 self.assertRaises(lane.HarnessError) as refused:
             sandbox._try(self.place())
         said = str(refused.exception)
-        for words in ("does not let the harness move a file into the folder above it", refusal, "This kernel reports Landlock version 1",
+        for words in ("does not let the harness save its settings the way it does before it tests a program", refusal, "This kernel reports Landlock version 1",
                       "The container is the way on such a machine", "prepare --harness evalscope --livecodebench", "INFERGRADE_LIVECODEBENCH_SANDBOX=docker"):
             self.assertIn(words, said)
         for words in ("sysctl", "sudo", "apparmor_restrict", "kernel."):  # never an instruction to change the machine
             self.assertNotIn(words, said)
-        # First the benchmark's way of starting a program, as before. Then the move, started as a pass starts the harness: in the sandbox, by the launcher.
+        # First the benchmark's way of starting a program, as before. Then the settings, started as a pass starts the harness: in the sandbox, by the
+        # launcher, and in the folder where the harness of that pass will save its own.
         self.assertEqual(started[0], ["confine", "--", python, "-I", "-c", sandbox._CANARY])
-        self.assertEqual(started[1], ["confine", "--", python, "-I", "/launcher.py", str(self.work / "replies.json"), "8000", "--", python, "-I", "-c", sandbox._MOVE_TRIED, str(self.work / "w")])
-        # Where files are copied, the trial moves its file by the same lines that the harness will be started by.
+        self.assertEqual(started[1], ["confine", "--", python, "-I", "/launcher.py", str(self.work / "replies.json"), "8000", "--", python, "-I", "-c", sandbox._MOVE_TRIED, configs, "moved"])
+        # Where the settings are copied, the trial saves its own by the same lines that the harness will be started by, and checks their limits too.
         del started[:]
         with mock.patch.object(sandbox.subprocess, "run", side_effect=lambda words, **_named: started.append(words) or subprocess.CompletedProcess(words, 0, "", "")):
             sandbox._try(self.place(copies=True))
-        self.assertEqual(started[1][-3:], ["-c", sandbox._COPIES_INSTEAD + sandbox._MOVE_TRIED, str(self.work / "w")])
+        self.assertEqual(started[1][-4:], ["-c", sandbox._COPIES_INSTEAD + sandbox._MOVE_TRIED, configs, "copied"])
+        self.assertEqual(sandbox._settings_folder(self.place()), self.work / "w/harness/configs")
         # Another sandbox that refuses it is told the same, without words about Linux.
         with mock.patch.object(sandbox.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 0, "", ""), subprocess.CompletedProcess([], 1, "", "PermissionError")]), \
                 self.assertRaises(lane.HarnessError) as refused:
             sandbox._try(self.place("macos_sandbox_exec"))
-        self.assertIn("move a file into the folder above it", str(refused.exception))
+        self.assertIn("save its settings the way it does", str(refused.exception))
         self.assertNotIn("Landlock", str(refused.exception))
-        # A sandbox in which nothing starts is refused as before, and the move is not tried in it.
+        # A sandbox in which nothing starts is refused as before, and the settings are not tried in it.
         del started[:]
         with mock.patch.object(sandbox.subprocess, "run", side_effect=lambda words, **_named: started.append(words) or subprocess.CompletedProcess(words, 1, "", "no")), \
                 self.assertRaisesRegex(lane.HarnessError, "does not let the harness run programs"):
             sandbox._try(self.place())
         self.assertEqual(len(started), 1)
 
-    def test_the_trials_own_move_works_on_an_open_machine_and_leaves_nothing(self):
+    def trial(self, lines, word):
+        """The trial's own program on the open machine, in a pass's layout. (how it ended, what it said, what it left in the folder that a pass may write in)."""
+        work = self.work / "w"
+        work.mkdir(exist_ok=True)
+        done = subprocess.run([sys.executable, "-I", "-c", lines, str(work / "harness/configs"), word], capture_output=True, text=True, timeout=60)
+        return done.returncode, done.stderr.strip().splitlines()[-1:] if done.returncode else done.stderr, sorted(os.listdir(work))
+
+    def test_the_trials_own_program_passes_where_all_is_well_and_leaves_nothing(self):
+        # A kernel that moves files, without our lines and with them.
         for lines in (sandbox._MOVE_TRIED, sandbox._COPIES_INSTEAD + sandbox._MOVE_TRIED):
-            done = subprocess.run([sys.executable, "-I", "-c", lines, str(self.work)], capture_output=True, text=True, timeout=60)
-            self.assertEqual((done.returncode, done.stderr, os.listdir(self.work)), (0, "", []))
+            self.assertEqual(self.trial(lines, "moved"), (0, "", []))
+        # A kernel that moves nothing between folders (played by the test), with our lines: the settings are copied, and both limits of the copying hold.
+        code, said, left = self.trial(OLD_KERNEL + sandbox._COPIES_INSTEAD + sandbox._MOVE_TRIED, "copied")
+        self.assertEqual((code, left), (0, []), said)
+        self.assertEqual(len(re.findall(r"(?m)^infergrade: the kernel refused to move the harness's settings \S+ into their folder \(EXDEV\), so they were copied there and the original removed$", said)), 1)
+
+    def test_the_trials_own_program_fails_where_the_settings_cannot_be_saved_or_the_copying_does_more_than_that(self):
+        # That kernel without our lines, which is what Runner 0.4.4 had.
+        code, said, left = self.trial(OLD_KERNEL + sandbox._MOVE_TRIED, "moved")
+        self.assertEqual((code, left), (1, []))
+        self.assertIn("OSError: [Errno %d]" % errno.EXDEV, said[0])
+        # Lines that copy whatever the kernel will not move: the first control finds them.
+        self.assertEqual(self.trial(OLD_KERNEL + WIDE + sandbox._MOVE_TRIED, "copied"), (1, ["a move that is not of the harness's settings was not refused as the kernel refuses it"], []))
+        # Lines that copy only the settings, but onto the settings that are there: the second control finds what a copy that fails halfway leaves.
+        self.assertEqual(self.trial(OLD_KERNEL + ONTO_THE_TARGET + sandbox._MOVE_TRIED, "copied"), (1, ["a copy of the settings that failed halfway did not leave both files as they were"], []))
 
     def test_a_run_keeps_what_linux_own_sandbox_was_at_each_attempt(self):
         """The Landlock version that the kernel reported, and whether files were moved by the kernel or copied. Other sandboxes have nothing to say, and their runs keep their exact fields."""
@@ -1567,16 +1590,48 @@ import errno, os
 def _as_landlock_1(real):
     def move(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
         whole = [os.path.dirname(os.path.abspath(os.fsdecode(path))) for path in (src, dst)]
-        if src_dir_fd is None and dst_dir_fd is None and os.path.lexists(src) and os.path.isdir(whole[1]) and not os.path.samefile(*whole):
+        if os.path.lexists(src) and os.path.isdir(whole[1]) and not os.path.samefile(*whole):
             raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), os.fsdecode(src), None, os.fsdecode(dst))
         return real(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
     return move
 os.rename, os.replace = _as_landlock_1(os.rename), _as_landlock_1(os.replace)
 """
-# A stand-in for the harness that this test wrote. It saves its settings as EvalScope 1.16.0 does (config.py, dump_yaml): in a folder of their own, and then
-# moved into the folder above. It starts a process as the benchmark's runner starts a program's, and leaves the two logs that a pass takes.
+# Two ways of copying that the trial has to find. The first copies whatever the kernel will not move, which is what the first version of the
+# lines did. The second copies only the settings, but writes them straight onto the settings that are there.
+WIDE = """
+import errno, os, shutil
+def _wide(plain):
+    def move(src, dst, **named):
+        try:
+            return plain(src, dst, **named)
+        except OSError as refused:
+            if refused.errno != errno.EXDEV:
+                raise
+        shutil.copyfile(src, str(dst) + ".part")
+        plain(str(dst) + ".part", dst)
+        os.unlink(src)
+    return move
+os.rename, os.replace = _wide(os.rename), _wide(os.replace)
+"""
+ONTO_THE_TARGET = """
+import errno, os, shutil
+def _onto(plain):
+    def move(src, dst, **named):
+        try:
+            return plain(src, dst, **named)
+        except OSError as refused:
+            if refused.errno != errno.EXDEV or os.path.basename(src) != "task_config.yaml" or os.path.basename(os.path.dirname(dst)) != "configs":
+                raise
+        shutil.copyfile(src, dst)
+        os.unlink(src)
+    return move
+os.rename, os.replace = _onto(os.rename), _onto(os.replace)
+"""
+# A stand-in for the harness that this test wrote. It saves its settings as EvalScope 1.16.0 does (config.py, dump_yaml): in a temporary folder inside
+# `configs`, and then moved into `configs`. It moves another file between two other folders, which is nothing that the lane has to make work. It starts a
+# process as the benchmark's runner starts a program's, and leaves the two logs that a pass takes.
 STAND_IN = """
-import json, multiprocessing, os, sys, tempfile
+import errno, json, multiprocessing, os, sys, tempfile
 from pathlib import Path
 
 
@@ -1590,7 +1645,15 @@ if __name__ == "__main__":
     configs.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix=".task-config-", dir=str(configs)) as temporary:
         Path(temporary, "task_config.yaml").write_text("settings")
-        os.replace(os.path.join(temporary, "task_config.yaml"), str(configs / "task_config.yaml"))
+        os.replace(os.path.join(temporary, "task_config.yaml"), os.path.join(str(configs), "task_config.yaml"))
+    for folder in ("one", "two"):
+        (work / "other" / folder).mkdir(parents=True)
+    (work / "other/one/summary.txt").write_text("a summary")
+    try:
+        os.replace(str(work / "other/one/summary.txt"), str(work / "other/two/summary.txt"))
+        other = "moved"
+    except OSError as error:
+        other = errno.errorcode.get(error.errno)
     context = multiprocessing.get_context("spawn")
     manager = context.Manager()
     found = manager.list()
@@ -1598,6 +1661,7 @@ if __name__ == "__main__":
     process.start()
     process.join(60)
     row = {"index": 0, "settings": (configs / "task_config.yaml").read_text(), "left": sorted(os.listdir(str(configs))), "own_move_is_the_kernels": type(os.replace).__name__ == "builtin_function_or_method",
+           "another_move": [other, sorted(str(path.relative_to(work / "other")) for path in (work / "other").rglob("*.txt"))],
            "a_program_s_move_is_the_kernels": list(found), "argv": [Path(sys.argv[0]).name, *sys.argv[2:]], "name": __name__, "spec": __spec__.name, "package": __package__,
            "path": sys.path, "isolated": sys.flags.isolated, "main": sys.modules["__main__"].__spec__.name}
     for kind in ("predictions", "reviews"):
@@ -1615,107 +1679,196 @@ def harness_with_a_stand_in(home):
     return [str(home / "venv/bin/python"), "-I", "-m", "ig_stand_in"]
 
 
+def everything(top):
+    """Every file, folder and link below `top`, with what a file holds, what a link names, and a file's mode and time: to see that nothing changed."""
+    found = {}
+    for path in sorted(Path(top).rglob("*")):
+        held = os.lstat(path)
+        found[str(path.relative_to(top))] = ("link", os.readlink(path)) if path.is_symlink() else ("folder",) if path.is_dir() else (
+            "file", path.read_text(), stat.S_IMODE(held.st_mode), int(held.st_mtime), held.st_ino)
+    return found
+
+
 class CopiesInsteadTests(unittest.TestCase):
-    """The lines that start the harness where the kernel moves nothing between folders (Landlock version 1), with that kernel's answers played by the test."""
+    """The lines that start the harness where the kernel moves nothing between folders (Landlock version 1), with that kernel's answers played by the test.
+
+    They copy one thing: the harness's settings, from their temporary folder into the pass's own settings folder. Every other refusal stays the kernel's.
+    """
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.work = Path(temporary.name).resolve()
+        self.work = Path(temporary.name).resolve() / "work"
+        self.configs = self.work / "harness/configs"
+        self.configs.mkdir(parents=True)
 
-    def inside(self, body, kernel=OLD_KERNEL):
-        done = subprocess.run([sys.executable, "-I", "-c", kernel + sandbox._COPIES_INSTEAD + "import json\nfrom pathlib import Path\nresults = {}\n"
+    def settings(self, text="new settings", folder=".task-config-ab12", inside=None):
+        """New settings where the harness writes them: in a temporary folder inside `configs`."""
+        place = (inside or self.configs) / folder
+        place.mkdir(parents=True, exist_ok=True)
+        (place / "task_config.yaml").write_text(text)
+        return place / "task_config.yaml"
+
+    def inside(self, body, kernel=OLD_KERNEL, before=""):
+        """Run `body` after the lines, in a process that was told the pass's settings folder as the harness's process is. (what it noted, what the lines said)."""
+        done = subprocess.run([sys.executable, "-I", "-c", kernel + before + sandbox._COPIES_INSTEAD + "import json\nfrom pathlib import Path\nresults = {}\n"
                                "def attempt(action, *given, **named):\n    try:\n        action(*given, **named)\n    except BaseException as error:\n"
                                "        return type(error).__name__ + (':' + errno.errorcode.get(error.errno, '') if isinstance(error, OSError) else '')\n    return 'done'\n"
-                               + body + "\nprint(json.dumps(results))\n"], cwd=str(self.work), capture_output=True, text=True, timeout=60)
+                               + body + "\nprint(json.dumps(results))\n", str(self.configs)], cwd=str(self.work), capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr[-800:])
         return json.loads(done.stdout), done.stderr.splitlines()
 
-    def test_a_file_that_the_kernel_will_not_move_is_copied_whole_and_the_original_removed(self):
-        (self.work / "inner").mkdir()
-        (self.work / "inner/settings").write_text("as written")
-        os.chmod(self.work / "inner/settings", 0o640)
-        os.utime(self.work / "inner/settings", (1000000000, 1000000000))
-        (self.work / "old").write_text("to be replaced")
-        (self.work / "inner/new").write_text("the newer one")
-        (self.work / "inner/bytes").write_text("named in bytes")
-        (self.work / "inner/path").write_text("named as a path")
-        results, said = self.inside(
-            "results['replace'] = attempt(os.replace, 'inner/settings', 'settings')\n"
-            "results['onto another'] = attempt(os.replace, 'inner/new', 'old')\n"
-            "results['rename'] = attempt(os.rename, b'inner/bytes', b'bytes')\n"
-            "results['a path'] = attempt(os.replace, Path('inner/path'), Path('path'))\n")
-        self.assertEqual(results, {"replace": "done", "onto another": "done", "rename": "done", "a path": "done"})
-        self.assertEqual(sorted(os.listdir(self.work)), ["bytes", "inner", "old", "path", "settings"])  # and no copy under another name
-        self.assertEqual(os.listdir(self.work / "inner"), [])
-        found = os.stat(self.work / "settings")
-        self.assertEqual(((self.work / "settings").read_text(), stat.S_IMODE(found.st_mode), int(found.st_mtime)), ("as written", 0o640, 1000000000))
-        self.assertEqual(((self.work / "old").read_text(), (self.work / "bytes").read_text(), (self.work / "path").read_text()), ("the newer one", "named in bytes", "named as a path"))
-        # Each copy is said in the pass's log, and nothing else is.
-        self.assertEqual(said, ["infergrade: the kernel refused to move inner/%s to %s (EXDEV), so it was copied there and removed" % names
-                                for names in (("settings", "settings"), ("new", "old"), ("bytes", "bytes"), ("path", "path"))])
+    SAID = "infergrade: the kernel refused to move the harness's settings %s into their folder (EXDEV), so they were copied there and the original removed"
 
-    def test_only_where_the_kernel_answers_exdev_and_only_a_plain_file_named_by_its_path(self):
-        (self.work / "inner/folder").mkdir(parents=True)
-        (self.work / "inner/folder/file").write_text("in a folder")
-        (self.work / "inner/link").symlink_to("folder/file")
-        (self.work / "inner/by-descriptor").write_text("x")
-        (self.work / "same").write_text("stays in its folder")
-        (self.work / "inner/kept").write_text("kept")
-        (self.work / "taken").mkdir()
-        results, said = self.inside(
-            "results['in one folder'] = attempt(os.rename, 'same', 'renamed')\n"
-            "results['a folder'] = attempt(os.rename, 'inner/folder', 'folder')\n"
-            "results['a link'] = attempt(os.replace, 'inner/link', 'link')\n"
-            "here = os.open('.', os.O_RDONLY)\n"
-            "results['by a descriptor'] = attempt(os.rename, 'inner/by-descriptor', 'by-descriptor', src_dir_fd=here, dst_dir_fd=here)\n"
-            "results['nothing there'] = attempt(os.replace, 'inner/missing', 'missing')\n"
-            "results['no such folder'] = attempt(os.replace, 'inner/kept', 'nowhere/kept')\n"
-            "results['onto a folder'] = attempt(os.replace, 'inner/kept', 'taken')\n")
-        # A move inside one folder is the kernel's and is not copied. What is no plain file stays refused, as the kernel refused it. Every other error is the kernel's own.
-        self.assertEqual(results, {"in one folder": "done", "a folder": "OSError:EXDEV", "a link": "OSError:EXDEV", "by a descriptor": "done", "nothing there": "FileNotFoundError:ENOENT",
-                                   "no such folder": "FileNotFoundError:ENOENT", "onto a folder": "IsADirectoryError:EISDIR"})
-        self.assertEqual(sorted(os.listdir(self.work)), ["by-descriptor", "inner", "renamed", "taken"])
-        self.assertEqual(sorted(os.listdir(self.work / "inner")), ["folder", "kept", "link"])  # nothing was lost, and no half copy lies about
-        self.assertEqual((os.listdir(self.work / "taken"), (self.work / "inner/kept").read_text()), ([], "kept"))
-        self.assertEqual(said, ["infergrade: the kernel refused to move inner/%s to %s (EXDEV), and only a plain file named by its path is copied instead" % (name, name) for name in ("folder", "link")])
+    def test_the_harness_settings_are_copied_into_their_folder_whole_and_the_original_removed(self):
+        new = self.settings()
+        os.chmod(new, 0o640)
+        os.utime(new, (1000000000, 1000000000))
+        (self.configs / "task_config.yaml").write_text("the settings that were there")
+        results, said = self.inside("results['settings'] = attempt(os.replace, %r, %r)\n" % (str(new), str(self.configs / "task_config.yaml")))
+        self.assertEqual(results, {"settings": "done"})
+        found = os.stat(self.configs / "task_config.yaml")
+        self.assertEqual(((self.configs / "task_config.yaml").read_text(), stat.S_IMODE(found.st_mode), int(found.st_mtime)), ("new settings", 0o640, 1000000000))
+        # Nothing else is there: the original is gone, and no copy under another name.
+        self.assertEqual(sorted(str(path.relative_to(self.work)) for path in self.work.rglob("*")), ["harness", "harness/configs", "harness/configs/.task-config-ab12", "harness/configs/task_config.yaml"])
+        self.assertEqual(said, [self.SAID % new])
+        # However the same move is written: with `os.rename`, with names in bytes or as paths, from another folder, or through a link to the pass's folder.
+        (self.work.parent / "link").symlink_to(self.work)
+        through = self.work.parent / "link/harness/configs"
+        for number, move in enumerate(("os.rename(%r, %r)" % (str(self.settings("1", ".task-config-1")), str(self.configs / "task_config.yaml")),
+                                       "os.replace(%r, %r)" % (os.fsencode(self.settings("2", ".task-config-2")), os.fsencode(self.configs / "task_config.yaml")),
+                                       "os.replace(Path(%r), Path(%r))" % (str(self.settings("3", ".task-config-3")), str(self.configs / "task_config.yaml")),
+                                       "(os.chdir(%r), os.replace('.task-config-4/task_config.yaml', 'task_config.yaml'))" % str(self.settings("4", ".task-config-4").parent.parent),
+                                       "os.replace(%r, %r)" % (str(through / self.settings("5", ".task-config-5").parent.name / "task_config.yaml"), str(through / "task_config.yaml"))), 1):
+            with self.subTest(move=move):
+                results, said = self.inside("results['settings'] = attempt(lambda: %s)\n" % move)
+                self.assertEqual((results, (self.configs / "task_config.yaml").read_text(), len(said)), ({"settings": "done"}, str(number), 1), said)
+                self.assertEqual(sorted(path.name for path in self.configs.iterdir() if path.name.startswith(".copied")) + sorted(path.name for path in (self.configs / (".task-config-%d" % number)).iterdir()), [])
+
+    def test_every_other_move_is_refused_as_the_kernel_refuses_it_and_nothing_is_copied_or_removed(self):
+        """Two reviews' point: the first version of the lines copied whatever the kernel would not move, among it a row of grades onto another one."""
+        outside = self.work.parent / "outside"
+        for folder in ("one", "two", "harness/reviews/.new", "harness/logs/.task-config-ab12", "harness/configs/.task-config-ab12", "harness/configs/staging", "harness/configs/.task-config-deep/deeper",
+                       "harness/configs/.task-config-folder/task_config.yaml", "elsewhere/configs"):
+            (self.work / folder).mkdir(parents=True)
+        outside.mkdir()
+        for name, text in (("one/summary.txt", "a summary"), ("harness/reviews/.new/row.jsonl", "a new row"), ("harness/reviews/row.jsonl", "the row that is there"),
+                           ("harness/logs/.task-config-ab12/task_config.yaml", "settings of something else"), ("harness/logs/task_config.yaml", "the log's own"),
+                           ("harness/configs/.task-config-ab12/other.yaml", "another file"), ("harness/configs/.task-config-ab12/task_config.yaml", "new settings"),
+                           ("harness/configs/staging/task_config.yaml", "from a folder of another name"), ("harness/configs/.task-config-deep/deeper/task_config.yaml", "from too deep"),
+                           ("elsewhere/configs/task_config.yaml", "settings of another pass"), ("../outside/task_config.yaml", "from outside")):
+            (self.work / name).write_text(text)
+        (self.configs / ".task-config-link").symlink_to(outside)  # a link where the temporary folder would be
+        (self.configs / ".task-config-file").mkdir()
+        (self.configs / ".task-config-file/task_config.yaml").symlink_to(outside / "task_config.yaml")  # a link where the settings would be
+        configs = "harness/configs/"
+        moves = {"between two other folders": ("one/summary.txt", "two/summary.txt"),
+                 "a row onto the row that is there": ("harness/reviews/.new/row.jsonl", "harness/reviews/row.jsonl"),
+                 "the same names in another folder": ("harness/logs/.task-config-ab12/task_config.yaml", "harness/logs/task_config.yaml"),
+                 "another file from the temporary folder": (configs + ".task-config-ab12/other.yaml", configs + "other.yaml"),
+                 "the settings under another name": (configs + ".task-config-ab12/task_config.yaml", configs + "settings.yaml"),
+                 "the settings into another folder": (configs + ".task-config-ab12/task_config.yaml", "harness/logs/task_config.yaml"),
+                 "the settings into another pass's folder": (configs + ".task-config-ab12/task_config.yaml", "elsewhere/configs/task_config.yaml"),
+                 "from a folder of another name": (configs + "staging/task_config.yaml", configs + "task_config.yaml"),
+                 "from a folder below the temporary one": (configs + ".task-config-deep/deeper/task_config.yaml", configs + "task_config.yaml"),
+                 "from outside the settings folder": ("elsewhere/configs/task_config.yaml", configs + "task_config.yaml"),
+                 "through a link in place of the temporary folder": (configs + ".task-config-link/task_config.yaml", configs + "task_config.yaml"),
+                 "a link in place of the settings": (configs + ".task-config-file/task_config.yaml", configs + "task_config.yaml"),
+                 "a folder in place of the settings": (configs + ".task-config-folder/task_config.yaml", configs + "task_config.yaml"),
+                 "a whole folder": (configs + ".task-config-ab12", "one/.task-config-ab12")}
+        before = everything(self.work.parent)
+        results, said = self.inside("moves = %r\nfor name, (source, target) in moves.items():\n    results[name] = attempt(os.replace, source, target)\n"
+                                    "here = os.open('.', os.O_RDONLY)\n"
+                                    "results['named beside an open folder'] = attempt(os.replace, %r, %r, src_dir_fd=here, dst_dir_fd=here)\n"
+                                    "results['in one folder'] = attempt(os.rename, 'one/summary.txt', 'one/renamed.txt'); os.rename('one/renamed.txt', 'one/summary.txt')\n"
+                                    % (moves, str(self.configs / ".task-config-ab12/task_config.yaml"), str(self.configs / "task_config.yaml")))
+        self.assertEqual(results, {**{name: "OSError:EXDEV" for name in moves}, "named beside an open folder": "OSError:EXDEV", "in one folder": "done"})
+        self.assertEqual(everything(self.work.parent), before)  # every file where it was and as it was, and nothing new
+        self.assertEqual(said, [])
+        # Where the settings that are there are a folder or a link, the kernel's refusal stands too.
+        for kind in ("folder", "link"):
+            target = self.configs / "task_config.yaml"
+            target.mkdir() if kind == "folder" else target.symlink_to(outside / "task_config.yaml")
+            before = everything(self.work.parent)
+            results, said = self.inside("results['onto'] = attempt(os.replace, %r, %r)\n" % (str(self.configs / ".task-config-ab12/task_config.yaml"), str(target)))
+            self.assertEqual((results, said, everything(self.work.parent)), ({"onto": "OSError:EXDEV"}, [], before), kind)
+            target.rmdir() if kind == "folder" else target.unlink()
+
+    def test_a_copy_that_fails_leaves_the_settings_that_were_there_and_the_new_ones_as_they_were(self):
+        new, target = self.settings("new settings " * 8192), self.configs / "task_config.yaml"
+        target.write_text("the settings that were there")
+        move = "attempt(os.replace, %r, %r)" % (str(new), str(target))
+        before = everything(self.work)
+        # Halfway: the copy may not grow past 4096 bytes, and the new settings are longer.
+        results, said = self.inside("import resource\nsoft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)\nresource.setrlimit(resource.RLIMIT_FSIZE, (4096, hard))\n"
+                                    "results['halfway'] = %s\nresource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))\n" % move)
+        self.assertEqual((results, said, everything(self.work)), ({"halfway": "OSError:EFBIG"}, [], before))
+        # The copy is whole, and cannot be moved onto the settings that are there.
+        results, said = self.inside("results['not put in place'] = %s\n" % move, before=(
+            "def _no_place(real):\n    def move(src, dst, **named):\n        if os.path.basename(os.fsdecode(src)).startswith('.copied-'):\n            raise PermissionError(errno.EACCES, 'no', src)\n"
+            "        return real(src, dst, **named)\n    return move\nos.rename, os.replace = _no_place(os.rename), _no_place(os.replace)\n"))
+        self.assertEqual((results, said, everything(self.work)), ({"not put in place": "PermissionError:EACCES"}, [], before))
+        # The new settings are gone when the copy is about to read them: the settings that were there stay, and nothing else is left.
+        results, said = self.inside("results['gone'] = %s\n" % move, before=(
+            "def _gone(real):\n    def opened(path, flags, *given, **named):\n        if os.fsdecode(path) == %r:\n            os.unlink(path)\n        return real(path, flags, *given, **named)\n"
+            "    return opened\nos.open = _gone(os.open)\n" % str(new)))
+        self.assertEqual((results, said), ({"gone": "FileNotFoundError:ENOENT"}, []))
+        self.assertEqual(everything(self.work), {name: found for name, found in before.items() if name != str(new.relative_to(self.work))})
+
+    def test_settings_that_are_in_place_stay_there_if_the_original_cannot_be_removed(self):
+        """The one failure after which things are not as they were: the new settings are in place, whole, and the error is raised."""
+        new, target = self.settings(), self.configs / "task_config.yaml"
+        target.write_text("the settings that were there")
+        results, said = self.inside("results['kept'] = attempt(os.replace, %r, %r)\n" % (str(new), str(target)), before=(
+            "def _kept(real):\n    def unlink(path, **named):\n        if os.fsdecode(path) == %r:\n            raise PermissionError(errno.EPERM, 'no', path)\n        return real(path, **named)\n"
+            "    return unlink\nos.unlink = _kept(os.unlink)\n" % str(new)))
+        self.assertEqual((results, said, target.read_text(), new.read_text(), sorted(path.name for path in self.configs.iterdir())),
+                         ({"kept": "PermissionError:EPERM"}, [], "new settings", "new settings", [".task-config-ab12", "task_config.yaml"]))
 
     def test_on_a_kernel_that_moves_files_the_lines_change_nothing(self):
-        (self.work / "inner/folder").mkdir(parents=True)
-        (self.work / "inner/settings").write_text("as written")
-        before = os.stat(self.work / "inner/settings").st_ino
-        results, said = self.inside("results['file'] = attempt(os.replace, 'inner/settings', 'settings')\nresults['folder'] = attempt(os.rename, 'inner/folder', 'folder')\n", kernel="")
-        self.assertEqual((results, said, os.stat(self.work / "settings").st_ino), ({"file": "done", "folder": "done"}, [], before))  # the same file, moved and not copied
+        new = self.settings()
+        (self.work / "one").mkdir()
+        (self.work / "two").mkdir()
+        (self.work / "one/summary.txt").write_text("a summary")
+        before = os.stat(new).st_ino
+        results, said = self.inside("results['settings'] = attempt(os.replace, %r, %r)\nresults['another'] = attempt(os.rename, 'one/summary.txt', 'two/summary.txt')\n"
+                                    "results['a folder'] = attempt(os.rename, 'one', 'two/one')\n" % (str(new), str(self.configs / "task_config.yaml")), kernel="")
+        self.assertEqual((results, said, os.stat(self.configs / "task_config.yaml").st_ino), ({"settings": "done", "another": "done", "a folder": "done"}, [], before))  # the same file, moved and not copied
 
-    def test_only_the_lanes_own_way_of_starting_the_harness_is_taken(self):
-        python = "/h/venv/bin/python"
-        self.assertEqual(sandbox._start_copying([python, "-I", "-m", "evalscope.cli.cli", "eval", "--model", "m"]),
-                         [python, "-I", "-c", sandbox._COPIES_INSTEAD + sandbox._THEN_THE_HARNESS, "evalscope.cli.cli", "eval", "--model", "m"])
+    def test_only_the_lanes_own_way_of_starting_the_harness_is_taken_and_the_lines_are_told_the_pass_s_settings_folder(self):
+        python, configs = "/h/venv/bin/python", Path("/w/harness/configs")
+        self.assertEqual(sandbox._start_copying([python, "-I", "-m", "evalscope.cli.cli", "eval", "--model", "m"], configs),
+                         [python, "-I", "-c", sandbox._COPIES_INSTEAD + sandbox._THEN_THE_HARNESS, "/w/harness/configs", "evalscope.cli.cli", "eval", "--model", "m"])
         for other in ([python, "-I", "-c", "pass"], [python, "-m", "evalscope.cli.cli"], [python, "-I", "-m"], [python, "script.py"]):
             with self.assertRaisesRegex(lane.HarnessError, "not started as a Python module"):
-                sandbox._start_copying(other)
-        # The real command of a LiveCodeBench pass is of that form.
+                sandbox._start_copying(other, configs)
+        # The real command of a LiveCodeBench pass is of that form, and the folder that the lines are told is `configs` in the working folder that the command names.
         panel = lcb.part(lane.load_panel("livecodebench-v6-30-v1"), 0)
         request = {"protocol": "paired_v1", "model": {"label": "m"}, "server": {"model_name": "m"}, "limits": {"output_tokens_per_item": 256, "request_timeout_seconds": 30}}
-        command = lane.harness_command(Path("/h"), request, panel, "http://127.0.0.1:8000/v1", Path("/d"), Path("/w/harness"))
-        self.assertEqual(sandbox._start_copying(command)[4:], command[3:])
+        place = {"work": Path("/w")}
+        command = lane.harness_command(Path("/h"), request, panel, "http://127.0.0.1:8000/v1", Path("/d"), place["work"] / "harness")
+        started = sandbox._start_copying(command, sandbox._settings_folder(place))
+        self.assertEqual((started[4], started[5:]), (os.path.join(command[command.index("--work-dir") + 1], "configs"), command[3:]))
+        # The names that the lines look for are the ones EvalScope 1.16.0 uses (config.py, dump_yaml), and the lines are the same for every pass.
+        self.assertEqual((sandbox._SETTINGS, sandbox._TEMPORARY), ("task_config.yaml", ".task-config-"))
+        self.assertNotIn("/w/harness", sandbox._COPIES_INSTEAD)
 
     def test_the_harness_started_by_these_lines_is_the_main_program_as_python_m_starts_it(self):
         """What a program sees of how it was started, and what a process sees that it starts afresh, as the benchmark's runner starts a program's: that one has the kernel's own way of moving."""
         try:
-            command = harness_with_a_stand_in(self.work)
+            command = harness_with_a_stand_in(self.work.parent)
         except Exception as error:  # a Python without the means to make an environment
             self.skipTest("cannot make a Python environment here: %s" % error)
         seen = []
-        for name, words in (("plain", command), ("copying", sandbox._start_copying(command))):
-            done = subprocess.run([*words, str(self.work / name), "http://127.0.0.1:8000/v1"], cwd=str(self.work), capture_output=True, text=True, timeout=120)
+        for name, words in (("plain", command), ("copying", sandbox._start_copying(command, self.work.parent / "copying/configs"))):
+            done = subprocess.run([*words, str(self.work.parent / name), "http://127.0.0.1:8000/v1"], cwd=str(self.work), capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stderr[-800:])
-            seen.append(json.loads((self.work / name / "reviews/m/live_code_bench_v6.jsonl").read_text()))
+            seen.append(json.loads((self.work.parent / name / "reviews/m/live_code_bench_v6.jsonl").read_text()))
         plain, copying = seen
         self.assertEqual((plain["own_move_is_the_kernels"], copying["own_move_is_the_kernels"]), (True, False))
         self.assertEqual({key: value for key, value in copying.items() if key != "own_move_is_the_kernels"}, {key: value for key, value in plain.items() if key != "own_move_is_the_kernels"})
-        self.assertEqual((plain["name"], plain["spec"], plain["main"], plain["argv"], plain["isolated"], plain["a_program_s_move_is_the_kernels"], plain["settings"], plain["left"]),
-                         ("__main__", "ig_stand_in", "ig_stand_in", ["ig_stand_in.py", "http://127.0.0.1:8000/v1"], 1, [True], "settings", ["task_config.yaml"]))
+        self.assertEqual((plain["name"], plain["spec"], plain["main"], plain["argv"], plain["isolated"], plain["a_program_s_move_is_the_kernels"], plain["settings"], plain["left"], plain["another_move"]),
+                         ("__main__", "ig_stand_in", "ig_stand_in", ["ig_stand_in.py", "http://127.0.0.1:8000/v1"], 1, [True], "settings", ["task_config.yaml"], ["moved", ["two/summary.txt"]]))
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux's own sandbox: user namespaces and Landlock")
@@ -1778,6 +1931,8 @@ class LinuxPassTests(unittest.TestCase):
         rows = [json.loads(path.read_text()) for path in sorted((self.private / "harness").glob("*/reviews/m/live_code_bench_v6.jsonl"))]
         return reason, started.call_args.args[0], log, rows
 
+    COPIED = r"infergrade: the kernel refused to move the harness's settings \S+/work/harness/configs/\.task-config-\w+/task_config\.yaml into their folder \(EXDEV\), so they were copied there and the original removed"
+
     def test_a_pass_on_this_kernel(self):
         copies = self.abi == 1  # a machine with Linux 5.13 to 5.18 is the real thing
         moves = "copied_where_the_kernel_refuses" if copies else "moved_by_the_kernel"
@@ -1785,40 +1940,53 @@ class LinuxPassTests(unittest.TestCase):
         self.assertEqual(sandbox.verified(self.top, self.home)["sandbox"].get("moves_between_folders"), "copied_where_the_kernel_refuses" if copies else None)
         reason, command, log, rows = self.grade()
         self.assertIsNone(reason, log[-1200:])
-        self.assertEqual([(row["settings"], row["left"], row["own_move_is_the_kernels"], row["a_program_s_move_is_the_kernels"], row["name"], row["spec"]) for row in rows],
-                         [("settings", ["task_config.yaml"], not copies, [True], "__main__", "ig_stand_in")] * 2)
-        self.assertEqual((log.count("so it was copied there and removed"), command[command.index("--", command.index("--") + 1) + 2:][:2] == ["-I", "-m"]), (2 if copies else 0, not copies))
+        another = ["EXDEV", ["one/summary.txt"]] if copies else ["moved", ["two/summary.txt"]]  # a move that is not of the settings is the kernel's to make or to refuse
+        self.assertEqual([(row["settings"], row["left"], row["own_move_is_the_kernels"], row["another_move"], row["a_program_s_move_is_the_kernels"], row["name"], row["spec"]) for row in rows],
+                         [("settings", ["task_config.yaml"], not copies, another, [True], "__main__", "ig_stand_in")] * 2)
+        self.assertEqual((len(re.findall(self.COPIED, log)), command[command.index("--", command.index("--") + 1) + 2:][:2] == ["-I", "-m"]), (2 if copies else 0, not copies))
         self.assertEqual(sorted(os.listdir(self.private)), ["grading.log", "harness", "replies.jsonl"])
 
     def test_a_pass_where_the_kernel_moves_nothing_between_folders(self):
-        """Ubuntu 22.04 as shipped. The trial before the first question passes, the harness saves its settings, and each copy is in the pass's log."""
+        """Ubuntu 22.04 as shipped. The trial before the first LiveCodeBench question passes, the harness saves its settings, and each copy is in the pass's log."""
         self.as_version_1()
         self.assertEqual(sandbox.ready(self.home, self.private), {"kind": "linux_confine", "landlock_abi": 1, "moves_between_folders": "copied_where_the_kernel_refuses"})
         self.assertEqual(sandbox.verified(self.top, self.home)["sandbox"]["moves_between_folders"], "copied_where_the_kernel_refuses")
         reason, command, log, rows = self.grade()
         self.assertIsNone(reason, log[-1200:])
-        # The harness moved its settings by a copy. The process that it started afresh, as the benchmark's runner starts a program's, has the kernel's own way and nothing of ours.
-        self.assertEqual([(row["settings"], row["left"], row["own_move_is_the_kernels"], row["a_program_s_move_is_the_kernels"], row["name"], row["spec"], row["isolated"]) for row in rows],
-                         [("settings", ["task_config.yaml"], False, [True], "__main__", "ig_stand_in", 1)] * 2)
-        self.assertEqual(len(re.findall(r"infergrade: the kernel refused to move \S+/configs/\.task-config-\w+/task_config\.yaml to \S+/configs/task_config\.yaml \(EXDEV\), so it was copied there and removed", log)), 2)
+        # The harness's settings were copied into place. Its other move between two folders was refused by the kernel, and the file is where it was. The process that
+        # it started afresh, as the benchmark's runner starts a program's, has the kernel's own way and nothing of ours.
+        self.assertEqual([(row["settings"], row["left"], row["own_move_is_the_kernels"], row["another_move"], row["a_program_s_move_is_the_kernels"], row["name"], row["spec"], row["isolated"]) for row in rows],
+                         [("settings", ["task_config.yaml"], False, ["EXDEV", ["one/summary.txt"]], [True], "__main__", "ig_stand_in", 1)] * 2)
+        self.assertEqual((len(re.findall(self.COPIED, log)), log.count("infergrade:")), (2, 2))  # one copy for each problem, and nothing else was copied
         self.assertNotIn("Invalid cross-device link", log)
         self.assertEqual(sorted(os.listdir(self.private)), ["grading.log", "harness", "replies.jsonl"])
 
-    def test_without_the_copying_that_kernel_fails_every_problem_and_the_trial_says_so_before_anything_is_asked(self):
-        """What Runner 0.4.4 did there: every question was asked, and then no problem had a grade."""
+    def test_without_the_copying_that_kernel_fails_every_problem_and_the_trial_says_so_before_any_livecodebench_question(self):
+        """What Runner 0.4.4 did there: every LiveCodeBench question was asked, and then no problem had a grade."""
         self.as_version_1()
         with mock.patch.object(sandbox, "_copies", return_value=False):
             reason, _command, log, rows = None, None, "", []
-            with mock.patch.object(sandbox, "_try"):  # as before the trial moved a file
+            with mock.patch.object(sandbox, "_try"):  # as before the trial saved any settings
                 reason, _command, log, rows = self.grade()
             self.assertEqual((reason, rows), ("grading_failed", []))
             self.assertEqual(log.count("OSError: [Errno 18] Invalid cross-device link"), 2)
             # Now the trial finds it, and names the kernel's word and the other way.
             with self.assertRaises(lane.HarnessError) as refused:
                 sandbox.ready(self.home, self.private)
-            for words in ("does not let the harness move a file into the folder above it", "Invalid cross-device link", "This kernel reports Landlock version 1", "INFERGRADE_LIVECODEBENCH_SANDBOX=docker"):
+            for words in ("does not let the harness save its settings the way it does", "Invalid cross-device link", "This kernel reports Landlock version 1", "INFERGRADE_LIVECODEBENCH_SANDBOX=docker"):
                 self.assertIn(words, str(refused.exception))
         self.assertEqual(sorted(os.listdir(self.private)), ["grading.log", "replies.jsonl"])
+
+    def test_the_trial_refuses_copying_that_does_more_than_save_the_settings_or_that_harms_them(self):
+        """In the real sandbox held to version 1: lines that copy whatever the kernel will not move, and lines that write onto the settings that are there."""
+        self.as_version_1()
+        for lines, said in ((WIDE, "a move that is not of the harness's settings was not refused as the kernel refuses it"),
+                            (ONTO_THE_TARGET, "a copy of the settings that failed halfway did not leave both files as they were")):
+            with self.subTest(said=said), mock.patch.object(sandbox, "_COPIES_INSTEAD", lines), self.assertRaises(lane.HarnessError) as refused:
+                sandbox.ready(self.home, self.private)
+            self.assertIn(said, str(refused.exception))
+            self.assertIn("INFERGRADE_LIVECODEBENCH_SANDBOX=docker", str(refused.exception))
+            self.assertEqual(sorted(os.listdir(self.private)), ["replies.jsonl"])
 
 
 class RepeatingServerTests(unittest.TestCase):

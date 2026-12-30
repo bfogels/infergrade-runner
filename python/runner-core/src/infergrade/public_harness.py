@@ -162,8 +162,8 @@ _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _LOOPBACK = {"127.0.0.1", "localhost"}
 _VLLM = "managed_vllm"  # the pinned container. Its code builds on this module, so it is imported where it is used
 # Matched against running programs, not against text that merely mentions them.
-# `replay_and_grade` starts the harness for LiveCodeBench's programs. Where Linux's own sandbox copies files that the kernel will not move,
-# the harness under it is started by `python -c`, which names no module (public_harness_sandbox._start_copying).
+# `replay_and_grade` starts the harness for LiveCodeBench's programs. Where Linux's own sandbox copies the harness's settings because the kernel
+# will not move them, the harness under it is started by `python -c`, which names no module (public_harness_sandbox._start_copying).
 _BENCHMARKS = {"llama-bench", "llama-batched-bench", "llama-perplexity", "harbor", "evalscope", "inspect", "inspect_ai", "aiperf", "replay_and_grade"}
 _SERVERS = {"llama", "llama-server", "llama-cli", "llama-completion", "vllm", "sglang", "mlx_lm"}
 _ANSWERED = ("stop", "max_tokens")  # any other stop reason is not a model's finished reply
@@ -2271,7 +2271,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if lent:
         lent.joins()
     tried = None
-    if confined:  # before anything is asked: a machine whose sandbox cannot run the harness would only find out after every reply
+    if confined:  # before anything of this benchmark is asked: a machine whose sandbox cannot run the harness would only find out after every reply
         tried = sandbox.ready(home, private)
     if panel["harness"] == "evalscope":
         _write_dataset(home, private / "dataset", panel, rows)
