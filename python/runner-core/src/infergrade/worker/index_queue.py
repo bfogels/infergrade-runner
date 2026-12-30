@@ -12,10 +12,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, Mapping, Optional
 
 from infergrade import capability_index_job as index_job
-from infergrade import cleanup_hold, experimental_jobs, transport
+from infergrade import experimental_jobs, transport
 from infergrade import public_harness as lane
 from infergrade.admission import claim_admission
 
+from .hold import Hold
 from .status import RunnerStatus
 
 IDLE_SECONDS = 15.0  # between two looks at a queue with nothing for this machine, as the separate worker's
@@ -69,12 +70,15 @@ class _Queue(experimental_jobs.Queue):
 class IndexJobs:
     """One look at a time at the experimental queue. No answer of it, and no fault on this side, ends the listener."""
 
-    def __init__(self, api_url: str, api_token: Optional[str], state: Path, files: Optional[Path], say: Callable[[str], None]) -> None:
+    def __init__(self, api_url: str, api_token: Optional[str], state: Path, files: Path, say: Callable[[str], None], own_files: bool = False) -> None:
+        """`own_files`: the folder for models is Runner's own, which is made where it is missing. One that a person chose never is."""
         self.state, self.api_url, self.say = state, api_url, say
         self.seldom = experimental_jobs.Seldom(say)
         self.machine = index_job.Machine(files, True)
+        self.own_files = own_files
         self.disk: Optional[int] = None  # the one that the folder for models was on when it was first used
         self.queue = _Queue(self, api_url, api_token)
+        self.hold = Hold(state, say, self.queue)
         self.working = threading.Event()  # a job was taken and is not finished
         self.finish_only = self.had_claim = self.announced = False
         self.next_look = self.checked_until = 0.0
@@ -84,9 +88,6 @@ class IndexJobs:
         """Whether a job is not settled yet: Runner was killed during it, or the Hub has not confirmed how it ended."""
         return (self.state / "claim.json").is_file()
 
-    def on_hold(self) -> bool:
-        return cleanup_hold.present(self.state, lane.default_cache())
-
     def begin(self) -> None:
         """At the start and before any job: what an index job does here and who sees its result, or why there are none."""
         with contextlib.suppress(RuntimeError, OSError, ValueError, KeyError, TypeError):  # the first turn meets it again and says it
@@ -94,23 +95,24 @@ class IndexJobs:
 
     def turn(self, runner: RunnerStatus) -> Dict[str, Any]:
         """Take and finish at most one job. {"claimed": whether one ended here, "completed": whether with a result, "stop": whether a person asked to stop}."""
-        if time.monotonic() < self.next_look:
+        self.had_claim, held = self.has_claim(), self.hold.on()
+        if held and (self.queue.left is not None or not self.had_claim) or time.monotonic() < self.next_look:
             return {}
-        self.had_claim = self.has_claim()
         try:
-            can_run = self._can_run()
-            away = can_run and self._folder_is_away()
-            self.finish_only = away or not can_run
-            if self.finish_only and not self.had_claim:
-                return self._wait(WAIT_SECONDS if away else RARELY_SECONDS)
+            if held:  # the Hub may not have heard yet how that job ended. Nothing else is done, and what this machine can run does not matter
+                self.finish_only = True
+            else:
+                can_run = self._can_run()
+                away = can_run and self._folder_is_away()
+                self.finish_only = away or not can_run
+                if self.finish_only and not self.had_claim:
+                    return self._wait(WAIT_SECONDS if away else RARELY_SECONDS)
             with self._presence(runner):
                 outcome = experimental_jobs.work_once(self.queue, {}, self.state, lane.default_cache(), self.say, None, self.machine)
         except _Held:
             self._drop_unsent_claim()
             return self._wait(WAIT_SECONDS)
-        except experimental_jobs.OnHold as error:
-            self.seldom(str(error))
-            self.said = cleanup_hold.REASON  # so that its end is said too
+        except experimental_jobs.OnHold:
             return self._wait(WAIT_SECONDS)
         except (experimental_jobs.Refused, transport.RunnerTokenInvalidError) as error:
             self._drop_unsent_claim()
@@ -138,11 +140,10 @@ class IndexJobs:
         """Whether the folder for models is gone, as with a drive that was taken out. A folder of its name on another disk is not it: a model
         written there would fill the wrong one."""
         files = self.machine.files
-        if files is None:
-            return False
         with contextlib.suppress(OSError):
             if self.disk is None:
-                files.mkdir(parents=True, exist_ok=True)
+                if self.own_files:
+                    files.mkdir(parents=True, exist_ok=True)
                 self.disk = files.stat().st_dev
             if files.is_dir() and files.stat().st_dev == self.disk:
                 return False

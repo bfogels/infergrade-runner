@@ -162,7 +162,7 @@ Start a long-lived local runner that listens for Hub-backed local jobs.
 | `--simulate` |  | Use simulated execution when the local runner claims jobs. Takes no capability index job. |
 | `--capability-index` |  | The default: also take capability index jobs, one job of either kind at a time. This machine downloads the model that a job names, a pinned server and the benchmark tools, and sends each finished run to the Hub. |
 | `--no-capability-index` |  | Take ordinary jobs only. |
-| `--files` | `DIR` | Folder for the models and servers that capability index jobs download. Default: ~/.cache/infergrade/capability-index |
+| `--files` | `DIR` | Folder for the models and servers that capability index jobs download. It has to be there already. Default: ~/.cache/infergrade/capability-index, which is made |
 | `--state` | `DIR` | Folder for capability index jobs and their results. Default: ~/.infergrade/experimental-jobs |
 | `--json` |  | Print the final machine-readable worker summary. |
 | `--api-token` | `API_TOKEN` | Optional Hub/API token. Falls back to INFERGRADE_HUB_TOKEN, then INFERGRADE_API_TOKEN, then a paired local runner profile if unset. |
@@ -761,7 +761,7 @@ Experimental: run typed benchmark jobs queued by the paired Hub.
 | `--only-ready` |  | Offer the Hub only setups that Runner starts itself and benchmarks that are prepared. Looked up again before each job. |
 | `--once` |  | Run at most one job, then stop. |
 | `--poll-seconds` | `POLL_SECONDS` |  |
-| `--clear-hold` |  | Run no job. End the hold after a program that a model wrote may have been left running. Check and end what the worker named first. |
+| `--clear-hold` | `HOLD` | Run no job. End the hold after a program that a model wrote may have been left running. Check and end what the worker named first. With the name that the worker gave the hold, only that one ends: if anything was added since, nothing does. |
 
 ## `infergrade experimental-setup`
 

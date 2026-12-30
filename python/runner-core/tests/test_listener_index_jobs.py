@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ import unittest
 from unittest import mock
 
 from infergrade import admission, capability_index_job as index_job, cleanup_hold, cli, experimental_jobs as jobs, llama_cpp_builds, public_harness as lane, transport
-from infergrade.worker import index_queue, listener
+from infergrade.worker import hold, index_queue, listener
 from test_capability_index_job import RealRunHere, index
 from test_experimental_jobs import FakeHub
 from candidate_16_is_current import setUpModule, tearDownModule  # noqa: F401 - as the module that the stand-ins are from
@@ -27,6 +28,59 @@ API, TOKEN = "http://127.0.0.1:1", "made-up-token"
 
 class Killed(BaseException):
     """As a kill would end the process: nothing after it runs."""
+
+
+class OneIdentity(unittest.TestCase):
+    """`start` settles one Hub, machine and token before it starts any program, and keeps the tokens from all of them."""
+
+    PAIRED = {"api_url": "https://hub.invalid", "access_token": "the-pairings-token", "runner_id": "runner_paired"}
+    TOKENS = ("INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN")
+
+    def start(self, *words, saved=PAIRED, **environment):
+        """(what the setup saw of the tokens, the loop's arguments), or the words of a refusal."""
+        seen, loop = [], mock.Mock(return_value={})
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"INFERGRADE_CONFIG_DIR": folder}), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(cli, "run_worker_loop", loop), mock.patch.object(cli, "prepare_native_listener_runtime", lambda **_: seen.append([name for name in self.TOKENS if name in os.environ])):
+            for name in self.TOKENS:
+                os.environ.pop(name, None)
+            os.environ.update(environment)
+            if saved:
+                (Path(folder) / "runner_profile.json").write_text(json.dumps(saved))
+            try:
+                cli.main(["start", "--execution-mode", "local_native", *words])
+            except SystemExit as refused:
+                self.assertEqual((seen, loop.call_count), ([], 0))  # refused before anything was prepared
+                return str(refused)
+        return seen, loop.call_args.kwargs
+
+    def same(self, found, url, token, worker_id):
+        seen, given = found
+        self.assertEqual(seen, [[]])  # what the setup starts finds no token
+        self.assertEqual((given["api_url"], given["api_token"], given["worker_id"], given["run_token"]), (url, token, worker_id, None))
+        self.assertEqual((given["index_jobs"].queue.api_url, given["index_jobs"].queue.api_token), (url, token))
+
+    def test_both_queues_get_the_one_pairing(self):
+        self.same(self.start(), "https://hub.invalid", "the-pairings-token", "runner_paired")
+        self.same(self.start("--api-token", "given"), "https://hub.invalid", "given", "runner_paired")
+        self.same(self.start("--worker-id", "w", INFERGRADE_HUB_TOKEN="the-apps", INFERGRADE_API_TOKEN="older"), "https://hub.invalid", "the-apps", "w")
+        self.same(self.start("--api-token", "given", INFERGRADE_HUB_TOKEN="the-apps"), "https://hub.invalid", "given", "runner_paired")
+
+    def test_a_token_for_one_run_is_refused_before_anything_starts(self):
+        for words, environment in (((), {}), (("--api-token", "given"), {}), ((), {"INFERGRADE_HUB_TOKEN": "the-apps"})):
+            with self.subTest(words=words, environment=environment):
+                said = self.start(*words, INFERGRADE_RUN_TOKEN="a-run", **environment)
+                self.assertIn("INFERGRADE_RUN_TOKEN is set", said)
+                self.assertNotIn("a-run ", said)
+        self.same(self.start(INFERGRADE_RUN_TOKEN="the-pairings-token"), "https://hub.invalid", "the-pairings-token", "runner_paired")
+
+    def test_another_hub_gets_neither_the_saved_token_nor_the_saved_id(self):
+        self.assertIn("sent nowhere else", self.start("--api-url", "https://other.invalid"))
+        self.same(self.start("--api-url", "https://other.invalid", "--api-token", "for-the-other"), "https://other.invalid", "for-the-other", None)
+        self.same(self.start("--api-url", "https://other.invalid", "--api-token", "for-the-other", "--worker-id", "w"), "https://other.invalid", "for-the-other", "w")
+
+    def test_ordinary_jobs_only_reads_the_environment_as_before(self):
+        seen, given = self.start("--no-capability-index", INFERGRADE_RUN_TOKEN="a-run", INFERGRADE_HUB_TOKEN="the-apps")
+        self.assertEqual((seen, given["api_token"], "index_jobs" in given), ([["INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN"]], "the-apps", False))
 
 
 class ListenerTests(RealRunHere):
@@ -129,7 +183,8 @@ class ListenerTests(RealRunHere):
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["start", "--api-url", API, "--execution-mode", "local_native", "--worker-id", "w", "--no-capability-index"]), 0)
             self.assertEqual(os.environ["INFERGRADE_HUB_TOKEN"], TOKEN)
-        self.assertEqual(set(loop.call_args.kwargs), {"api_url", "execution_mode", "worker_id", "hostname", "api_token", "run_token", "simulate", "poll_interval_seconds", "max_jobs", "emit_progress"})
+        self.assertFalse(loop.call_args.kwargs["hold"].on())
+        self.assertEqual(set(loop.call_args.kwargs), {"hold", "api_url", "execution_mode", "worker_id", "hostname", "api_token", "run_token", "simulate", "poll_interval_seconds", "max_jobs", "emit_progress"})
 
     def test_the_command_gives_the_loop_the_folders_and_keeps_tokens_from_the_programs_it_starts(self):
         loop = mock.Mock(return_value={})
@@ -147,12 +202,10 @@ class ListenerTests(RealRunHere):
         loop, folders = mock.Mock(return_value={}), (Path.home() / ".cache/infergrade/capability-index", Path.home() / ".infergrade/experimental-jobs")
         line = ["start", "--api-url", API, "--execution-mode", "local_native", "--worker-id", "w"]
         with mock.patch.object(cli, "run_worker_loop", loop), mock.patch.object(cli, "prepare_native_listener_runtime"), contextlib.redirect_stdout(io.StringIO()), \
-                mock.patch.dict(os.environ, {"INFERGRADE_HUB_TOKEN": TOKEN, "INFERGRADE_RUN_TOKEN": "a-run"}):
+                mock.patch.dict(os.environ, {"INFERGRADE_HUB_TOKEN": TOKEN}):
             cli.main(line)
             made = loop.call_args.kwargs["index_jobs"]
-            self.assertEqual((made.machine.files, made.state), (folders[0].resolve(), folders[1]))
-            # The listener keeps the run token that it took out of the environment, for jobs of both kinds.
-            self.assertEqual((loop.call_args.kwargs["run_token"], made.queue.api_token, "INFERGRADE_RUN_TOKEN" in os.environ), ("a-run", "a-run", False))
+            self.assertEqual((made.machine.files, made.state, made.own_files), (folders[0].resolve(), folders[1], True))
             cli.main([*line, "--capability-index"])  # what already passes it goes on
             self.assertEqual(loop.call_args.kwargs["index_jobs"].machine, made.machine)
             self.assertFalse(folders[0].exists())  # nothing is made before a job can be taken
@@ -196,7 +249,9 @@ class ListenerTests(RealRunHere):
     def test_a_folder_that_cannot_be_made_costs_the_index_jobs_and_not_the_listener(self):
         self.files, self.ordinary = self.work / "a file" / "models", [{"run_id": "run_1"}]
         (self.work / "a file").write_text("no folder")
-        self.assertEqual(self.listen(self.index_jobs()), "stopped")
+        made = self.index_jobs()
+        made.own_files = True
+        self.assertEqual(self.listen(made), "stopped")
         self.assertEqual((self.order.count("ordinary ran"), self.hub.calls), (1, []))
         self.assertTrue([line for line in self.said if line.startswith(index_queue.NONE_TAKEN + "the folder for models is not there")])
 
@@ -308,9 +363,134 @@ class ListenerTests(RealRunHere):
         made = self.index_jobs()
         self.listen(made)
         cleanup_hold.clear(self.work / "state", lane.default_cache())
-        self.assertNotIn(index_queue.TAKEN_AGAIN, self.said)
+        self.assertNotIn(hold.ENDED, self.said)
         self.assertEqual(self.listen(made, max_jobs=2)["completed_jobs"], 2)  # the ordinary ones: the index job had failed
-        self.assertIn(index_queue.TAKEN_AGAIN, self.said)
+        self.assertEqual(self.said.count(hold.ENDED), 1)
+
+    def leaves_a_program(self):
+        def left(component):
+            raise lane.CleanupUnconfirmed("the program of problem a left 1 process(es) running: PID 54321", [54321])
+        self.during, self.ordinary = left, [{"run_id": "run_%d" % at} for at in range(4)]
+
+    def test_a_hold_that_no_disk_takes_still_holds_both_queues_until_it_is_written_and_a_person_has_looked(self):
+        self.leaves_a_program()
+        with mock.patch.object(cleanup_hold, "write_json_atomic", side_effect=OSError(28, "full")), mock.patch.object(jobs, "write_json_atomic", side_effect=lambda path, *given, **named: (
+                (_ for _ in ()).throw(OSError(28, "full")) if str(path).endswith("failed.json") else lane.write_json_atomic(path, *given, **named))):
+            made = self.index_jobs()
+            self.assertEqual(self.listen(made), "stopped")
+            self.assertEqual((self.hub.status, self.order.count("ordinary ran"), self.sleeps), ("failed", 1, 3))  # the one before it
+            self.assertFalse(cleanup_hold.present(self.work / "state", lane.default_cache()))
+            asked = self.order.count("index claim")
+            self.assertEqual(self.listen(made), "stopped")
+            self.assertEqual((self.order.count("ordinary ran"), self.order.count("index claim")), (1, asked))
+            self.assertEqual(jobs.clear_hold(self.work / "state", lane.default_cache()), 0)  # there is nothing that a person could end yet
+            self.assertEqual(self.listen(made), "stopped")
+            self.assertEqual(self.order.count("ordinary ran"), 1)
+        self.assertTrue([line for line in self.said if "could not be written to the disk. Free some room" in line and "PID 54321" in line])
+        self.assertEqual(self.listen(made), "stopped")  # there is room again: now it is written, and still holds
+        self.assertEqual((self.order.count("ordinary ran"), cleanup_hold.present(self.work / "state", lane.default_cache()), made.queue.left), (1, True, None))
+        cleanup_hold.clear(self.work / "state", lane.default_cache())
+        self.assertEqual(self.listen(made, max_jobs=2)["completed_jobs"], 2)
+
+    def test_one_of_the_two_files_is_enough_and_losing_either_one_is_not(self):
+        for gone in (self.work / "state", lane.default_cache()):
+            with self.subTest(gone=gone.name):
+                self.hub.status, self.order[:] = "queued", []
+                self.leaves_a_program()
+                keep = cleanup_hold._files
+                with mock.patch.object(cleanup_hold, "write_json_atomic", side_effect=lambda path, *given, **named: (
+                        (_ for _ in ()).throw(OSError(28, "full")) if str(path).startswith(str(gone.resolve())) else lane.write_json_atomic(path, *given, **named))):
+                    made = self.index_jobs()
+                    self.assertEqual(self.listen(made), "stopped")
+                self.assertEqual(sum(path.exists() for path in keep(self.work / "state", lane.default_cache())), 1)
+                self.assertEqual(self.listen(self.index_jobs()), "stopped")  # also after a restart
+                self.assertEqual(self.order.count("ordinary ran"), 1)
+                cleanup_hold.clear(self.work / "state", lane.default_cache())
+                self.hub.claim_id = None
+                for path in (self.work / "state").glob("job-*"):
+                    path.rename(self.work / ("done-%s" % gone.name))
+
+    def test_what_fails_while_the_job_is_settled_ends_no_hold(self):
+        for fault in (OSError(28, "full"), jobs.Unreachable("the answer was lost")):
+            with self.subTest(fault=type(fault).__name__):
+                self.leaves_a_program()
+                made, call = self.index_jobs(), None
+                call = made.queue.call
+
+                def lost(path, payload, call=call, fault=fault):
+                    answer = call(path, payload)
+                    if path.endswith("/fail"):  # the Hub has it, and its answer does not arrive
+                        raise fault
+                    return answer
+                made.queue.call = lost
+                self.assertEqual(self.listen(made), "stopped")
+                self.assertEqual((self.hub.status, self.order.count("ordinary ran"), (self.work / "state/claim.json").exists()), ("failed", 1, True), self.said)
+                made.queue.call = call
+                self.assertEqual(self.listen(made), "stopped")
+                self.assertEqual((self.order.count("ordinary ran"), (self.work / "state/claim.json").exists()), (1, False))  # told again, and held
+                cleanup_hold.clear(self.work / "state", lane.default_cache())
+                self.hub.status, self.hub.claim_id = "queued", None
+                del self.order[:]
+                for path in (self.work / "state").glob("job-*"):
+                    path.rename(self.work / ("done-%s" % type(fault).__name__))
+
+    def test_an_ending_that_fails_in_the_run_around_it_is_still_known(self):
+        self.leaves_a_program()
+        kept = jobs._kept_alive
+
+        @contextlib.contextmanager
+        def breaks(*given, **named):
+            try:
+                with kept(*given, **named):
+                    yield
+            finally:
+                raise BrokenPipeError("nobody reads this any more")
+        with mock.patch.object(jobs, "_kept_alive", breaks):
+            self.assertEqual(self.listen(self.index_jobs()), "stopped")
+        self.assertEqual((self.order.count("ordinary ran"), cleanup_hold.present(self.work / "state", lane.default_cache())), (1, True))
+
+    def test_a_restart_that_finds_only_the_jobs_own_note_holds_again(self):
+        self.leaves_a_program()
+        with mock.patch.object(jobs.Queue, "settle", return_value=False):
+            self.listen(self.index_jobs())
+        for path in cleanup_hold._files(self.work / "state", lane.default_cache()):
+            path.unlink()  # as if neither had been written
+        self.hub.status = "claimed"
+        self.assertEqual(self.listen(self.index_jobs()), "stopped")
+        self.assertEqual((self.order.count("ordinary ran"), cleanup_hold.present(self.work / "state", lane.default_cache())), (1, True))
+
+    def test_a_hold_is_seen_and_said_without_index_jobs_and_without_the_folder_for_models(self):
+        self.addCleanup(cleanup_hold.clear, self.work / "state", lane.default_cache())
+        for state, cache in ((self.work / "state", self.work / "elsewhere"), (self.work / "elsewhere", lane.default_cache())):  # only in one of the two places
+            cleanup_hold.write(state, cache, "job-00000009", "9" * 32, "left", [54321])
+            for path in cleanup_hold._files(self.work / "elsewhere", self.work / "elsewhere"):
+                path.unlink()
+            for index_too in (True, False):
+                with self.subTest(state=state.name, index_too=index_too):
+                    self.ordinary = [{"run_id": "run_1"}]
+                    del self.said[:], self.order[:]
+                    more = {}
+                    if index_too:
+                        self.files.rename(self.work / "taken out")
+                    else:
+                        more["hold"] = hold.Hold(self.work / "state", self.said.append)
+                    self.assertEqual(self.listen(self.index_jobs() if index_too else None, **more), "stopped")
+                    self.assertEqual((self.order, len([line for line in self.said if "Check and end PID 54321 first" in line])), ([], 1), self.said)
+                    if index_too:
+                        self.assertFalse(self.files.exists())
+                        (self.work / "taken out").rename(self.files)
+            cleanup_hold.clear(self.work / "state", lane.default_cache())
+        self.assertEqual(self.listen(None, max_jobs=1, hold=hold.Hold(self.work / "state", self.said.append))["completed_jobs"], 1)  # none, and ordinary jobs go on
+
+    def test_a_folder_that_a_person_chose_is_never_made(self):
+        self.files.rename(self.work / "moved")
+        self.ordinary = [{"run_id": "run_1"}]
+        self.assertEqual(self.listen(self.index_jobs()), "stopped")
+        self.assertEqual((self.files.exists(), self.order.count("ordinary ran"), self.hub.calls), (False, 1, []))
+        own = self.index_jobs()
+        own.own_files = True
+        self.assertFalse(own._folder_is_away())
+        self.assertTrue(self.files.is_dir())
 
     def test_ctrl_c_gives_the_index_job_back_and_ends_the_listener(self):
         self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))

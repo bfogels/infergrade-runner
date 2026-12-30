@@ -59,7 +59,7 @@ needed. What to know first, which it also prints each time it starts:
 | Option | Use |
 |---|---|
 | `--no-capability-index` | Take ordinary jobs only |
-| `--files <folder>` | Another folder for the models and servers. Default: `~/.cache/infergrade/capability-index` |
+| `--files <folder>` | Another folder for the models and servers, which has to be there. Default: `~/.cache/infergrade/capability-index`, which Runner makes |
 | `--state <folder>` | Another folder for the jobs and their results. Default: `~/.infergrade/experimental-jobs` |
 
 `--once`, `--autopilot` and `--simulate` take no index job.
@@ -67,7 +67,9 @@ needed. What to know first, which it also prints each time it starts:
 - What holds for the [separate worker](#experimental-jobs) holds here too: Ctrl-C gives the job back, a killed job continues from
   the same `--state` folder, and a finished result is kept until the Hub has it. Use one of the two, not both, on one `--state` folder.
 - If a program that the model wrote may still be running, the listener stays connected and takes **no job of either kind** until you
-  have checked and ended the hold.
+  have checked and ended the hold with the command that it prints. That ends only what it named: if anything was added since, the hold stays and
+  is shown again. With `--no-capability-index` a hold counts too.
+- Both queues are asked as the one machine that you paired. `start` refuses to begin while `INFERGRADE_RUN_TOKEN` is set, which is for one run.
 - If the Hub does not give index jobs to your account, if there is no pinned server for this machine, or if there is no Python that
   the benchmark tools can use, the listener says so once, goes on with ordinary jobs, and looks again every 30 minutes.
 - If the folder for models goes away, as with a drive that you take out, no index job is taken and nothing is written in its place.
@@ -148,7 +150,7 @@ Add `--capability-index` to `experimental-setup` to allow the index for that mod
 | You cancel on the Hub | The run stops within about 15 seconds |
 | The machine is busy | The worker waits, or gives the job back |
 | Memory has no room for the model | An index job that has asked nothing yet fails with `memory estimate exceeded available budget, run not attempted`. One that has begun goes back to the queue and continues when there is room. Neither says that the file cannot run here |
-| A program that the model wrote may still be running | The job fails and the machine takes no more jobs. Check and end the processes it names, then run `infergrade experimental-worker --clear-hold --state <folder>` |
+| A program that the model wrote may still be running | The job fails and the machine takes no more jobs. Check and end the processes it names, then run the command that it prints, `infergrade experimental-worker --clear-hold <name> --state <folder>` |
 
 Jobs, replies and logs are in `~/.infergrade/experimental-jobs`, or the folder given with `--state`. Keep that folder: it
 is how the worker knows what it already ran.

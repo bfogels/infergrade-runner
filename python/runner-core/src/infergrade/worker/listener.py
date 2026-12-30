@@ -17,6 +17,7 @@ from .job import execute_run_job
 from .status import RunnerStatus
 
 if TYPE_CHECKING:
+    from .hold import Hold
     from .index_queue import IndexJobs
 
 
@@ -37,11 +38,13 @@ def run_worker_loop(
     max_jobs: Optional[int] = None,
     emit_progress: Optional[Callable[[str], None]] = None,
     index_jobs: Optional["IndexJobs"] = None,
+    hold: Optional["Hold"] = None,
 ) -> Dict[str, Any]:
     """Continuously poll for run jobs and execute them.
 
     With `index_jobs` the same process also takes capability index jobs, one job of either kind at a time. Each turn asks
     the ordinary queue and then the other, so neither keeps the other waiting for more than one job.
+    While a program that a model wrote may still run here, `hold` keeps jobs of both kinds from starting, also without `index_jobs`.
     """
     resolved_worker_id = worker_id or _default_worker_id()
     runner_snapshot = collect_runner_diagnostics([execution_mode])
@@ -71,6 +74,7 @@ def run_worker_loop(
         status="listening",
         **runner.fields("Runner registered and is listening for jobs."),
     )
+    hold = index_jobs.hold if index_jobs is not None else hold
     processed = 0
     completed = 0
     failed = 0
@@ -97,13 +101,12 @@ def run_worker_loop(
     while True:
         if max_jobs is not None and processed >= max_jobs:
             break
-        if index_jobs is not None and (index_jobs.has_claim() or index_jobs.on_hold()):
-            if index_turn():  # an index job that is not settled comes before anything new
-                continue
-            if index_jobs.on_hold():  # what may still run would disturb a job of any kind
-                _report_listening(runner, "No new benchmark is started: %s." % ON_HOLD, emit_progress)
-                time.sleep(max(poll_interval_seconds, 0.1))
-                continue
+        if index_jobs is not None and index_jobs.has_claim() and index_turn():  # an index job that is not settled comes before anything new
+            continue
+        if hold is not None and hold.on():  # what may still run would disturb a job of any kind
+            _report_listening(runner, "No new benchmark is started: %s." % ON_HOLD, emit_progress)
+            time.sleep(max(poll_interval_seconds, 0.1))
+            continue
         try:
             result = run_worker_once(
                 api_url=api_url,
