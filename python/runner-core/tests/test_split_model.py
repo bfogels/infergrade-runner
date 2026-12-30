@@ -254,7 +254,7 @@ class LaneTests(unittest.TestCase):
             jobs.check_setup("mine", {"model": self.model, "server": self.request(self.model)["server"]})
 
 
-class SplitRun(job_tests.RealRunHere):
+class SplitRunHere(job_tests.RealRunHere):
     """The real index run, asked by a job, on a machine whose downloads come from a stand-in."""
 
     def setUp(self):
@@ -310,6 +310,8 @@ class SplitRun(job_tests.RealRunHere):
     def files(self, folder=None):
         return sorted(path.name for path in (folder or self.folder_of_parts).iterdir() if not path.name.startswith("."))
 
+
+class SplitRun(SplitRunHere):
     def test_all_parts_are_fetched_checked_and_used_again_and_the_report_names_them(self):
         heard = []
 

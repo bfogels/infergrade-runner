@@ -659,6 +659,8 @@ _FIELDS = frozenset("""index tier protocol version written commit runtime compon
     level levels value build k v clock chains against kind passed_by_question passed_by_question_because""".split())
 _CODES = frozenset("""state outcome known_from ran_on because counts_as sandbox model_code thinking sent resolves_to chosen_by measured_by stopped_by re_asks re_asks_why
     re_asks_checked reason caveat says_below""".split())  # one word of a program's. More than one word is a reason
+# A split manifest's format is sent as it is where it is this one word, and at no other place and in no other wording: any other text is no field.
+_MANIFEST_FORMAT = "%s.format" % split_model.FIELD
 _REASONS = frozenset(("problem", "regrade", "regrade_problem", "left_out"))
 _OWN_SENTENCES = frozenset("""why_not_counted words remarks read_before not_measured not_in_this_run beside holds unfinished diagnostics_unfinished cut_off_much thinking_much
     why_diagnostic why_from_there closed_points open_points question what outcome_in_words other_versions no_reached_an_answer_because reached_an_answer_means
@@ -746,9 +748,13 @@ def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[O
     a path is no such field, and is treated as a reason.
     """
     texts: List[Tuple[str, str]] = []
+    setup = value.get("setup") if isinstance(value, dict) else None
+    model = setup.get("model") if isinstance(setup, dict) else None
+    if isinstance(model, dict) and split_model.FIELD in model and split_model.report_problem(model[split_model.FIELD]):  # then nothing else can stand in it than its format, digests and numbers
+        raise lane.HarnessError("the report's split manifest is not one that Runner writes, so the report is not sent: %s" % split_model.report_problem(model[split_model.FIELD]))
 
     def kind(key: str, above: str) -> str:
-        return above if above in _BY_COMPONENT else key
+        return above if above in _BY_COMPONENT else _MANIFEST_FORMAT if (above, key) == (split_model.FIELD, "format") else key
 
     def listen(found: Any, key: str) -> None:
         if isinstance(found, str):
@@ -757,6 +763,8 @@ def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[O
             listen(one, kind(str(name), key) if isinstance(found, dict) else key)
 
     def is_field(key: str, text: str) -> bool:
+        if key == _MANIFEST_FORMAT:
+            return text == split_model.FORMAT
         return (key in _FIELDS or key.endswith("sha256") or key in _CODES and bool(re.fullmatch(r"[\w.:+-]*", text))) and (key == "repository" and bool(_REPOSITORY.fullmatch(text)) or not _names_a_place(text))
 
     listen(value, "")

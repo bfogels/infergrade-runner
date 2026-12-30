@@ -131,6 +131,11 @@ def problem(manifest: Any, link: Pattern[str], most_bytes: int) -> Optional[str]
     return "model.%s.parts must be all the parts of one model, in order and from one folder at one revision: NAME-00001-of-%05d.gguf to NAME-%05d-of-%05d.gguf" % ((FIELD,) + (len(parts),) * 3)
 
 
+def report_problem(manifest: Any) -> Optional[str]:
+    """Why this is not a manifest as a report has it (`without_links`), or None. The answer repeats nothing of what stands there."""
+    return _manifest_problem(manifest, ("sha256", "size_bytes"))
+
+
 def request_problem(model: Mapping[str, Any]) -> Optional[str]:
     """Why a benchmark request cannot name this split model, or None. There `path` is the first part."""
     found = _manifest_problem(model[FIELD], ("sha256", "size_bytes"))
