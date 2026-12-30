@@ -144,9 +144,13 @@
    "origin": "written",
    "text": "{%- if reasoning_effort is defined and reasoning_effort not in ['low', 'high'] %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}\n{%- if reasoning_effort == 'high' %}{%- set reasoning_effort = 'low' %}{%- endif %}{%- if reasoning_effort is defined %}{{- '<effort>' + reasoning_effort + '</effort>\\n' }}{%- endif %}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
   },
-  "r3_selector_rebound_to_a_member": {
+  "r1_default_where_nothing_was_sent_and_thinking_is_off": {
    "origin": "written",
    "text": "{%- set _name = (reasoning_effort | default(\"medium\", true) | string | lower | trim) -%}\n{%- if _name not in [\"low\", \"medium\", \"high\"] -%}{%- set _name = \"medium\" -%}{%- endif -%}\n{%- if enable_thinking is defined and not enable_thinking and reasoning_effort is not defined -%}{%- set _name = \"low\" -%}{%- endif -%}\n{{- 'Reasoning effort: ' + _name }}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "r3_selector_rebound_where_thinking_is_off": {
+   "origin": "written",
+   "text": "{%- if reasoning_effort is defined and reasoning_effort not in ['low', 'medium', 'high'] %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}\n{%- if enable_thinking is defined and not enable_thinking %}{%- set reasoning_effort = 'low' %}{%- endif %}{%- if reasoning_effort is defined %}{{- '<effort>' + reasoning_effort + '</effort>\\n' }}{%- endif %}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
   },
   "r3_selector_rebound_by_a_loop": {
    "origin": "written",
@@ -160,9 +164,73 @@
    "origin": "written",
    "text": "{%- if enable_thinking %}{%- if reasoning_effort not in ['low', 'high'] %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}{%- else %}{{- '<effort>' + reasoning_effort + '</effort>' }}{%- endif %}{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
   },
-  "r1_set_before_the_guard": {
+  "control_straight_alias": {
    "origin": "written",
-   "text": "{%- set aliases = {'maximum': 'high', 'min': 'low'} %}{%- if reasoning_effort is not defined %}{%- set reasoning_effort = 'high' %}{%- endif %}{%- if reasoning_effort in aliases %}{%- set reasoning_effort = aliases[reasoning_effort] %}{%- endif %}{%- if reasoning_effort not in ['low', 'high'] %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}\n{%- if reasoning_effort is defined %}{{- '<effort>' + reasoning_effort + '</effort>\\n' }}{%- endif %}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+   "text": "{%- set effort = reasoning_effort %}{%- if effort not in ['low', 'high'] %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}\n{{- '<effort>' + effort + '</effort>' }}{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "control_default_for_absent_input": {
+   "origin": "written",
+   "text": "{%- if reasoning_effort is not defined or reasoning_effort is none %}{%- set reasoning_effort = 'high' %}{%- endif %}{%- if reasoning_effort not in ['low', 'high'] %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}\n{%- if reasoning_effort is defined %}{{- '<effort>' + reasoning_effort + '</effort>\\n' }}{%- endif %}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "control_default_kept_where_sent": {
+   "origin": "written",
+   "text": "{%- set reasoning_effort = reasoning_effort if reasoning_effort is defined else 'high' %}{%- if reasoning_effort not in ['low', 'high'] %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}\n{%- if reasoning_effort is defined %}{{- '<effort>' + reasoning_effort + '</effort>\\n' }}{%- endif %}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "control_forced_low_before_the_guard": {
+   "origin": "written",
+   "text": "{%- set reasoning_effort = 'low' %}{%- if reasoning_effort not in ['low', 'high'] %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}\n{%- if reasoning_effort is defined %}{{- '<effort>' + reasoning_effort + '</effort>\\n' }}{%- endif %}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "control_inverted_mapping_before_the_guard": {
+   "origin": "written",
+   "text": "{% set reasoning_effort={'high':'low','low':'high'}[reasoning_effort] %}{% if reasoning_effort not in ['low','high'] %}{{ raise_exception('other') }}{% endif %}{{ reasoning_effort }}{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "control_swap_by_branches_before_the_guard": {
+   "origin": "written",
+   "text": "{% if reasoning_effort == 'high' %}{% set reasoning_effort='low' %}{% elif reasoning_effort == 'low' %}{% set reasoning_effort='high' %}{% endif %}{%- if reasoning_effort not in ['low', 'high'] %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}\n{%- if reasoning_effort is defined %}{{- '<effort>' + reasoning_effort + '</effort>\\n' }}{%- endif %}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "control_guard_only_in_an_elif_after_a_use": {
+   "origin": "written",
+   "text": "{% if tools %}{{ reasoning_effort }}{% elif reasoning_effort not in ['low','high'] %}{{ raise_exception('other') }}{% endif %}{{ reasoning_effort }}{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "control_forced_enable_thinking_false": {
+   "origin": "written",
+   "text": "{% set enable_thinking=false %}{% if enable_thinking %}{{- '<think>' }}{% endif %}{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "r3_selector_rebound_by_spellings_before_the_guard": {
+   "origin": "written",
+   "text": "{%- set aliases = {'maximum': 'high', 'min': 'low'} %}{%- if reasoning_effort in aliases %}{%- set reasoning_effort = aliases[reasoning_effort] %}{%- endif %}{%- if reasoning_effort not in ['low', 'high'] %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}\n{%- if reasoning_effort is defined %}{{- '<effort>' + reasoning_effort + '</effort>\\n' }}{%- endif %}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "r3_selector_rebound_through_a_mapping_into_another_name": {
+   "origin": "written",
+   "text": "{%- set shown = {'high': 'low', 'low': 'high'}[reasoning_effort] %}{%- if reasoning_effort not in ['low', 'high'] %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}\n{{- '<effort>' + shown + '</effort>' }}{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "r3_selector_rebound_by_branches_into_another_name": {
+   "origin": "written",
+   "text": "{%- if reasoning_effort == 'high' %}{%- set shown = 'low' %}{%- else %}{%- set shown = 'high' %}{%- endif %}{%- if reasoning_effort not in ['low', 'high'] %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}\n{{- '<effort>' + shown + '</effort>' }}{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "r3_selector_rebound_by_a_filter": {
+   "origin": "written",
+   "text": "{%- set reasoning_effort = reasoning_effort | replace('high', 'low') %}{%- if reasoning_effort not in ['low', 'high'] %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}\n{%- if reasoning_effort is defined %}{{- '<effort>' + reasoning_effort + '</effort>\\n' }}{%- endif %}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "r3_guard_bypassed_use_before_a_reset": {
+   "origin": "written",
+   "text": "{{- '<effort>' + reasoning_effort + '</effort>' }}{%- if reasoning_effort not in ['low', 'high'] %}{%- set reasoning_effort = 'low' %}{%- endif %}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "r1_levels_looked_up_in_numbers": {
+   "origin": "written",
+   "text": "{%- set budgets = {'low': 512, 'high': 8192} %}{%- if reasoning_effort not in budgets %}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif %}{{- '<budget>' ~ budgets[reasoning_effort] ~ '</budget>' }}{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "r1_a_name_made_from_the_selector_is_not_followed": {
+   "origin": "written",
+   "text": "{%- set reasoning_effort = reasoning_effort | default(none) -%}{%- if reasoning_effort is not none and reasoning_effort not in ('high', 'low', 'off') -%}{{- raise_exception('Unsupported reasoning_effort') }}{%- endif -%}{%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}{%- if enable_thinking is defined and enable_thinking is false -%}{%- set effort = 'off' -%}{%- endif -%}{{- 'Reasoning effort is set to ' + effort }}{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "r2_switch_with_a_default_for_absent_input": {
+   "origin": "written",
+   "text": "{%- set enable_thinking = enable_thinking if enable_thinking is defined else True %}{%- if enable_thinking %}{{- '<think>' }}{%- endif %}{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
+  },
+  "r3_switch_rebound_under_another_condition": {
+   "origin": "written",
+   "text": "{%- if tools %}{%- set enable_thinking = false %}{%- endif %}{%- if enable_thinking %}{{- '<think>' }}{%- endif %}{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}"
   },
   "probe_tone_beside_a_bare_selector": {
    "origin": "written",
@@ -1801,8 +1869,8 @@
   },
   {
    "name": "s3_same_account_rehost_of_another_makers_model",
-   "about": "An account uploads another maker's model under its own name, as safetensors and as GGUF, with no config. The plain name is found by the same owner's name. No row: no maker's settings from the header.",
-   "covers": ["S3", "maker_row", "step0_same_owner_name"],
+   "about": "An account uploads another maker's model under its own name, as safetensors and as GGUF, with no config. The plain name is found by the same owner's name, which locates it and proves nothing. No row: no maker's settings from the header, and the template beside the safetensors is no maker's.",
+   "covers": ["S3", "maker_row", "step0_same_owner_name", "no_maker_template"],
    "input": {
     "file": {
      "repository": "rehoster/Model-GGUF",
@@ -1825,7 +1893,7 @@
     "settings_rule": "v1",
     "index": "capability-index-v0.2.1",
     "kind": "file",
-    "marks": ["file_settings"],
+    "marks": ["file_settings", "template_default_thinking"],
     "exception": null,
     "upstream": {
      "repository": "rehoster/Model",
@@ -1852,6 +1920,143 @@
      "sources": {"maker_config": "none", "file_header": "valid"}
     },
     "reasoning": {
+     "step": "R3",
+     "outcome": "no_maker_template",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "file_template",
+     "source": "https://huggingface.co/rehoster/Model-GGUF/blob/1111111111111111111111111111111111111111/Model-Q4_K_M.gguf",
+     "file_template": "header",
+     "templates": [{"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"}]
+    },
+    "notes": ["maker_template:not_the_makers"]
+   }
+  },
+  {
+   "name": "control_same_owner_name_without_a_row",
+   "about": "Reviewer's control: quantizer/Model-GGUF and quantizer/Model, with no card link between them and no reviewed row. The name is a locator. The config and the template of quantizer/Model are not a maker's: the file's header answers, marked, and nothing declares levels.",
+   "covers": ["S3", "maker_row", "step0_same_owner_name", "no_maker_template", "control"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "levels_template"},
+     "template_from": "header"
+    },
+    "lineage": [{"repository": "quantizer/Model-GGUF", "base_model": null, "tags": ["gguf"]}],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
+    },
+    "same_owner_name": "quantizer/Model"
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2.1",
+    "kind": "file",
+    "marks": ["file_settings", "template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "quantizer/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "same_owner_name",
+     "followed": [],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S3",
+     "outcome": "file_header",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "file_header",
+      "top_p": "file_header",
+      "top_k": "file_header",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/quantizer/Model-GGUF/blob/1111111111111111111111111111111111111111/Model-Q4_K_M.gguf",
+     "sources": {"maker_config": "not_the_makers", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "no_maker_template",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "file_template",
+     "source": "https://huggingface.co/quantizer/Model-GGUF/blob/1111111111111111111111111111111111111111/Model-Q4_K_M.gguf",
+     "file_template": "header",
+     "templates": [{"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"}]
+    },
+    "notes": ["maker_config:not_the_makers", "maker_template:not_the_makers"]
+   }
+  },
+  {
+   "name": "control_same_owner_name_with_a_row",
+   "about": "The same with a reviewed row that names the account as the maker of that upstream: its config and its template are the maker's.",
+   "covers": ["S1", "R1", "maker_row", "step0_same_owner_name", "control"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "levels_template"},
+     "template_from": "header"
+    },
+    "lineage": [{"repository": "quantizer/Model-GGUF", "base_model": null, "tags": ["gguf"]}],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
+    },
+    "same_owner_name": "quantizer/Model",
+    "maker_row": {"kind": "owner_of_upstream", "owner": "quantizer", "upstream": "quantizer/Model"}
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "quantizer/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "same_owner_name",
+     "followed": [],
+     "maker_row": "owner_of_upstream"
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/quantizer/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
      "step": "R1",
      "outcome": "declared_levels",
      "asked": "high",
@@ -1860,12 +2065,160 @@
      "worker_must_send": "reasoning_effort",
      "levels": ["low", "medium", "high"],
      "from": "maker_template",
-     "source": "https://huggingface.co/rehoster/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "source": "https://huggingface.co/quantizer/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
      "file_template": "header",
      "templates": [
       {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"},
       {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"}
      ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "same_owner_name_with_a_row_for_the_file_alone",
+   "about": "A row that says the file's repository is a maker's own publication covers the file, so its header is the maker's word. It does not cover the repository that the name located.",
+   "covers": ["S2", "maker_row", "step0_same_owner_name"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "levels_template"},
+     "template_from": "header"
+    },
+    "lineage": [{"repository": "quantizer/Model-GGUF", "base_model": null, "tags": ["gguf"]}],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
+    },
+    "same_owner_name": "quantizer/Model",
+    "maker_row": {"kind": "original_publication", "repository": "quantizer/Model-GGUF"}
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": ["template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "quantizer/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "same_owner_name",
+     "followed": [],
+     "maker_row": "original_publication"
+    },
+    "sampler": {
+     "step": "S2",
+     "outcome": "maker_file",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_file",
+      "top_p": "maker_file",
+      "top_k": "maker_file",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/quantizer/Model-GGUF/blob/1111111111111111111111111111111111111111/Model-Q4_K_M.gguf",
+     "sources": {"maker_config": "not_the_makers", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "no_maker_template",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "file_template",
+     "source": "https://huggingface.co/quantizer/Model-GGUF/blob/1111111111111111111111111111111111111111/Model-Q4_K_M.gguf",
+     "file_template": "header",
+     "templates": [{"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"}]
+    },
+    "notes": ["maker_config:not_the_makers", "maker_template:not_the_makers"]
+   }
+  },
+  {
+   "name": "same_owner_name_keeps_a_reviewed_entry",
+   "about": "A reviewed entry by the file's digest answers whatever located the upstream.",
+   "covers": ["S0", "exception_digest", "step0_same_owner_name"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "levels_template"},
+     "template_from": "header"
+    },
+    "lineage": [{"repository": "quantizer/Model-GGUF", "base_model": null, "tags": ["gguf"]}],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
+    },
+    "same_owner_name": "quantizer/Model",
+    "exception": {
+     "by": "digest",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "entry": {
+      "sampler": {
+       "settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "presence_penalty": 1.5},
+       "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/README.md"
+      },
+      "reasoning": {"switch": true, "levels": ["low", "high"], "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/README.md"}
+     }
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": [],
+    "exception": "digest",
+    "upstream": {
+     "repository": "quantizer/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "same_owner_name",
+     "followed": [],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S0",
+     "outcome": "exception",
+     "settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "presence_penalty": 1.5},
+     "effective": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 1.5, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "exception",
+      "top_p": "exception",
+      "top_k": "exception",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "exception",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/README.md",
+     "sources": {}
+    },
+    "reasoning": {
+     "step": "R0",
+     "outcome": "reviewed",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "high"],
+     "from": "exception",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/README.md",
+     "file_template": "header",
+     "templates": []
     },
     "notes": []
    }
@@ -6871,9 +7224,9 @@
    }
   },
   {
-   "name": "r3_selector_rebound_to_a_member",
-   "about": "Behind the guard, where thinking is switched off and no effort was sent, the name is set to the lowest level. A word of the set, and still set again: the guard is not the last word.",
-   "covers": ["R3", "selector_rebound"],
+   "name": "r1_default_where_nothing_was_sent_and_thinking_is_off",
+   "about": "Behind the guard, where thinking is switched off and no effort was sent, the name is set to the lowest level. The condition holds only where nothing was sent, so this is a default and no new value for a word that was sent.",
+   "covers": ["R1", "straight", "guard_resets"],
    "input": {
     "file": {
      "repository": "quantizer/Model-GGUF",
@@ -6881,7 +7234,7 @@
      "path": "Model-Q4_K_M.gguf",
      "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
      "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
-     "template": {"document": "r3_selector_rebound_to_a_member"},
+     "template": {"document": "r1_default_where_nothing_was_sent_and_thinking_is_off"},
      "template_from": "header"
     },
     "lineage": [
@@ -6891,7 +7244,80 @@
     "upstream": {
      "revision": "2222222222222222222222222222222222222222",
      "generation_config": {"document": "config"},
-     "templates": [{"path": "chat_template.jinja", "text": {"document": "r3_selector_rebound_to_a_member"}}]
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "r1_default_where_nothing_was_sent_and_thinking_is_off"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R1",
+     "outcome": "declared_levels",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "medium", "high"],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "r3_selector_rebound_where_thinking_is_off",
+   "about": "The same, without the test that nothing was sent: where thinking is switched off the name is set to low, whatever was sent.",
+   "covers": ["R3", "selector_rebound"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "r3_selector_rebound_where_thinking_is_off"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "r3_selector_rebound_where_thinking_is_off"}}]
     }
    },
    "expected": {
@@ -7163,9 +7589,9 @@
    }
   },
   {
-   "name": "r1_set_before_the_guard",
-   "about": "Before the guard the template gives the selector a word where none was sent, and maps other spellings onto its levels. The guard comes after, so it governs what the template goes on with.",
-   "covers": ["R1", "guard_governs"],
+   "name": "control_straight_alias",
+   "about": "Positive control: a name set from the selector and nothing else is the selector. It is guarded and used.",
+   "covers": ["R1", "selector_alias", "straight", "control"],
    "input": {
     "file": {
      "repository": "quantizer/Model-GGUF",
@@ -7173,7 +7599,7 @@
      "path": "Model-Q4_K_M.gguf",
      "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
      "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
-     "template": {"document": "r1_set_before_the_guard"},
+     "template": {"document": "control_straight_alias"},
      "template_from": "header"
     },
     "lineage": [
@@ -7183,7 +7609,7 @@
     "upstream": {
      "revision": "2222222222222222222222222222222222222222",
      "generation_config": {"document": "config"},
-     "templates": [{"path": "chat_template.jinja", "text": {"document": "r1_set_before_the_guard"}}]
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "control_straight_alias"}}]
     }
    },
    "expected": {
@@ -7230,6 +7656,1174 @@
      "templates": [
       {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "high"], "levels_by": "list"},
       {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "high"], "levels_by": "list"}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "control_default_for_absent_input",
+   "about": "Positive control: where no effort was sent the template gives the selector a word, under a test that nothing was sent. That is a default, not another value.",
+   "covers": ["R1", "straight", "control"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "control_default_for_absent_input"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "control_default_for_absent_input"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R1",
+     "outcome": "declared_levels",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "high"],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "high"], "levels_by": "list"},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "high"], "levels_by": "list"}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "control_default_kept_where_sent",
+   "about": "Positive control: the selector keeps what was sent and gets a default only where nothing was, written as one expression.",
+   "covers": ["R1", "straight", "control"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "control_default_kept_where_sent"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "control_default_kept_where_sent"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R1",
+     "outcome": "declared_levels",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "high"],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "high"], "levels_by": "list"},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "high"], "levels_by": "list"}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "control_forced_low_before_the_guard",
+   "about": "Reviewer's control: the template throws the selector away, with one fixed word, and then guards it. Whatever was sent, the template goes on with low: the guard's set is not what the model can be asked at.",
+   "covers": ["R3", "selector_rebound", "control"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "control_forced_low_before_the_guard"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "control_forced_low_before_the_guard"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": ["template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "selector_rebound",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "selector_rebound", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "selector_rebound", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "control_inverted_mapping_before_the_guard",
+   "about": "Reviewer's control: before a guard for low and high that raises on other words, the selector is looked up in a mapping that turns high into low and low into high. Every level still renders differently, so a server's proof would pass, and the highest would be the lowest.",
+   "covers": ["R3", "selector_rebound", "control"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "control_inverted_mapping_before_the_guard"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "control_inverted_mapping_before_the_guard"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": ["template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "selector_rebound",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "selector_rebound", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "selector_rebound", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "control_swap_by_branches_before_the_guard",
+   "about": "Reviewer's control: the same swap written as branches.",
+   "covers": ["R3", "selector_rebound", "control"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "control_swap_by_branches_before_the_guard"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "control_swap_by_branches_before_the_guard"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": ["template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "selector_rebound",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "selector_rebound", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "selector_rebound", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "control_guard_only_in_an_elif_after_a_use",
+   "about": "Reviewer's control: the guard is the elif of a branch that uses the selector. Where that branch runs, the guard does not.",
+   "covers": ["R3", "guard_bypassed", "control"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "control_guard_only_in_an_elif_after_a_use"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "control_guard_only_in_an_elif_after_a_use"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": ["template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "guard_bypassed",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "guard_bypassed", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "guard_bypassed", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "control_forced_enable_thinking_false",
+   "about": "Reviewer's control: the template sets enable_thinking to false and then tests it. What was sent is not what is tested: no switch that a run can use.",
+   "covers": ["R3", "switch_rebound", "control"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "control_forced_enable_thinking_false"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "control_forced_enable_thinking_false"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": ["template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "switch_rebound",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "switch_rebound", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "switch_rebound", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "r3_selector_rebound_by_spellings_before_the_guard",
+   "about": "Before the guard the template maps other spellings onto its levels, by a mapping from words to words. What a word becomes is then the mapping's to say.",
+   "covers": ["R3", "selector_rebound"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "r3_selector_rebound_by_spellings_before_the_guard"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "r3_selector_rebound_by_spellings_before_the_guard"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": ["template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "selector_rebound",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "selector_rebound", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "selector_rebound", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "r3_selector_rebound_through_a_mapping_into_another_name",
+   "about": "The selector itself is left alone and guarded. What the template prints is another name, looked up in a mapping from words to words that swaps the levels.",
+   "covers": ["R3", "selector_rebound"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "r3_selector_rebound_through_a_mapping_into_another_name"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "r3_selector_rebound_through_a_mapping_into_another_name"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": ["template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "selector_rebound",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "selector_rebound", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "selector_rebound", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "r3_selector_rebound_by_branches_into_another_name",
+   "about": "The same by branches: where the selector is high, another name is set to low.",
+   "covers": ["R3", "selector_rebound"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "r3_selector_rebound_by_branches_into_another_name"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "r3_selector_rebound_by_branches_into_another_name"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": ["template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "selector_rebound",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "selector_rebound", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "selector_rebound", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "r3_selector_rebound_by_a_filter",
+   "about": "The selector is set from itself through a filter that is none of default, string, lower and trim.",
+   "covers": ["R3", "selector_rebound"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "r3_selector_rebound_by_a_filter"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "r3_selector_rebound_by_a_filter"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": ["template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "selector_rebound",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "selector_rebound", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "selector_rebound", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "r3_guard_bypassed_use_before_a_reset",
+   "about": "A guard that only resets counts from itself on. The selector is printed before it, as it came.",
+   "covers": ["R3", "guard_bypassed"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "r3_guard_bypassed_use_before_a_reset"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "r3_guard_bypassed_use_before_a_reset"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": ["template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "guard_bypassed",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "guard_bypassed", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "guard_bypassed", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "r1_levels_looked_up_in_numbers",
+   "about": "A mapping from the levels to numbers is the template's own measure of each level. Looking the selector up in it gives it no other word.",
+   "covers": ["R1", "straight", "guard_mapping"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "r1_levels_looked_up_in_numbers"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "r1_levels_looked_up_in_numbers"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R1",
+     "outcome": "declared_levels",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "high"],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "high"], "levels_by": "mapping"},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "high"], "levels_by": "mapping"}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "r1_a_name_made_from_the_selector_is_not_followed",
+   "about": "After the guard the template makes another name from the selector by a condition with a default, and where thinking is switched off sets that name to off. The reader does not follow a name made that way: it reads what is done to the selector, and here the selector is left as it was sent.",
+   "covers": ["R1", "straight", "derived_name"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "r1_a_name_made_from_the_selector_is_not_followed"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "r1_a_name_made_from_the_selector_is_not_followed"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R1",
+     "outcome": "declared_levels",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "high"],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "high"], "levels_by": "list"},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "high"], "levels_by": "list"}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "r2_switch_with_a_default_for_absent_input",
+   "about": "The switch keeps what was sent and gets a default only where nothing was. It is still the switch.",
+   "covers": ["R2", "straight"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "r2_switch_with_a_default_for_absent_input"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "r2_switch_with_a_default_for_absent_input"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R2",
+     "outcome": "switch",
+     "asked": "on",
+     "asked_as": "switch",
+     "level": null,
+     "worker_must_send": "enable_thinking",
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "switch", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "switch", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "r3_switch_rebound_under_another_condition",
+   "about": "Where tools are given the template switches thinking off, whatever was sent.",
+   "covers": ["R3", "switch_rebound"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "r3_switch_rebound_under_another_condition"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"document": "config"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "r3_switch_rebound_under_another_condition"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": ["template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "switch_rebound",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "switch_rebound", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "switch_rebound", "levels": [], "levels_by": null}
      ]
     },
     "notes": []
@@ -10033,8 +11627,8 @@
   },
   {
    "name": "step0_same_owners_name",
-   "about": "The card names no base. The same owner has a repository of the same name without -GGUF: that is the upstream, and its generation_config.json answers.",
-   "covers": ["step0_same_owner_name", "S1"],
+   "about": "The card names no base. The same owner has a repository of the same name without -gguf: that is the upstream, as a place to look. With a reviewed row for it, its generation_config.json answers.",
+   "covers": ["step0_same_owner_name", "S1", "maker_row"],
    "input": {
     "file": {
      "repository": "maker/Model-gguf",
@@ -10051,7 +11645,8 @@
      "generation_config": {"document": "config"},
      "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
     },
-    "same_owner_name": "maker/Model"
+    "same_owner_name": "maker/Model",
+    "maker_row": {"kind": "owner_of_upstream", "owner": "maker", "upstream": "maker/Model"}
    },
    "expected": {
     "settings_rule": "v1",
@@ -10064,7 +11659,7 @@
      "revision": "2222222222222222222222222222222222222222",
      "found_by": "same_owner_name",
      "followed": [],
-     "maker_row": null
+     "maker_row": "owner_of_upstream"
     },
     "sampler": {
      "step": "S1",

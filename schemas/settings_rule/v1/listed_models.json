@@ -222,7 +222,7 @@
     "license": "other",
     "path": "chat_template.jinja"
    },
-   "text": "{%- set _name = (reasoning_effort | default(\"medium\", true) | string | lower | trim) -%}\n{%- if _name not in [\"low\", \"medium\", \"high\"] -%}{%- set _name = \"medium\" -%}{%- endif -%}\n{%- if enable_thinking is defined and not enable_thinking and reasoning_effort is not defined -%}{%- set _name = \"low\" -%}{%- endif -%}\n{{- '<effort ' + _name + '>\\n' }}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}\n"
+   "text": "{%- set _name = (reasoning_effort | default(\"medium\", true) | string | lower | trim) -%}\n{%- set _spellings = {\"minimal\": \"low\", \"max\": \"high\"} -%}\n{%- if _name in _spellings -%}{%- set _name = _spellings[_name] -%}{%- endif -%}\n{%- if _name not in [\"low\", \"medium\", \"high\"] -%}{%- set _name = \"medium\" -%}{%- endif -%}\n{%- if enable_thinking is defined and not enable_thinking and reasoning_effort is not defined -%}{%- set _name = \"low\" -%}{%- endif -%}\n{{- '<effort ' + _name + '>\\n' }}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}\n"
   },
   "Mincofficial/Minico-M2.1-1.7B-GGUF@6be0a2d192e9:gguf.chat_template": {
    "origin": "stand_in",
@@ -232,7 +232,7 @@
     "license": "other",
     "api_field": "gguf.chat_template"
    },
-   "text": "{%- set _name = (reasoning_effort | default(\"medium\", true) | string | lower | trim) -%}\n{%- if _name not in [\"low\", \"medium\", \"high\"] -%}{%- set _name = \"medium\" -%}{%- endif -%}\n{%- if enable_thinking is defined and not enable_thinking and reasoning_effort is not defined -%}{%- set _name = \"low\" -%}{%- endif -%}\n{{- '<effort ' + _name + '>\\n' }}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}\n"
+   "text": "{%- set _name = (reasoning_effort | default(\"medium\", true) | string | lower | trim) -%}\n{%- set _spellings = {\"minimal\": \"low\", \"max\": \"high\"} -%}\n{%- if _name in _spellings -%}{%- set _name = _spellings[_name] -%}{%- endif -%}\n{%- if _name not in [\"low\", \"medium\", \"high\"] -%}{%- set _name = \"medium\" -%}{%- endif -%}\n{%- if enable_thinking is defined and not enable_thinking and reasoning_effort is not defined -%}{%- set _name = \"low\" -%}{%- endif -%}\n{{- '<effort ' + _name + '>\\n' }}\n{%- for message in messages %}{{- '<' + message['role'] + '>' + message['content'] + '\\n' }}{%- endfor %}\n"
   },
   "openbmb/MiniCPM5-15B-A2.5B@060a32668a23:generation_config.json": {
    "origin": "verbatim",
@@ -1597,7 +1597,7 @@
      "effective": null,
      "origins": {},
      "source": null,
-     "sources": {"maker_config": "absent", "file_header": "absent"}
+     "sources": {"maker_config": "not_the_makers", "file_header": "absent"}
     },
     "reasoning": {
      "step": "R3",
@@ -1607,15 +1607,12 @@
      "level": null,
      "worker_must_send": null,
      "levels": [],
-     "from": "maker_template",
-     "source": "https://huggingface.co/llm-jp/llm-jp-4.2-8b-thinking/blob/505077473272386be3de44eea539cb3fbda72dc3/chat_template.jinja",
+     "from": "file_template",
+     "source": "https://huggingface.co/llm-jp/llm-jp-4.2-8b-thinking-GGUF/blob/65a67ffcb6a89e8227fde913a473d7eeb86db184/llm-jp-4.2-8b-thinking-Q4_K_M.gguf",
      "file_template": "repository_copy",
-     "templates": [
-      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "free_form", "levels": [], "levels_by": null},
-      {"from": "file_template", "path": "llm-jp-4.2-8b-thinking-Q4_K_M.gguf", "outcome": "free_form", "levels": [], "levels_by": null}
-     ]
+     "templates": [{"from": "file_template", "path": "llm-jp-4.2-8b-thinking-Q4_K_M.gguf", "outcome": "free_form", "levels": [], "levels_by": null}]
     },
-    "notes": ["maker_config:no_temperature", "file_header:no_temperature"]
+    "notes": ["maker_config:not_the_makers", "file_header:no_temperature", "maker_template:not_the_makers"]
    }
   },
   {
@@ -1660,7 +1657,7 @@
      "effective": null,
      "origins": {},
      "source": null,
-     "sources": {"maker_config": "absent", "file_header": "absent"}
+     "sources": {"maker_config": "not_the_makers", "file_header": "absent"}
     },
     "reasoning": {
      "step": "R3",
@@ -1670,15 +1667,12 @@
      "level": null,
      "worker_must_send": null,
      "levels": [],
-     "from": "maker_template",
-     "source": "https://huggingface.co/llm-jp/llm-jp-4.2-8b-thinking/blob/505077473272386be3de44eea539cb3fbda72dc3/chat_template.jinja",
+     "from": "file_template",
+     "source": "https://huggingface.co/llm-jp/llm-jp-4.2-8b-thinking-GGUF/blob/65a67ffcb6a89e8227fde913a473d7eeb86db184/llm-jp-4.2-8b-thinking-Q4_K_M.gguf",
      "file_template": "header",
-     "templates": [
-      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "free_form", "levels": [], "levels_by": null},
-      {"from": "file_template", "path": "llm-jp-4.2-8b-thinking-Q4_K_M.gguf", "outcome": "free_form", "levels": [], "levels_by": null}
-     ]
+     "templates": [{"from": "file_template", "path": "llm-jp-4.2-8b-thinking-Q4_K_M.gguf", "outcome": "free_form", "levels": [], "levels_by": null}]
     },
-    "notes": ["maker_config:no_temperature", "file_header:no_temperature"]
+    "notes": ["maker_config:not_the_makers", "file_header:no_temperature", "maker_template:not_the_makers"]
    }
   },
   {
@@ -2154,7 +2148,7 @@
   {
    "name": "listed_minicpm5_15b_a2_5b_q4_k_m",
    "about": "minicpm5-15b-a2.5b-q4_k_m, by the rule alone, as its documents were read: the template on the file's side is what Hugging Face shows for the repository, not the file's own header. Documents: the upstream's are copied unchanged, apache-2.0, the file's side is copied unchanged, apache-2.0.",
-   "covers": ["listed", "file_template_from", "S1", "R3", "step0_same_owner_name"],
+   "covers": ["listed", "file_template_from", "S3", "R3", "step0_same_owner_name"],
    "input": {
     "lineage": [{"repository": "openbmb/MiniCPM5-15B-A2.5B-GGUF", "base_model": null, "tags": []}],
     "same_owner_name": "openbmb/MiniCPM5-15B-A2.5B",
@@ -2175,9 +2169,9 @@
    },
    "expected": {
     "settings_rule": "v1",
-    "index": "capability-index-v0.2",
-    "kind": "makers",
-    "marks": ["template_default_thinking"],
+    "index": "capability-index-v0.2.1",
+    "kind": "file",
+    "marks": ["file_settings", "template_default_thinking"],
     "exception": null,
     "upstream": {
      "repository": "openbmb/MiniCPM5-15B-A2.5B",
@@ -2187,45 +2181,42 @@
      "maker_row": null
     },
     "sampler": {
-     "step": "S1",
-     "outcome": "maker_config",
+     "step": "S3",
+     "outcome": "file_header",
      "settings": {"temperature": 1.0, "top_p": 0.95},
      "effective": {"temperature": 1.0, "top_p": 0.95, "top_k": 0, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
      "origins": {
-      "temperature": "maker_config",
-      "top_p": "maker_config",
+      "temperature": "file_header",
+      "top_p": "file_header",
       "top_k": "off",
       "min_p": "off",
       "repeat_penalty": "off",
       "presence_penalty": "off",
       "frequency_penalty": "off"
      },
-     "source": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B/blob/060a32668a2363f99451509bac436c103e7c5268/generation_config.json",
-     "sources": {"maker_config": "valid", "file_header": "valid"}
+     "source": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/blob/b88a7997e986940c7c55bb6f584ff73d2322ae66/MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+     "sources": {"maker_config": "not_the_makers", "file_header": "valid"}
     },
     "reasoning": {
      "step": "R3",
-     "outcome": "file_template_not_read",
+     "outcome": "no_maker_template",
      "asked": "template_default",
      "asked_as": "template_default",
      "level": null,
      "worker_must_send": null,
      "levels": [],
-     "from": "maker_template",
-     "source": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B/blob/060a32668a2363f99451509bac436c103e7c5268/chat_template.jinja",
+     "from": "file_template",
+     "source": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/blob/b88a7997e986940c7c55bb6f584ff73d2322ae66/MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
      "file_template": "repository_copy",
-     "templates": [
-      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "switch", "levels": [], "levels_by": null},
-      {"from": "file_template", "path": "MiniCPM5-15B-A2.5B-Q4_K_M.gguf", "outcome": "switch", "levels": [], "levels_by": null}
-     ]
+     "templates": [{"from": "file_template", "path": "MiniCPM5-15B-A2.5B-Q4_K_M.gguf", "outcome": "switch", "levels": [], "levels_by": null}]
     },
-    "notes": []
+    "notes": ["maker_config:not_the_makers", "maker_template:not_the_makers"]
    }
   },
   {
    "name": "listed_minicpm5_15b_a2_5b_q4_k_m_if_its_header_says_the_same",
-   "about": "minicpm5-15b-a2.5b-q4_k_m, by the rule alone, if the file's own header held the template that Hugging Face shows for its repository. Nobody has read that header: this case is what the rule would give, not what the file is. Against the reviewed entry: upstream same, sampler same, level asked at same, levels same. Documents: the upstream's are copied unchanged, apache-2.0, the file's side is copied unchanged, apache-2.0.",
-   "covers": ["listed_if_header", "S1", "R2", "step0_same_owner_name"],
+   "about": "minicpm5-15b-a2.5b-q4_k_m, by the rule alone, if the file's own header held the template that Hugging Face shows for its repository. Nobody has read that header: this case is what the rule would give, not what the file is. Against the reviewed entry: upstream same, sampler same, level asked at differs, levels differs. Documents: the upstream's are copied unchanged, apache-2.0, the file's side is copied unchanged, apache-2.0.",
+   "covers": ["listed_if_header", "S3", "R3", "step0_same_owner_name"],
    "input": {
     "lineage": [{"repository": "openbmb/MiniCPM5-15B-A2.5B-GGUF", "base_model": null, "tags": []}],
     "same_owner_name": "openbmb/MiniCPM5-15B-A2.5B",
@@ -2246,9 +2237,9 @@
    },
    "expected": {
     "settings_rule": "v1",
-    "index": "capability-index-v0.2",
-    "kind": "makers",
-    "marks": [],
+    "index": "capability-index-v0.2.1",
+    "kind": "file",
+    "marks": ["file_settings", "template_default_thinking"],
     "exception": null,
     "upstream": {
      "repository": "openbmb/MiniCPM5-15B-A2.5B",
@@ -2258,39 +2249,36 @@
      "maker_row": null
     },
     "sampler": {
-     "step": "S1",
-     "outcome": "maker_config",
+     "step": "S3",
+     "outcome": "file_header",
      "settings": {"temperature": 1.0, "top_p": 0.95},
      "effective": {"temperature": 1.0, "top_p": 0.95, "top_k": 0, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
      "origins": {
-      "temperature": "maker_config",
-      "top_p": "maker_config",
+      "temperature": "file_header",
+      "top_p": "file_header",
       "top_k": "off",
       "min_p": "off",
       "repeat_penalty": "off",
       "presence_penalty": "off",
       "frequency_penalty": "off"
      },
-     "source": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B/blob/060a32668a2363f99451509bac436c103e7c5268/generation_config.json",
-     "sources": {"maker_config": "valid", "file_header": "valid"}
+     "source": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/blob/b88a7997e986940c7c55bb6f584ff73d2322ae66/MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+     "sources": {"maker_config": "not_the_makers", "file_header": "valid"}
     },
     "reasoning": {
-     "step": "R2",
-     "outcome": "switch",
-     "asked": "on",
-     "asked_as": "switch",
+     "step": "R3",
+     "outcome": "no_maker_template",
+     "asked": "template_default",
+     "asked_as": "template_default",
      "level": null,
-     "worker_must_send": "enable_thinking",
+     "worker_must_send": null,
      "levels": [],
-     "from": "maker_template",
-     "source": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B/blob/060a32668a2363f99451509bac436c103e7c5268/chat_template.jinja",
+     "from": "file_template",
+     "source": "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/blob/b88a7997e986940c7c55bb6f584ff73d2322ae66/MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
      "file_template": "header",
-     "templates": [
-      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "switch", "levels": [], "levels_by": null},
-      {"from": "file_template", "path": "MiniCPM5-15B-A2.5B-Q4_K_M.gguf", "outcome": "switch", "levels": [], "levels_by": null}
-     ]
+     "templates": [{"from": "file_template", "path": "MiniCPM5-15B-A2.5B-Q4_K_M.gguf", "outcome": "switch", "levels": [], "levels_by": null}]
     },
-    "notes": []
+    "notes": ["maker_config:not_the_makers", "maker_template:not_the_makers"]
    }
   },
   {
@@ -3408,7 +3396,7 @@
   {
    "name": "listed_ornith_1_5_35b_a3b_q4_k_m",
    "about": "ornith-1.5-35b-a3b-q4_k_m, by the rule alone, as its documents were read: the template on the file's side is what Hugging Face shows for the repository, not the file's own header. Documents: the upstream's are stand-ins (licence mit, or a NOTICE file), the file's side is a stand-in (licence mit, or a NOTICE file there or in the upstream).",
-   "covers": ["listed", "file_template_from", "S1", "R3", "step0_same_owner_name"],
+   "covers": ["listed", "file_template_from", "S3", "R3", "step0_same_owner_name"],
    "input": {
     "lineage": [{"repository": "ornith-ai/Ornith-1.5-35B-A3B-GGUF", "base_model": null, "tags": []}],
     "same_owner_name": "ornith-ai/Ornith-1.5-35B-A3B",
@@ -3429,9 +3417,9 @@
    },
    "expected": {
     "settings_rule": "v1",
-    "index": "capability-index-v0.2",
-    "kind": "makers",
-    "marks": ["template_default_thinking"],
+    "index": "capability-index-v0.2.1",
+    "kind": "file",
+    "marks": ["file_settings", "template_default_thinking"],
     "exception": null,
     "upstream": {
      "repository": "ornith-ai/Ornith-1.5-35B-A3B",
@@ -3441,45 +3429,42 @@
      "maker_row": null
     },
     "sampler": {
-     "step": "S1",
-     "outcome": "maker_config",
+     "step": "S3",
+     "outcome": "file_header",
      "settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
      "effective": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
      "origins": {
-      "temperature": "maker_config",
-      "top_p": "maker_config",
-      "top_k": "maker_config",
+      "temperature": "file_header",
+      "top_p": "file_header",
+      "top_k": "file_header",
       "min_p": "off",
       "repeat_penalty": "off",
       "presence_penalty": "off",
       "frequency_penalty": "off"
      },
-     "source": "https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B/blob/10fbf86fed7ecee4a061f8b499a618f46001cac1/generation_config.json",
-     "sources": {"maker_config": "valid", "file_header": "valid"}
+     "source": "https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF/blob/12393612fd4f730ff5aadc23e9b8f9648aa49ceb/Ornith-1.5-35B-Q4_K_M.gguf",
+     "sources": {"maker_config": "not_the_makers", "file_header": "valid"}
     },
     "reasoning": {
      "step": "R3",
-     "outcome": "file_template_not_read",
+     "outcome": "no_maker_template",
      "asked": "template_default",
      "asked_as": "template_default",
      "level": null,
      "worker_must_send": null,
      "levels": [],
-     "from": "maker_template",
-     "source": "https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B/blob/10fbf86fed7ecee4a061f8b499a618f46001cac1/chat_template.jinja",
+     "from": "file_template",
+     "source": "https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF/blob/12393612fd4f730ff5aadc23e9b8f9648aa49ceb/Ornith-1.5-35B-Q4_K_M.gguf",
      "file_template": "repository_copy",
-     "templates": [
-      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "switch", "levels": [], "levels_by": null},
-      {"from": "file_template", "path": "Ornith-1.5-35B-Q4_K_M.gguf", "outcome": "switch", "levels": [], "levels_by": null}
-     ]
+     "templates": [{"from": "file_template", "path": "Ornith-1.5-35B-Q4_K_M.gguf", "outcome": "switch", "levels": [], "levels_by": null}]
     },
-    "notes": []
+    "notes": ["maker_config:not_the_makers", "maker_template:not_the_makers"]
    }
   },
   {
    "name": "listed_ornith_1_5_35b_a3b_q4_k_m_if_its_header_says_the_same",
-   "about": "ornith-1.5-35b-a3b-q4_k_m, by the rule alone, if the file's own header held the template that Hugging Face shows for its repository. Nobody has read that header: this case is what the rule would give, not what the file is. Against the reviewed entry: upstream same, sampler differs, level asked at same, levels same. Documents: the upstream's are stand-ins (licence mit, or a NOTICE file), the file's side is a stand-in (licence mit, or a NOTICE file there or in the upstream).",
-   "covers": ["listed_if_header", "S1", "R2", "step0_same_owner_name"],
+   "about": "ornith-1.5-35b-a3b-q4_k_m, by the rule alone, if the file's own header held the template that Hugging Face shows for its repository. Nobody has read that header: this case is what the rule would give, not what the file is. Against the reviewed entry: upstream same, sampler differs, level asked at differs, levels differs. Documents: the upstream's are stand-ins (licence mit, or a NOTICE file), the file's side is a stand-in (licence mit, or a NOTICE file there or in the upstream).",
+   "covers": ["listed_if_header", "S3", "R3", "step0_same_owner_name"],
    "input": {
     "lineage": [{"repository": "ornith-ai/Ornith-1.5-35B-A3B-GGUF", "base_model": null, "tags": []}],
     "same_owner_name": "ornith-ai/Ornith-1.5-35B-A3B",
@@ -3500,9 +3485,9 @@
    },
    "expected": {
     "settings_rule": "v1",
-    "index": "capability-index-v0.2",
-    "kind": "makers",
-    "marks": [],
+    "index": "capability-index-v0.2.1",
+    "kind": "file",
+    "marks": ["file_settings", "template_default_thinking"],
     "exception": null,
     "upstream": {
      "repository": "ornith-ai/Ornith-1.5-35B-A3B",
@@ -3512,39 +3497,36 @@
      "maker_row": null
     },
     "sampler": {
-     "step": "S1",
-     "outcome": "maker_config",
+     "step": "S3",
+     "outcome": "file_header",
      "settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
      "effective": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
      "origins": {
-      "temperature": "maker_config",
-      "top_p": "maker_config",
-      "top_k": "maker_config",
+      "temperature": "file_header",
+      "top_p": "file_header",
+      "top_k": "file_header",
       "min_p": "off",
       "repeat_penalty": "off",
       "presence_penalty": "off",
       "frequency_penalty": "off"
      },
-     "source": "https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B/blob/10fbf86fed7ecee4a061f8b499a618f46001cac1/generation_config.json",
-     "sources": {"maker_config": "valid", "file_header": "valid"}
+     "source": "https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF/blob/12393612fd4f730ff5aadc23e9b8f9648aa49ceb/Ornith-1.5-35B-Q4_K_M.gguf",
+     "sources": {"maker_config": "not_the_makers", "file_header": "valid"}
     },
     "reasoning": {
-     "step": "R2",
-     "outcome": "switch",
-     "asked": "on",
-     "asked_as": "switch",
+     "step": "R3",
+     "outcome": "no_maker_template",
+     "asked": "template_default",
+     "asked_as": "template_default",
      "level": null,
-     "worker_must_send": "enable_thinking",
+     "worker_must_send": null,
      "levels": [],
-     "from": "maker_template",
-     "source": "https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B/blob/10fbf86fed7ecee4a061f8b499a618f46001cac1/chat_template.jinja",
+     "from": "file_template",
+     "source": "https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF/blob/12393612fd4f730ff5aadc23e9b8f9648aa49ceb/Ornith-1.5-35B-Q4_K_M.gguf",
      "file_template": "header",
-     "templates": [
-      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "switch", "levels": [], "levels_by": null},
-      {"from": "file_template", "path": "Ornith-1.5-35B-Q4_K_M.gguf", "outcome": "switch", "levels": [], "levels_by": null}
-     ]
+     "templates": [{"from": "file_template", "path": "Ornith-1.5-35B-Q4_K_M.gguf", "outcome": "switch", "levels": [], "levels_by": null}]
     },
-    "notes": []
+    "notes": ["maker_config:not_the_makers", "maker_template:not_the_makers"]
    }
   },
   {

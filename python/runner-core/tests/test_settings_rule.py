@@ -162,8 +162,8 @@ class VectorTests(unittest.TestCase):
             *("maker_template:" + why for why in ("not_read", "too_large", "not_utf8", "empty", "too_deep", "duplicate_key", "not_json", "not_an_object", "no_chat_template", "several_one_folder_down", "not_the_makers")),
             *("file_template:" + why for why in ("too_large", "not_utf8", "empty"))})
         for word in ("conflict_config_before_header", "conflict_templates", "maker_row", "maker_template_order", "top_k_minus_one", "three_decimals", "absent_source", "invalid_source", "effective_in_full",
-                     "guard_list", "guard_mapping", "guard_resets", "guard_governs", "selector_alias", "level_order", "switch_not_operative", "file_template_from", "exception_digest", "exception_mapping", "exception_none",
-                     "probe", "control", "step0_followed", "step0_unreadable", "refused", "look_alike", "known_limit", "hostile_size", "hostile_depth", "hostile_json", "hostile_encoding", "hostile_control",
+                     "guard_list", "guard_mapping", "guard_resets", "guard_governs", "selector_alias", "straight", "derived_name", "level_order", "switch_not_operative", "file_template_from", "exception_digest",
+                     "exception_mapping", "exception_none", "probe", "control", "step0_followed", "step0_unreadable", "refused", "look_alike", "hostile_size", "hostile_depth", "hostile_json", "hostile_encoding", "hostile_control",
                      "hostile_number", "hostile_duplicate", "hostile_type", "hostile_time", "hostile_card", "listed", "listed_if_header", "listed_entry"):
             self.assertIn(word, covered)
 
@@ -175,7 +175,10 @@ class VectorTests(unittest.TestCase):
                 ("probe_equality_with_low_high_and_turbo", "not_exhaustive"), ("probe_xhigh_after_a_membership_branch", "not_exhaustive"), ("r3_unknown_level", "unknown_level"),
                 ("r3_not_exhaustive_words_become_another", "not_exhaustive"), ("r3_not_exhaustive_words_or_numbers", "not_exhaustive"), ("r3_unknown_level_beside_real_levels", "unknown_level"),
                 ("control_reset_outside_the_set", "not_exhaustive"), ("control_later_high_to_low_rewrite", "selector_rebound"), ("control_quoted_switch_text", "no_selector"),
-                ("r3_selector_rebound_to_a_member", "selector_rebound"), ("r3_guard_bypassed", "guard_bypassed"), ("r3_file_template_not_read_levels", "file_template_not_read"),
+                ("control_forced_low_before_the_guard", "selector_rebound"), ("control_inverted_mapping_before_the_guard", "selector_rebound"), ("control_swap_by_branches_before_the_guard", "selector_rebound"),
+                ("control_guard_only_in_an_elif_after_a_use", "guard_bypassed"), ("control_forced_enable_thinking_false", "switch_rebound"), ("control_same_owner_name_without_a_row", "no_maker_template"),
+                ("r3_selector_rebound_through_a_mapping_into_another_name", "selector_rebound"), ("r3_selector_rebound_by_branches_into_another_name", "selector_rebound"),
+                ("r3_selector_rebound_where_thinking_is_off", "selector_rebound"), ("r3_guard_bypassed", "guard_bypassed"), ("r3_file_template_not_read_levels", "file_template_not_read"),
                 ("r3_file_template_not_read_switch", "file_template_not_read"), ("r3_no_maker_template_file_declares", "no_maker_template")):
             with self.subTest(case=name):
                 self.assertEqual((named[name]["reasoning"]["outcome"], named[name]["reasoning"]["level"], named[name]["reasoning"]["asked"]), (outcome, None, "template_default"))
@@ -186,11 +189,44 @@ class VectorTests(unittest.TestCase):
                 self.assertEqual((named[name]["sampler"]["outcome"], named[name]["sampler"]["settings"], named[name]["sampler"]["effective"], named[name]["kind"], named[name]["index"]), ("settings_invalid", None, None, "invalid", None))
                 self.assertEqual(named[name]["sampler"]["sources"]["maker_config"], "invalid")
         self.assertEqual(named["s1_top_k_minus_one_is_zero"]["sampler"]["settings"]["top_k"], 0)
+        # What must still count, so that the rule is of use: a straight name, a default for input that was not sent, and the switch with such a default.
+        for name, outcome in (("control_straight_alias", "declared_levels"), ("control_default_for_absent_input", "declared_levels"), ("control_default_kept_where_sent", "declared_levels"),
+                              ("control_same_owner_name_with_a_row", "declared_levels"), ("r1_levels_looked_up_in_numbers", "declared_levels"), ("r1_a_name_made_from_the_selector_is_not_followed", "declared_levels"),
+                              ("r1_guard_whose_every_branch_raises", "declared_levels"), ("r2_switch_with_a_default_for_absent_input", "switch")):
+            with self.subTest(case=name):
+                self.assertEqual((named[name]["reasoning"]["outcome"], named[name]["marks"], named[name]["kind"]), (outcome, [], "makers"))
         for name, sampler in (("s3_self_resolved_repository", "file_header"), ("s2_self_resolved_repository_with_a_maker_row", "maker_file"), ("s3_same_account_rehost_of_another_makers_model", "file_header"),
                               ("exception_renamed_alias_of_a_listed_digest", "exception"), ("exception_new_mirror_of_a_listed_digest", "exception"), ("exception_not_for_a_retune_that_claims_the_parent", "maker_config"),
                               ("beside_listed_loyal_6gb", "maker_config"), ("listed_qwen4_35b_a3b_q4_k_m_with_its_reviewed_entry", "exception"), ("listed_qwen4_35b_a3b_q3_k_m_with_its_reviewed_entry", "exception")):
             with self.subTest(case=name):
                 self.assertEqual(named[name]["sampler"]["outcome"], sampler)
+
+    def test_the_same_owners_name_locates_an_upstream_and_makes_nothing_a_makers(self):
+        named = {case["name"]: case["expected"] for case, _ in cases() if "expected" in case}
+        without, with_row = named["control_same_owner_name_without_a_row"], named["control_same_owner_name_with_a_row"]
+        self.assertEqual((without["upstream"]["found_by"], without["sampler"]["outcome"], without["sampler"]["sources"]["maker_config"], without["kind"], without["marks"]),
+                         ("same_owner_name", "file_header", "not_the_makers", "file", ["file_settings", "template_default_thinking"]))
+        self.assertEqual((with_row["upstream"]["found_by"], with_row["upstream"]["maker_row"], with_row["sampler"]["outcome"], with_row["reasoning"]["level"]), ("same_owner_name", "owner_of_upstream", "maker_config", "high"))
+        for case, _ in cases():  # in every vector: a maker's sampler or a selected level through such an upstream only with a reviewed row for it, or a reviewed entry
+            found = case.get("expected")
+            if found and found["upstream"]["found_by"] == "same_owner_name" and (found["sampler"]["step"] == "S1" or found["reasoning"]["step"] in ("R1", "R2")):
+                self.assertEqual(found["upstream"]["maker_row"], "owner_of_upstream", case["name"])
+        # The reviewer's own input: a file of the right shape whose card names no base, and the plain name beside it.
+        given = a_file(lineage=[{"repository": "quantizer/Model-GGUF", "base_model": None, "tags": []}])
+        alone = rule.resolve(dict(given, same_owner_name="quantizer/Model"))
+        self.assertEqual((alone["upstream"]["found_by"], alone["sampler"]["step"], alone["reasoning"]["outcome"], alone["kind"], alone["marks"]),
+                         ("same_owner_name", "S3", "no_maker_template", "file", ["file_settings", "template_default_thinking"]))
+        row = rule.resolve(dict(given, same_owner_name="quantizer/Model", maker_row={"kind": "owner_of_upstream", "owner": "quantizer", "upstream": "quantizer/Model"}))
+        self.assertEqual((row["sampler"]["step"], row["reasoning"]["step"], row["reasoning"]["asked"], row["kind"], row["marks"]), ("S1", "R1", "high", "makers", []))
+        carded = rule.resolve(a_file())  # a card that names the upstream as the model this is a quantization of keeps its standing
+        self.assertEqual((carded["upstream"]["found_by"], carded["sampler"]["step"], carded["reasoning"]["step"], carded["marks"]), ("card", "S1", "R1", []))
+
+    def test_a_direction_that_a_servers_proof_cannot_see_is_not_declared(self):
+        """Two levels swapped before the guard render two different prompts, which is all that a server can show. The reader has to refuse it."""
+        swapped = "{% set reasoning_effort={'high':'low','low':'high'}[reasoning_effort] %}{% if reasoning_effort not in ['low','high'] %}{{ raise_exception('other') }}{% endif %}{{ reasoning_effort }}"
+        self.assertEqual(lane._took_the_level(lambda chat_template_kwargs: {"low": "rendered_high", "high": "rendered_low"}[chat_template_kwargs["reasoning_effort"]], "rendered_low", "high", ["low", "high"])[0], True)
+        found = rule.resolve(a_file(file__template=swapped, upstream__templates=[{"path": "chat_template.jinja", "text": swapped}]))
+        self.assertEqual((found["reasoning"]["outcome"], found["reasoning"]["level"], found["reasoning"]["worker_must_send"], found["marks"]), ("selector_rebound", None, None, ["template_default_thinking"]))
 
     def test_what_is_asked_cannot_be_mistaken(self):
         """A level is named only where it has to be sent, and whatever has to be sent is named: a worker that cannot send it must be refused, not given the template's default."""
@@ -278,10 +314,14 @@ class ListedModelTests(unittest.TestCase):
 
     def test_the_rule_alone_against_the_reviewed_entries(self):
         """The counts of the design's comparison, for the file's side as it was read and as it would be if each file's own header said the same. A change of the rule that moves one of them is a change of what it reads."""
-        self.assertEqual(self.against("listed_if_header"), {"upstream": {"same": 22, "differs": 3}, "sampler": {"same": 17, "differs": 3, "nothing": 5}, "levels": {"same": 19, "differs": 6}, "asked": {"same": 20, "differs": 5},
-                                                             "group": {"reference": 15, "template_default_thinking": 3, "default_settings": 5, "file_settings": 2}})
+        self.assertEqual(self.against("listed_if_header"), {"upstream": {"same": 22, "differs": 3}, "sampler": {"same": 17, "differs": 3, "nothing": 5}, "levels": {"same": 17, "differs": 8}, "asked": {"same": 18, "differs": 7},
+                                                             "group": {"reference": 13, "template_default_thinking": 3, "default_settings": 5, "file_settings": 4}})
         self.assertEqual(self.against("listed"), {"upstream": {"same": 22, "differs": 3}, "sampler": {"same": 17, "differs": 3, "nothing": 5}, "levels": {"same": 2, "differs": 23}, "asked": {"same": 2, "differs": 23},
-                                                   "group": {"template_default_thinking": 18, "default_settings": 5, "file_settings": 2}})
+                                                   "group": {"template_default_thinking": 16, "default_settings": 5, "file_settings": 4}})
+        # No listed file is reference by the rule alone through an upstream that only a name located.
+        for case, _, _ in self.listed("listed_if_header"):
+            if case["expected"]["upstream"]["found_by"] != "card":
+                self.assertNotEqual((case["expected"]["kind"], case["expected"]["marks"]), ("makers", []), case["name"])
 
     def test_with_its_reviewed_entry_every_listed_file_stays_as_it_is(self):
         for case, documents, entry in self.listed("listed"):
@@ -436,7 +476,27 @@ class ReaderTests(unittest.TestCase):
                 ("{% if a %}" + self.GUARD + "{{ reasoning_effort }}{% endif %}", "declared_levels", ["low", "high"]),
                 ("{% macro m() %}" + self.GUARD + "{% endmacro %}{{ reasoning_effort }}", "guard_bypassed", []),
                 (self.GUARD + "{% macro m() %}{{ reasoning_effort }}{% endmacro %}", "declared_levels", ["low", "high"]),
+                ("{% set reasoning_effort = 'low' %}" + self.GUARD + "{{ reasoning_effort }}", "selector_rebound", []),
+                ("{% set reasoning_effort = {'high': 'low', 'low': 'high'}[reasoning_effort] %}" + self.GUARD + "{{ reasoning_effort }}", "selector_rebound", []),
+                ("{% set e = {'high': 'low', 'low': 'high'}[reasoning_effort] %}" + self.GUARD + "{{ e }}", "selector_rebound", []),
+                ("{% set m = {'high': 'low', 'low': 'high'} %}" + self.GUARD + "{{ m.get(reasoning_effort) }}", "selector_rebound", []),
+                ("{% set m = {'high': 9, 'low': 1} %}" + self.GUARD + "{{ m[reasoning_effort] }}", "declared_levels", ["low", "high"]),
+                ("{% with reasoning_effort = 'low' %}" + self.GUARD + "{{ reasoning_effort }}{% endwith %}", "selector_rebound", []),
+                ("{% macro say(reasoning_effort) %}{{ reasoning_effort }}{% endmacro %}" + self.GUARD, "selector_rebound", []),
+                ("{% set e = reasoning_effort | default('high') | trim %}{% if e not in ['low', 'high'] %}{{ raise_exception('x') }}{% endif %}{{ e }}", "declared_levels", ["low", "high"]),
+                ("{% set e = reasoning_effort | upper %}{% if e not in ['low', 'high'] %}{{ raise_exception('x') }}{% endif %}{{ e }}", "free_form", []),
+                ("{% if reasoning_effort is not defined %}{% set reasoning_effort = 'high' %}{% endif %}" + self.GUARD + "{{ reasoning_effort }}", "declared_levels", ["low", "high"]),
+                ("{% if tools %}{% set reasoning_effort = 'high' %}{% endif %}" + self.GUARD + "{{ reasoning_effort }}", "selector_rebound", []),
+                ("{% if tools %}{{ reasoning_effort }}{% elif reasoning_effort not in ['low', 'high'] %}{{ raise_exception('x') }}{% endif %}{{ reasoning_effort }}", "guard_bypassed", []),
+                ("{% if reasoning_effort is none %}{% set reasoning_effort = 'low' %}{% elif reasoning_effort not in ['low', 'high'] %}{{ raise_exception('x') }}{% endif %}{{ reasoning_effort }}", "declared_levels", ["low", "high"]),
+                ("{{ reasoning_effort }}{% if reasoning_effort not in ['low', 'high'] %}{% set reasoning_effort = 'low' %}{% endif %}", "guard_bypassed", []),
                 ("{% if enable_thinking %}think{% endif %}", "switch", []),
+                ("{% set enable_thinking = false %}{% if enable_thinking %}think{% endif %}", "switch_rebound", []),
+                ("{% set enable_thinking = enable_thinking if enable_thinking is defined else True %}{% if enable_thinking %}think{% endif %}", "switch", []),
+                ("{% set enable_thinking = enable_thinking | default(true) %}{% if enable_thinking %}think{% endif %}", "switch", []),
+                ("{% if enable_thinking is not defined %}{% set enable_thinking = true %}{% endif %}{% if enable_thinking %}think{% endif %}", "switch", []),
+                ("{% for enable_thinking in [false] %}{% if enable_thinking %}think{% endif %}{% endfor %}", "switch_rebound", []),
+                ("{% if config.enable_thinking %}think{% endif %}", "no_selector", []),
                 ("{{ 'enable_thinking' }}{{ enable_thinking }}", "no_selector", []),
                 ("", "no_selector", [])):
             with self.subTest(text=text[:70]):

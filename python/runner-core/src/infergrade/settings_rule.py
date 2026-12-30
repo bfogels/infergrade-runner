@@ -9,10 +9,11 @@ parsed with fixed bounds on size, depth and the length of a number. Whatever a r
 cannot be used gives no settings, and the result says why. Only an input of another shape than the one below raises, always `SettingsRuleError`.
 
 The rule itself, in short. An entry that was reviewed for this very file goes first. Else the sampler is the maker's `generation_config.json`,
-else the file's own header, which is the maker's word only with a reviewed maker row, else the server's defaults. A source that says
-something wrong is invalid, and the rule ends there with `settings_invalid`: nothing else answers in its place. A level of reasoning, or
-the switch for thinking, is taken only where the maker's chat template declares it and the template in this very file's header says the
-same. Everything else is asked at the template's default, with its reason.
+else the file's own header, which is the maker's word only with a reviewed maker row, else the server's defaults. The upstream's documents are
+the maker's where the file's card names the upstream as the model it is a quantization of, or a reviewed maker row covers it. A source that
+says something wrong is invalid, and the rule ends there with `settings_invalid`: nothing else answers in its place. A level of reasoning, or
+the switch for thinking, is taken only where the maker's chat template declares it, the word that was sent reaches every use unchanged, and
+the template in this very file's header says the same. Everything else is asked at the template's default, with its reason.
 
 What `resolve` takes, a mapping with these keys:
 
@@ -25,7 +26,8 @@ What `resolve` takes, a mapping with these keys:
                repository, base_model (the `base_model` of its card's front matter: a name, a list of names, or None) and tags (Hugging Face's
                tags of it, of which only `base_model:<relation>:<name>` is read). One that could not be read has `"readable": False` instead.
   same_owner_name  only where the file's card names no base that Hugging Face relates as quantized, and its name ends in -GGUF: the
-               repository of that name without the ending, as Hugging Face spells it, or None where there is none
+               repository of that name without the ending, as Hugging Face spells it, or None where there is none. The name is a place
+               to look and proves nothing: what is found there is a maker's only with a maker row for it
   upstream     revision (the pinned commit of the upstream model, or None where it cannot be read), generation_config (its
                `generation_config.json`, or None), templates (a list of `{"path", "text"}`: each of `chat_template.jinja`,
                `tokenizer_config.json`, `chat_template.json` and `<folder>/chat_template.jinja` that the repository has at that commit;
@@ -64,7 +66,8 @@ INDEX_MAKERS, INDEX_OTHER = "capability-index-v0.2", "capability-index-v0.2.1"
 SAMPLER = {"S0": "exception", "S1": "maker_config", "S2": "maker_file", "S3": "file_header", "S4": "default"}
 INVALID = "settings_invalid"  # the sampler's outcome where a source is invalid: no step, no settings and no index
 # What a chat template can say of thinking by itself, and what the two templates of a file can come to together.
-TEMPLATE_DEFAULT_REASONS = ("no_selector", "free_form", "not_exhaustive", "unknown_level", "incomplete_declaration", "conflicting_declarations", "fewer_than_two_levels", "selector_rebound", "guard_bypassed")
+TEMPLATE_DEFAULT_REASONS = ("no_selector", "switch_rebound", "free_form", "not_exhaustive", "unknown_level", "incomplete_declaration", "conflicting_declarations", "fewer_than_two_levels", "selector_rebound",
+                            "guard_bypassed")
 REASONING = {"R0": ("reviewed",), "R1": ("declared_levels",), "R2": ("switch",),
              "R3": TEMPLATE_DEFAULT_REASONS + ("no_template", "no_maker_template", "templates_disagree", "file_template_not_read")}
 KINDS = {"exception": "makers", "maker_config": "makers", "maker_file": "makers", "file_header": "file", "default": "default", INVALID: "invalid"}
@@ -99,6 +102,7 @@ MOST_NUMBER = 64  # characters of one number in a JSON document
 MOST_FOLLOWED = 4  # repositories that step 0 follows from the file's own
 MOST_BASES, MOST_TAGS, MOST_TEMPLATES = 64, 4096, 16  # of a card's base models and a repository's tags that are looked at, and template files that may be given
 MOST_WORD = 32  # characters of a quoted word in a template that is kept. A longer one is no word of any set
+MOST_INLINE = 512  # words of a mapping written on the spot that are looked through
 
 HF = "https://huggingface.co/"
 _REPOSITORY = re.compile(r"[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}", re.ASCII)
@@ -418,12 +422,13 @@ def _selector_names(tags: List[Tuple[bool, List[Word]]]) -> frozenset:
     return frozenset(names)
 
 
-def _mapping(words: List[Word]) -> Optional[Tuple[str, List[Optional[str]]]]:
-    """The name and the keys of `set name = {...}`, a mapping from quoted words that holds no other mapping."""
+def _mapping(words: List[Word]) -> Optional[Tuple[str, List[Optional[str]], bool]]:
+    """Of `set name = {...}`, a mapping from quoted words that holds no other mapping: its name, its keys, and whether a value of it is a quoted word."""
     last = len(words) - 1
     if last < 5 or words[0] != _SET or words[1][0] != "name" or words[2] != _EQUALS or words[3] != ("op", "{") or words[last] != ("op", "}"):
         return None
     keys: List[Optional[str]] = []
+    to_words = False
     at = 4
     while at < last:
         if words[at][0] != "string" or words[at + 1] != _COLON:
@@ -441,21 +446,27 @@ def _mapping(words: List[Word]) -> Optional[Tuple[str, List[Optional[str]]]]:
             at += 1
         if at == start or inside:
             return None
+        to_words = to_words or (at - start == 1 and words[start][0] == "string")
         at += 1
-    return str(words[1][1]), keys
+    return str(words[1][1]), keys, to_words
 
 
 def _mappings(tags: List[Tuple[bool, List[Word]]]) -> Dict[str, List[Optional[str]]]:
-    """Each mapping that the template defines once by name."""
-    found: Dict[str, List[Optional[str]]] = {}
+    """The keys of each mapping that the template defines once by name."""
+    return {name: held[0] for name, held in _mappings_and_kind(tags).items()}
+
+
+def _mappings_and_kind(tags: List[Tuple[bool, List[Word]]]) -> Dict[str, Tuple[List[Optional[str]], bool]]:
+    """Each mapping that the template defines once by name: its keys, and whether it leads from words to words."""
+    found: Dict[str, Tuple[List[Optional[str]], bool]] = {}
     twice = set()
     for statement, words in tags:
         held = _mapping(words) if statement else None
         if held and held[0] in found:
             twice.add(held[0])
         elif held:
-            found[held[0]] = held[1]
-    return {name: keys for name, keys in found.items() if name not in twice}
+            found[held[0]] = (held[1], held[2])
+    return {name: held for name, held in found.items() if name not in twice}
 
 
 def _membership(words: List[Word], at: int, names: frozenset) -> Optional[Tuple[int, bool]]:
@@ -549,6 +560,74 @@ def _operative(statement: bool, words: List[Word]) -> bool:
     return ("name", "if") in words and words.index(("name", "if")) < len(words) - 1 - words[::-1].index(("name", SWITCH))
 
 
+def _absent(condition: List[Word], names: frozenset) -> bool:
+    """Whether a condition can hold only where the input was not sent: what a branch under it sets is a default, not a new value.
+
+    A test that the name is not there is `x is not defined`, `x is undefined`, `x is none`, `not x is defined` or `not x`. The condition is
+    such tests joined by `or`, or anything joined by `and` with one such test in it. A condition with brackets is none.
+    """
+    if ("op", "(") in condition or ("op", ")") in condition:
+        return False
+    joined = ("name", "or") if ("name", "or") in condition else _AND
+    if joined == ("name", "or") and _AND in condition:
+        return False
+    tests: List[bool] = []
+    part: List[Word] = []
+    for word in condition + [joined]:
+        if word != joined:
+            part.append(word)
+            continue
+        named = [one for one in part if one[0] == "name" and one[1] in names]
+        rest = [one for one in part if one not in named]
+        tests.append(len(named) == 1 and (part == [_NOT, named[0]] or part[:1] == [named[0]] and rest in ([_IS, _NOT, ("name", "defined")], [_IS, ("name", "undefined")], [_IS, ("name", "none")])
+                                          or part == [_NOT, named[0], _IS, ("name", "defined")]))
+        part = []
+    return all(tests) if joined == ("name", "or") else any(tests)
+
+
+def _keeps(words: List[Word]) -> Optional[str]:
+    """The name of `set x = x if x is defined else ...`: x keeps what was sent, and gets a default only where nothing was. The test may also be `x is not none`, or x alone, or these joined by `and`."""
+    if len(words) < 7 or words[0] != _SET or words[1][0] != "name" or words[2] != _EQUALS or words[3] != words[1] or words[4] != ("name", "if") or ("name", "else") not in words:
+        return None
+    part: List[Word] = []
+    for word in words[5:words.index(("name", "else"))] + [_AND]:
+        if word != _AND:
+            part.append(word)
+        elif part not in ([words[1]], [words[1], _IS, ("name", "defined")], [words[1], _IS, _NOT, ("name", "none")], [words[1], _IS, _NOT, ("name", "undefined")]):
+            return None
+        else:
+            part = []
+    return str(words[1][1])
+
+
+def _renamed(words: List[Word], names: frozenset, kinds: Mapping[str, Tuple[List[Optional[str]], bool]]) -> bool:
+    """Whether this tag looks the selector up in a mapping that leads from words to words: what comes out is another word than what went in.
+
+    A mapping from levels to numbers is the template's own measure of each level. A mapping from words to words can turn high into low.
+    """
+    for at in range(1, len(words) - 2):
+        if words[at + 1][0] != "name" or words[at + 1][1] not in names:
+            continue
+        before = words[at - 1]
+        if words[at] == ("op", "[") and words[at + 2] == ("op", "]"):
+            if before[0] == "name" and before[1] in kinds and kinds[str(before[1])][1]:
+                return True
+            if before == ("op", "}"):  # a mapping written on the spot
+                back, depth = at - 1, 0
+                while back >= 0 and at - back <= MOST_INLINE:
+                    depth += 1 if words[back] == ("op", "}") else -1 if words[back] == ("op", "{") else 0
+                    if back < at - 1 and words[back] == _COLON and words[back + 1][0] == "string" and depth == 1:
+                        return True
+                    if not depth:
+                        break
+                    back -= 1
+                if depth:
+                    return True  # too long to look through: not known to be harmless
+        elif words[at] == ("op", "(") and before == ("attr", "get") and at >= 3 and words[at - 3][0] == "name" and words[at - 3][1] in kinds and kinds[str(words[at - 3][1])][1]:
+            return True
+    return False
+
+
 def _spans(found: List[Tuple[int, int]]) -> Tuple[List[int], List[int]]:
     """Parts of a template, each from one tag to another, as one sorted list of parts that do not overlap: where each begins, and where it ends."""
     begins: List[int] = []
@@ -568,20 +647,37 @@ def _inside(spans: Tuple[List[int], List[int]], at: int) -> bool:
     return place >= 0 and at < spans[1][place]
 
 
-def _walk(tags: List[Tuple[bool, List[Word]]], names: frozenset, maps: Mapping[str, List[Optional[str]]]) -> Dict[str, Any]:
-    """What a template does with the effort selector.
+def _targets(word: Optional[str], words: List[Word]) -> List[Word]:
+    """The names that a tag gives a value: of `set`, of the variable of a `for`, of `with`, and of the parameters of a `macro`."""
+    if word == "set":
+        return words[1:words.index(_EQUALS) if _EQUALS in words else len(words)]
+    if word == "for":
+        return words[1:words.index(_IN) if _IN in words else len(words)]
+    if word == "with":
+        return [one for place, one in enumerate(words[:-1]) if words[place + 1] == _EQUALS]
+    return words[2:] if word == "macro" else []
+
+
+def _walk(tags: List[Tuple[bool, List[Word]]], names: frozenset, kinds: Mapping[str, Tuple[List[Optional[str]], bool]]) -> Dict[str, Any]:
+    """What a template does with the effort selector, and with the switch.
 
     guards    the set of each guard, and whether it is written as a list or is a mapping. A guard is a branch of an `if` whose condition is
               `_guard`'s and whose body, for every word outside the set, raises or sets the selector to a word of the set. "Raises" is a call
               of `raise_exception` in the branch itself, or an `if` with an `else` there whose every branch raises.
     compared  each quoted word that the selector is compared with by `==`
     others    whether the selector is tested for membership anywhere in a way that is no guard
-    rebound   whether the selector, or a name that is the selector, is set again behind the first guard, by anything but the guard itself
-    bypassed  whether the selector is used at a place that no guard stands before on every way there: a guard counts for the part of the
-              template that it stands in, and for nothing outside it
+    rebound   whether the selector gets another value anywhere in the template, before a guard or behind it: a name that is the selector is
+              set, by anything but a guard's own reset or a default for input that was not sent; or it is looked up in a mapping from words to
+              words; or, in a branch that compares it with one level, some name is set to another
+    bypassed  whether the selector is used at a place that a guard need not have stood before. A guard counts for the part of the template
+              that it stands in and for nothing outside it; one that only resets counts from itself on; and one in an `elif` counts for
+              nothing unless every branch before it is for input that was not sent
+    switch_rebound  whether `enable_thinking` is set by anything but a default for input that was not sent
     """
+    maps = {name: held[0] for name, held in kinds.items()}
+    switch = frozenset((SWITCH,))
     compared: List[Optional[str]] = []
-    others = False
+    others = renamed = switch_rebound = False
     guards: List[Dict[str, Any]] = []
     uses: List[int] = []
     sets: List[int] = []
@@ -589,8 +685,10 @@ def _walk(tags: List[Tuple[bool, List[Word]]], names: frozenset, maps: Mapping[s
     sets_of: Dict[int, frozenset] = {}  # the words of each set, made once: a mapping that many guards name is one set
     stack: List[List[Any]] = []  # of each open part: its word, its finished branches (of an `if`), the part or branch that is open, and whether an `if` has an `else`
 
-    def part(at: int, guard: Optional[Tuple[List[Optional[str]], str]] = None, within: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return {"guard": guard, "raises": False, "resets": [], "begin": at, "end": len(tags), "within": within}
+    def part(at: int, condition: Optional[List[Word]] = None, within: Optional[Dict[str, Any]] = None, skippable: bool = False) -> Dict[str, Any]:
+        equal = _tests(condition, names, maps)[1] if condition is not None else []
+        return {"guard": _guard(condition, names, maps) if condition is not None else None, "raises": False, "resets": [], "begin": at, "end": len(tags), "within": within, "skippable": skippable,
+                "absent": condition is not None and _absent(condition, names), "switch_absent": condition is not None and _absent(condition, switch), "equal": equal}
 
     def words_of(held: List[Optional[str]]) -> frozenset:
         if id(held) not in sets_of:
@@ -608,26 +706,34 @@ def _walk(tags: List[Tuple[bool, List[Word]]], names: frozenset, maps: Mapping[s
     for at, (statement, words) in enumerate(tags):
         tested, equal = _tests(words, names, maps)
         compared.extend(equal)
+        renamed = renamed or _renamed(words, names, kinds)
         top = stack[-1] if stack else None
         inside = top is not None and top[0] == "if"
         word = words[0][1] if statement and words and words[0][0] == "name" else None
         named = any(one[0] == "name" and one[1] in names for one in words)
         if word in ("if", "elif") and (word == "if" or inside):
-            guard = _guard(words[1:], names, maps)
             if word == "if":
-                stack.append(["if", [], part(at, guard, top[2] if top else None), False])
+                stack.append(["if", [], part(at, words[1:], top[2] if top else None), False])
             else:
                 top[2]["end"] = at
                 top[1].append(top[2])
-                top[2] = part(at, guard, top[2]["within"])
-            others = others or (tested and guard is None)
-            if named and guard is None:
+                top[2] = part(at, words[1:], top[2]["within"], not all(one["absent"] for one in top[1]))
+            others = others or (tested and stack[-1][2]["guard"] is None)
+            if named and stack[-1][2]["guard"] is None:
                 uses.append(at)
             continue
         others = others or tested
         straight = _straight(words) if word == "set" else None
         if named and not (straight and straight[1] in names):  # `set a = reasoning_effort` uses nothing: it makes a the selector
             uses.append(at)
+        targets = [one[1] for one in _targets(word, words) if one[0] == "name"]
+        kept = _keeps(words) if word == "set" else None
+        if any(name in names for name in targets) and not (straight and straight[1] in names) and kept not in names and not (inside and top[2]["absent"] and word == "set"):
+            sets.append(at)
+        if SWITCH in targets and not (straight and straight[1] == SWITCH) and kept != SWITCH and not (inside and top[2]["switch_absent"] and word == "set"):
+            switch_rebound = True
+        if inside and word == "set" and len(words) == 4 and words[3][0] == "string" and words[3][1] in EFFORT_WORDS and any(other != words[3][1] for other in top[2]["equal"]):
+            renamed = True  # under `x == 'high'` a name is set to `low`: another word than the one that was sent, under whatever name
         if not statement:
             if inside and words[:2] == [("name", "raise_exception"), ("op", "(")]:
                 top[2]["raises"] = True
@@ -645,16 +751,12 @@ def _walk(tags: List[Tuple[bool, List[Word]]], names: frozenset, maps: Mapping[s
                 if top[3] and all(one["raises"] for one in branches) and stack and stack[-1][0] == "if":
                     stack[-1][2]["raises"] = True
         elif word in _BLOCKS:
-            if word == "for" and any(one[0] == "name" and one[1] in names for one in words[1:words.index(_IN) if _IN in words else len(words)]):
-                sets.append(at)  # a loop over a name that is the selector sets it
             stack.append([word, [], part(at), False])
         elif word is not None and word[:3] == "end":
             if top is not None and top[0] == word[3:]:
                 stack.pop()
                 top[2]["end"] = at
         elif word == "set":
-            if len(words) > 1 and words[1][0] == "name" and words[1][1] in names and not (straight and straight[1] in names):
-                sets.append(at)
             if _EQUALS not in words:
                 stack.append(["set", [], part(at), False])  # `set x` up to `endset`
             elif inside and len(words) == 4 and words[1][0] == "name" and words[1][1] in names and words[2] == _EQUALS and words[3][0] == "string":
@@ -666,11 +768,11 @@ def _walk(tags: List[Tuple[bool, List[Word]]], names: frozenset, maps: Mapping[s
                     no_guard.append(one["begin"])
                     uses.append(one["begin"])
     sides = _spans([(one["begin"], one["end"]) for one in guards])  # what a guard does on its failing side is the guard, not a use and not a new value
-    first = min((one["begin"] for one in guards), default=len(tags))
-    everywhere = any(one["within"] is None for one in guards)
-    governed = _spans([(one["within"]["begin"], one["within"]["end"]) for one in guards if one["within"] is not None])
+    counted = [one for one in guards if not one["skippable"]]
+    everywhere = any(one["within"] is None and one["raises"] for one in counted)
+    governed = _spans([(one["within"]["begin"] if one["raises"] else one["end"], one["within"]["end"] if one["within"] is not None else len(tags)) for one in counted if one["within"] is not None or not one["raises"]])
     return {"guards": [(words_of(one["guard"][0]), one["guard"][1]) for one in guards], "compared": compared, "others": others or bool(no_guard),
-            "rebound": any(at > first and not _inside(sides, at) for at in sets),
+            "rebound": renamed or any(not _inside(sides, at) for at in sets), "switch_rebound": switch_rebound,
             "bypassed": not everywhere and any(not _inside(sides, at) and not _inside(governed, at) for at in uses)}
 
 
@@ -682,6 +784,7 @@ def read_template(text: str) -> Dict[str, Any]:
     template says by itself:
 
       switch, no_selector       it does not name `reasoning_effort`, and does or does not test `enable_thinking`
+      switch_rebound            it tests `enable_thinking` and also sets it, so what was sent need not be what is tested
       declared_levels           it holds the effort selector to one set of words, with `levels` those of the set, the lowest first
       free_form                 it names the selector and tests it against nothing
       not_exhaustive            it tests the selector, and no test is a guard: other words pass
@@ -689,19 +792,24 @@ def read_template(text: str) -> Dict[str, Any]:
       unknown_level             the set of its guards holds a word that is none of the six levels, `none` or `off`
       incomplete_declaration    it compares the selector with a word that the set does not hold
       fewer_than_two_levels     the set holds one level or none
-      selector_rebound          behind its guard the selector is set again, so the guard does not say what the template goes on with
-      guard_bypassed            the selector is used where its guard need not have run: the guard stands in a part of the template, and the use outside it
+      selector_rebound          the selector gets another value somewhere, before the guard or behind it, so the word that was sent need not be the one that the template goes on with
+      guard_bypassed            the selector is used where its guard need not have run
 
-    The selector is `reasoning_effort` and any name set straight from it (`_selector_names`). `_walk` says what a guard is. `levels_by` says
-    whether the set is written as a `list` or is a `mapping` that the template defines. Where the reader is not sure, the template declares nothing.
+    The selector is straight from the input to its uses, or the template declares nothing. Straight is: `reasoning_effort` itself, and a name
+    set from a straight name and nothing else (`set x = reasoning_effort`), also through `default`, which acts only where nothing was sent, and
+    through `string`, `lower` and `trim`, which leave every word that a run sends as it is. A straight name stays straight where it gets a
+    default for input that was not sent: `set x = x if x is defined else ...` (`_keeps`), or a `set` in a branch whose condition holds only
+    where nothing was sent (`_absent`). A guard's own reset to a word of its set is the guard. Anything else that gives a straight name a value
+    is not straight (`_walk`), wherever it stands. A name made from the selector in any other way is not followed: the reader does not know
+    what such a name holds. `levels_by` says whether the set is written as a `list` or is a `mapping` that the template defines. Where the
+    reader is not sure, the template declares nothing.
     """
     text = _without_comments(text)
     tags = _tags(text)
     read: Dict[str, Any] = {"reads_switch": any(_operative(statement, words) for statement, words in tags), "reads_effort": bool(_READS_EFFORT.search(text)), "levels": [], "levels_by": None}
+    found = _walk(tags, _selector_names(tags), _mappings_and_kind(tags))
     if not read["reads_effort"]:
-        return dict(read, outcome="switch" if read["reads_switch"] else "no_selector")
-    names = _selector_names(tags)
-    found = _walk(tags, names, _mappings(tags))
+        return dict(read, outcome=("switch_rebound" if found["switch_rebound"] else "switch") if read["reads_switch"] else "no_selector")
     if not found["guards"]:
         return dict(read, outcome="not_exhaustive" if found["others"] or found["compared"] else "free_form")
     words = found["guards"][0][0]
@@ -934,8 +1042,11 @@ def _checked(documents: Any) -> Dict[str, Any]:
         _object(defaults, "defaults", ("settings", "source"))
         _need(isinstance(defaults["source"], str) and 1 <= len(defaults["source"]) <= 300, "defaults.source must say where the defaults are from, in at most 300 characters")
         defaults = {"settings": _job_settings(defaults["settings"], "defaults.settings"), "source": defaults["source"]}
-    # A repository that is its own upstream is no maker's by that alone: its documents are a maker's only with a row that says so.
-    return {"file": file, "upstream": upstream, "found": found, "templates": list(templates), "maker_row": maker_row, "makers_documents": found["found_by"] != "itself" or maker_row is not None,
+    # Only a card that names the upstream as the model this file is a quantization of makes its documents a maker's by itself. An upstream that
+    # was found by the same owner's name, and a repository that is its own upstream, were only located: their documents are a maker's with a
+    # reviewed row for that upstream, or for a repository that is its own upstream a row for that very repository, and not without.
+    covered = maker_row == "owner_of_upstream" or maker_row is not None and found["found_by"] == "itself"
+    return {"file": file, "upstream": upstream, "found": found, "templates": list(templates), "maker_row": maker_row, "makers_documents": found["found_by"] == "card" or covered,
             "exception": _reviewed(documents, file), "defaults": defaults}
 
 

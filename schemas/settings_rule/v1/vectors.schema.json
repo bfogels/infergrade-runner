@@ -370,6 +370,7 @@
         "declared_levels",
         "switch",
         "no_selector",
+        "switch_rebound",
         "free_form",
         "not_exhaustive",
         "unknown_level",
@@ -623,6 +624,7 @@
                 "declared_levels",
                 "switch",
                 "no_selector",
+                "switch_rebound",
                 "free_form",
                 "not_exhaustive",
                 "unknown_level",
@@ -763,7 +765,7 @@
         "invalid",
         "valid"
       ],
-      "description": "none: no such document. not_the_makers: a document of a repository that is its own upstream, with no maker row. absent: nothing in it is wrong and it names no temperature. invalid: it says something wrong. valid: it names a sampler."
+      "description": "none: no such document. not_the_makers: a document of a repository that was only located, by the same owner's name or as its own upstream, with no reviewed row for it. absent: nothing in it is wrong and it names no temperature. invalid: it says something wrong. valid: it names a sampler."
     },
     "effective": {
       "type": "object",
