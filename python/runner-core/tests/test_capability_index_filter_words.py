@@ -12,14 +12,17 @@ import own_folders  # noqa: F401 - first, so that no test touches the folders of
 import contextlib
 import copy
 import hashlib
+import inspect
 import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -28,6 +31,7 @@ import capability_index as index  # noqa: E402 - the real run
 import capability_index_definition as definition  # noqa: E402
 from with_linux_servers import setUpModule, tearDownModule  # noqa: E402, F401 - the current index, which is v0.2
 from infergrade import capability_index_at_once as at_once  # noqa: E402
+from infergrade import capability_index_evidence as evidence  # noqa: E402
 from infergrade import capability_index_job as index_job  # noqa: E402
 from infergrade import cli, experimental_jobs as jobs, transport  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
@@ -41,6 +45,7 @@ from test_experimental_jobs import EXAMPLES, FakeHub  # noqa: E402
 V02 = definition.V02
 JOB = next(job for job in EXAMPLES["valid"] if job["type"] == index_job.JOB_TYPE)
 GONE = index_job.LEFT_OUT
+FAILED = index_job.MEASUREMENT_FAILED  # in the place of why a measurement was not made, where that is no sentence of the measurement's own
 ORDINARY = ("somebody-here", "box-of-somebody")  # what the user and the machine of these tests are called, unless a test says otherwise
 CARD = "https://huggingface.co/some/model/blob/%s/README.md" % ("a" * 40)
 LEVELS = ("--thinking-levels", "low,medium,high", "--thinking-source", CARD)
@@ -51,6 +56,7 @@ BY_HAND = {"queue": ("--one-queue",), "complete": ("--tier-name", "complete", "-
 # What a Hub can ask of a worker. `listed`: the setup's file is one that Runner lists with its levels, so the server is started with the highest.
 JOBS = {"quick": {}, "batch": {"batch": 2}, "slots": {"slots": 4}, "standard": {"tier": "standard"}, "listed": {"listed": True}}
 YEAR = time.strftime("%Y", time.gmtime())  # in the time of every measurement that these runs make
+BUSY = lane.readiness_problem  # the lane's own, before a test stands in for it
 # The account's name, its home folder, a drive and the machine's name, each in a sentence as another program would say it.
 USER, MACHINE = "quillon", "box-of-quillon"
 PRIVATE = ("quillon may not do that", "cannot open /Users/quillon/models/some.gguf", "no room in /Volumes/Model Drive/private/project/model.gguf", "box-of-quillon is asleep",
@@ -79,14 +85,16 @@ def changed(value, change, at=(), key=""):
     return [changed(one, change, at, key) for one in value] if isinstance(value, list) else value
 
 
-def by_the_lists(key, text):
-    """Whether the lists of fields send this text without a look at what the user is called: what a program compares, and Runner's own sentences."""
-    return key in index_job._OWN_SENTENCES or key in index_job._FIELDS or key.endswith("sha256") or key in index_job._CODES and bool(re.fullmatch(r"[\w.:+-]*", text))
+def by_the_lists(key, text, at=()):
+    """Whether the lists of fields send this text without a look at what the user is called: what a program compares, and Runner's own sentences.
+    Why a measurement was not made is no such sentence, though the index's summary has the same name: that one is a reason, by its place."""
+    own = key in index_job._OWN_SENTENCES and tuple(at[-3:]) != index_job._MEASUREMENT_REASON
+    return own or key in index_job._FIELDS or key.endswith("sha256") or key in index_job._CODES and bool(re.fullmatch(r"[\w.:+-]*", text))
 
 
 def free(report):
     """The places of a report that hold free text for the filter, with what stands there: everything that the lists do not send as it is."""
-    return [(at, key, text) for at, key, text in strings(report) if not by_the_lists(key, text)]
+    return [(at, key, text) for at, key, text in strings(report) if not by_the_lists(key, text, at)]
 
 
 def names_in(report):
@@ -102,7 +110,7 @@ def names_in(report):
 
     found, own = set(), index_job._own_words()
     for at, key, text in (*strings(report), *(((), "", name) for name in keys(report))):
-        if key and not by_the_lists(key, text) and not index_job._proven(at, text, frozenset(), own) and not index_job._OWN_REASONS.fullmatch(text):
+        if key and not by_the_lists(key, text, at) and not index_job._proven(at, text, own) and not index_job._OWN_REASONS.fullmatch(text):
             continue
         runs = re.findall(r"[^\W_]+", text)
         found |= {*runs, *re.findall(r"\d+", text), *(run[:size] for run in runs for size in (2, 3, 4)), *(run[-size:] for run in runs for size in (2, 3))}
@@ -142,7 +150,7 @@ class BothWaysOut(v01.Runs):
         for name in ("INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN", "CUDA_VISIBLE_DEVICES"):
             os.environ.pop(name, None)
         self.machine = ORDINARY[1]
-        self.run, _, _ = stable.NoStoredIdWhereAPersonReads.with_a_queue(self)
+        self.run, _, self.busy = stable.NoStoredIdWhereAPersonReads.with_a_queue(self)  # `busy["found"]`: why the machine cannot be measured now
         together = index.queue.run  # the stand-in for one queue
 
         def queue_with_names(asked, folder, cache, **named):
@@ -317,9 +325,9 @@ class WhatIsPrivateStillGoes(BothWaysOut):
         own = index_job._own_words()
 
         def put(at, key, was):
-            if by_the_lists(key, was):
+            if by_the_lists(key, was, at):
                 return was
-            return "%s %s" % (was, text) if own_word_first and index_job._proven(at, was, frozenset(), own) else text
+            return "%s %s" % (was, text) if own_word_first and index_job._proven(at, was, own) else text
 
         def seed(report):
             report = changed(copy.deepcopy(report), put)
@@ -327,8 +335,10 @@ class WhatIsPrivateStillGoes(BothWaysOut):
                 row.update(problem=text, regrade="failed: " + text, regrade_problem=text)
                 if row.get("at_once_chosen"):
                     row["at_once_chosen"].update(measured_at=text)
+                    row["at_once_chosen"]["measurement"] = {**(row["at_once_chosen"].get("measurement") or {}), "not_measured": text}
             report["setup"]["left_out"] = {"scicode": text}
             report["extension"]["left_out"] = {"terminal_bench": text}
+            report["setup"]["overrides"] = [*(report["setup"].get("overrides") or []), {"name": "python", "value": text}, {"name": "python", "value": text + "\n3.12"}]
             return report
         return seed
 
@@ -350,9 +360,13 @@ class WhatIsPrivateStillGoes(BothWaysOut):
                                 self.assertNotIn(private, sent)
                             # Every one of those places holds the fixed sentence, or the fixed beginning that Runner itself put before a reason.
                             after = {(at, text): one for (at, _, text), (_, _, one) in zip(strings(given["report"]), strings(body["report"]))}
+                            reasons = [at for at, _, _ in places if at[-3:] == index_job._MEASUREMENT_REASON]  # why a measurement was not made is among them
                             for at, _, was in places:
-                                self.assertIn(after[at, was], (GONE, "failed: " + GONE), (at, was))
-                            self.assertGreaterEqual(sent.count(GONE), len(places))
+                                self.assertIn(after[at, was], (FAILED,) if at in reasons else (GONE, "failed: " + GONE), (at, was))
+                            self.assertEqual((sent.count(FAILED), len(reasons) > 0), (len(reasons), True))
+                            self.assertGreaterEqual(sent.count(GONE), len(places) - len(reasons))
+                            pythons = [one["value"] for one in body["report"]["setup"]["overrides"] if one["name"] == "python"]
+                            self.assertEqual(pythons, [evidence.PYTHON_NOT_KNOWN] * 2)  # what a Python's probe printed is sent as a version or not at all
         self.seed = None
 
     def test_a_reason_of_a_real_run_goes_with_every_sentence_that_quotes_it(self):
@@ -393,28 +407,23 @@ class WhatIsPrivateStillGoes(BothWaysOut):
         for field, words in sorted(own.items()):
             for word in sorted(words) if not callable(words) else ():
                 name = max(re.findall(r"[^\W_]{2,}", word), key=len)
-                wrong = [(at, key, was) for at, key, was in places if not index_job._proven(at, word, frozenset(), own)]
+                wrong = [(at, key, was) for at, key, was in places if not index_job._proven(at, word, own)]
                 self.assertGreater(len(wrong), 15, word)
 
                 def put(at, key, was, word=word, wrong=wrong):
-                    if by_the_lists(key, was):
+                    if by_the_lists(key, was, at):
                         return was
-                    return word if (at, key, was) in wrong else "%s, and more" % word if own.get(at) is not None or index_job._proven(at, was, frozenset(), own) else was
+                    return word if (at, key, was) in wrong else "%s, and more" % word if own.get(at) is not None or index_job._proven(at, was, own) else was
                 seeded = changed(copy.deepcopy(report), put)
                 sent = index_job.without_local_folders(seeded, given["folders"], (*ORDINARY, name))
                 for (at, key, was), (_, _, now) in zip(strings(seeded), strings(sent)):
-                    if not by_the_lists(key, was) and (was == word or was == "%s, and more" % word):
+                    if not by_the_lists(key, was, at) and (was == word or was == "%s, and more" % word):
                         self.assertEqual(now, GONE, (field, word, name, at))
                         tried += 1
                 # And where it is Runner's own word, in its own field, the same user leaves it.
                 kept = index_job.without_local_folders({"here": word} if not field else self.at(field, word), [], (name,))
                 self.assertEqual(kept, self.at(field, word), (field, word, name))
         self.assertGreater(tried, 5000)
-        # A time, a digest or a number that is, whole, what the machine or its user is called proves nothing either.
-        for whole in ("2026", "24564", "12.5", "0" * 40, "2026-12-30T17:49:59Z"):
-            self.assertEqual(index_job.without_local_folders({"a field that nobody knows": whole, "problem": whole}, [], (whole,)), {"a field that nobody knows": GONE, "problem": GONE})
-            self.assertEqual(index_job.without_local_folders({"a field that nobody knows": whole}, [], ("somebody",)), {"a field that nobody knows": whole})
-        self.assertEqual(index_job.without_local_folders({"a field that nobody knows": "in 2026", "problem": "2026-12-30 17:49"}, [], ("2026",)), {"a field that nobody knows": GONE, "problem": GONE})
 
     @staticmethod
     def at(field, word):
@@ -434,7 +443,7 @@ class TheWordsAreTheCodesOwn(BothWaysOut):
         for what, send in self.ways():
             _, given = send()
             for at, key, text in strings(given["report"]):
-                if not by_the_lists(key, text) and key not in index_job._REASONS and not index_job._proven(at, text, frozenset(), own):
+                if not by_the_lists(key, text, at) and key not in index_job._REASONS and not index_job._proven(at, text, own):
                     unknown.setdefault(".".join(at), set()).add(text)
         self.assertEqual(unknown, {})
 
@@ -490,6 +499,285 @@ class TheWordsAreTheCodesOwn(BothWaysOut):
         with mock.patch.object(index_job, "index_run", side_effect=lane.HarnessError(index_job.NOT_CARRIED)):
             self.assertEqual(self.plain({"setup": {"reasoning": {"asked": "highest", "server": ["--reasoning-effort", "high"]}}}, [], ("highest",)),
                              {"setup": {"reasoning": {"asked": GONE, "server": ["--reasoning-effort", "high"]}}})
+
+
+class OnlyWhereRunnerWritesIt(BothWaysOut):
+    """A time or a number is Runner's own in the place where Runner writes one, and nowhere else: in a reason it is another program's text like any other. And two
+    places that hold another program's words under a name that says otherwise are held to what Runner itself writes there: why a measurement was not made, and
+    which Python was given by hand. Both ways out, as everywhere in this file."""
+
+    def not_asking(self, reason):
+        """A lane that cannot ask IFBench, for this reason of another program."""
+        plain = lane.run
+
+        def fails(request, folder, cache, **named):
+            if request["panel"].startswith("ifbench"):
+                raise lane.HarnessError(reason)
+            return plain(request, folder, cache, **named)
+        return mock.patch.object(lane, "run", fails)
+
+    def test_a_number_or_a_time_in_a_reason_goes_with_the_users_name_in_it(self):
+        """What merely looks like a number, a digest or a time proves nothing: the user's name is in it, so the reason goes, and with it every sentence that quotes it."""
+        digest, own = "fedcba9876543210" * 2 + "fedcba98", index_job._own_words()
+        for number, (user, reason) in enumerate((("12345", "12345.67"), ("12345", "-12345"), ("67", "12345.67"), ("2026", "2026-99-99T99:99:99Z"), ("2026", "2026-02-03T04:05:06Z"),
+                                                 ("12345", "12345 cannot run"), (digest, digest), ("highest", "highest"))):
+            with self.subTest(user=user, reason=reason), mock.patch.dict(os.environ, {"USER": user, "LOGNAME": user}), self.not_asking(reason):
+                code, said = self.run("failed-%d" % number)
+                self.assertEqual(code, 2, said)
+                for body, given in (self.deliver(self.root / ("failed-%d" % number)), self.worked()):
+                    quoting = {key for _, key, one in strings(given["report"]) if reason in one}
+                    self.assertLessEqual({"problem", "why_not_counted", "not_measured", "read_before"}, quoting)
+                    self.assertEqual([row["problem"] for row in body["report"]["components"] if row["problem"]], [GONE])
+                    # Nowhere but where it is Runner's own word for the place: the user called `highest` leaves `setup.reasoning.asked` as it is.
+                    self.assertEqual([(at, one) for at, _, one in strings(body["report"]) if reason in one and not index_job._proven(at, one, own)], [])
+                    self.assertGreaterEqual(json.dumps(body["report"]).count(GONE), 4)
+
+    def test_the_same_text_stays_where_runner_writes_it_and_goes_where_another_program_says_it(self):
+        """Controls. One text in a place where Runner writes such a value, and in every kind of place where another program speaks, with the user called like it or
+        like a part of it. It stays in the first and goes from the others, and from the sentence that quotes it."""
+        def value_at(report, place):
+            for name in place:
+                report = report[name]
+            return report
+
+        cases = (  # the user, where Runner writes it, the run by hand and the job that have it. None for the text: what the run wrote there
+            (YEAR, None, ("components", 0, "at_once_chosen", "measured_at"), "queue", "quick"),
+            (YEAR, None, ("components", 0, "at_once_chosen", "measurement", "measured"), "queue", "quick"),
+            ("high", "high", ("setup", "reasoning", "server", 1), "levels", "listed"),
+            ("pro", None, ("batch", "components", "mmlu_pro", "whole"), "batch", "batch"),
+            ("ifbench", None, ("components", 0, "one_queue", "asked_with", 1), "queue", None),
+            ("24564", "24564", ("setup", "machine", "gpus", 0, "memory.total"), "queue", "quick"))
+        for user, text, place, by_hand, job in cases:
+            def seed(report, text=text, place=place):
+                report = copy.deepcopy(report)
+                if place[:3] == ("setup", "machine", "gpus"):  # the stand-in machine has no card. As `capability_index.machine` writes one
+                    report["setup"]["machine"]["gpus"] = [{"index": "0", "name": "A card", "memory.total": text, "driver_version": "1.2"}]
+                same = value_at(report, place)
+                row = report["components"][-1]
+                row.update({"problem": same, "regrade_problem": same, "regrade": "failed: " + same, "a field that nobody knows": same, "why_not_counted": "no score: %s" % same})
+                row["at_once_chosen"] = {**(row.get("at_once_chosen") or {}), "measurement": {"not_measured": same}}
+                report["setup"]["left_out"] = {"scicode": same}
+                report["index"]["not_measured"] = [*report["index"]["not_measured"], "SciCode (%s)" % same]
+                return report
+            self.seed = seed
+            for what, send in self.ways((by_hand,), (job,) if job else ()):
+                with self.subTest(what, user=user, place=place), mock.patch.dict(os.environ, {"USER": user, "LOGNAME": user}):
+                    body, given = send()
+                    same, row = value_at(given["report"], place), body["report"]["components"][-1]
+                    self.assertIn(user, same.lower())
+                    self.assertEqual(value_at(body["report"], place), same)  # where Runner writes it
+                    self.assertEqual([row["problem"], row["regrade_problem"], row["a field that nobody knows"], body["report"]["setup"]["left_out"]["scicode"]], [GONE] * 4)
+                    self.assertEqual(row["at_once_chosen"]["measurement"]["not_measured"], FAILED)
+                    self.assertEqual((row["regrade"], row["why_not_counted"], body["report"]["index"]["not_measured"][-1]), ("failed: " + GONE, "no score: " + GONE, "SciCode (%s)" % GONE))
+        self.seed = None
+        # And without a run: the cases as they were reported, with the filter alone.
+        clock = "2026-12-30T19:00:00Z"
+        report = {"components": [{"at_once_chosen": {"measured_at": clock, "measurement": {"measured": clock}}, "problem": clock, "regrade_problem": "12345.67"}], "not_measured": ["check %s and 12345.67" % clock]}
+        self.assertEqual(index_job.without_local_folders(report, [], ["2026", "12345"]), {
+            "components": [{"at_once_chosen": {"measured_at": clock, "measurement": {"measured": clock}}, "problem": GONE, "regrade_problem": GONE}], "not_measured": ["check %s and %s" % (GONE, GONE)]})
+        for user, said in (("2026", "2026-01-03T00:00:01Z"), ("3456", "12.3456"), ("3456", "3456"), ("3456", "abc-3456"), ("12345", "-12345"), ("12345", "12345.67"), ("2026", "2026-99-99T99:99:99Z"), ("99", "2026-99-99T99:99:99Z")):
+            report = {"components": [{"problem": said, "words": "issue: " + said, "regrade_problem": said, "a field that nobody knows": said, "batch": {"whole": said}}], "setup": {"reasoning": {"asked": said}}}
+            self.assertEqual(index_job.without_local_folders(report, [], [user]), {
+                "components": [{"problem": GONE, "words": "issue: " + GONE, "regrade_problem": GONE, "a field that nobody knows": GONE, "batch": {"whole": GONE}}], "setup": {"reasoning": {"asked": GONE}}}, (user, said))
+        # The form of a place is the one that Runner writes there, and a time is one that there is.
+        own = index_job._own_words()
+        times = (("components", "at_once_chosen", "measured_at"), ("components", "at_once_chosen", "measurement", "measured"), ("extension", "components", "escalation", "rungs", "at_once_chosen", "measured_at"))
+        for no_time in ("2026-99-99T99:99:99Z", "2026-02-30T00:00:00Z", "2026-12-30T17:49:59.5Z", "2026-12-30 17:49:59Z", "2026-12-30T17:49:59", "２０２６-12-30T17:49:59Z", " 2026-12-30T17:49:59Z", "2026-12-30T17:49:59Z\n", "2026",
+                        "2026-12-30T17:49:59+00:00", "12345.67", "0" * 40):
+            self.assertEqual([index_job._proven(place, no_time, own) for place in times], [False] * 3, no_time)
+        self.assertEqual([index_job._proven(place, "2026-12-30T17:49:59Z", own) for place in times], [True] * 3)
+        card = ("setup", "machine", "gpus", "memory.total")
+        for no_number in ("24564.5", "-24564", "24564 MiB", "２４５６４", "1" * 10, "", "2026-12-30T17:49:59Z"):
+            self.assertFalse(index_job._proven(card, no_number, own), no_number)
+        self.assertTrue(index_job._proven(card, "24564", own))
+        # And these are all the places where a form counts: no other place takes a text for what it looks like.
+        self.assertEqual(sorted({place[-2:] if place[-1] != "memory.total" else place for place, rule in own.items() if rule in (index_job._is_a_time, index_job._WHOLE_MIB.fullmatch)}),
+                         [("at_once_chosen", "measured_at"), ("measurement", "measured"), card])
+        for place in (("components", "problem"), ("components", "regrade_problem"), ("components", "a field that nobody knows"), ("setup", "left_out", "scicode"), ("index", "read_before"), ("written",)):
+            self.assertEqual([index_job._proven(place, said, own) for said in ("2026-12-30T17:49:59Z", "24564", "12345.67", "0" * 64)], [False] * 4, place)
+
+    def test_why_a_measurement_was_not_made_is_a_reason(self):
+        """`at_once_chosen.measurement.not_measured` in a row holds what the lane or its lock said when the measurement broke off. The index's summary has the same
+        name and is Runner's own list. The two are told apart by where they stand, and the one in a row goes with a local detail in it."""
+        said = "%s could not measure on %s" % (USER, MACHINE)
+        self.machine = MACHINE
+        for number, error in enumerate((lane.HarnessError(said), RuntimeError(said))):
+            with self.subTest(type(error).__name__), mock.patch.dict(os.environ, {"USER": USER, "LOGNAME": USER}), mock.patch.object(index.at_once_measured, "burst", side_effect=error) as burst:
+                code, text = self.run("burst-%d" % number)
+                self.assertEqual(code, 0, text)
+                for body, given in (self.deliver(self.root / ("burst-%d" % number)), self.worked()):
+                    self.assertGreater(burst.call_count, 0)
+                    before = [(at, one) for at, key, one in strings(given["report"]) if at[-3:] == index_job._MEASUREMENT_REASON]
+                    after = [(at, one) for at, key, one in strings(body["report"]) if at[-3:] == index_job._MEASUREMENT_REASON]
+                    self.assertEqual(({one for _, one in before}, {one for _, one in after}, len(after) > 0), ({said}, {FAILED}, True))
+                    for private in NEVER:
+                        self.assertNotIn(private, json.dumps(body))
+        # A sentence that the measurement writes itself stays, also where the user is called like a word in it: here the lane's own for a machine that is busy.
+        self.machine = "server"
+        self.busy["found"] = BUSY({}, True)
+        with mock.patch.dict(os.environ, {"USER": "benchmark", "LOGNAME": "benchmark"}):
+            self.assertEqual(self.run("busy")[0], 0)
+            for body, given in (self.deliver(self.root / "busy"), self.worked()):
+                kept = {one for at, _, one in strings(body["report"]) if at[-3:] == index_job._MEASUREMENT_REASON}
+                self.assertEqual((kept, body["report"]), ({self.busy["found"]}, index_job.for_the_hub(given["ordinary"])))
+        self.busy["found"], self.machine = None, ORDINARY[1]
+        # Each of those sentences as the measurement's own code writes it: whole under every word of it, and a reason with anything added.
+        with mock.patch.object(at_once, "key_of", side_effect=OSError("no such folder")):
+            broke = at_once.measured({"server": {"context_tokens": 4096}}, 4, {}, self.root / "another-cache", lambda line: None)["not_measured"]
+        nothing = at_once.measured({}, 1, {}, self.root / "another-cache", lambda line: None)["not_measured"]
+        self.assertEqual((nothing, broke), (index_job.NOTHING_TO_CHOOSE, index_job.COULD_NOT_BE_MADE % "OSError"))
+        for words in (index_job.NOT_SETTLED, index_job.COULD_NOT_BE_MADE):
+            self.assertIn('"%s"' % words, inspect.getsource(at_once.measured))
+        unsettled = index_job.NOT_SETTLED % (301, at_once.in_words({2: [100.0, 101.2], 4: [180.4], 16: [1250.0]}), at_once.RANKS_ONLY)
+        own = (nothing, broke, unsettled, BUSY({}, True), BUSY({"system": "Darwin", "pressure_level": 2}, False), BUSY({"system": "Darwin", "pressure_level": None}, False), *index.LOCKED, index_job.COULD_NOT_BE_MADE % "URLError", index_job.COULD_NOT_BE_MADE % "JSONDecodeError")
+
+        def in_a_row(text):
+            return {"components": [{"at_once_chosen": {"measurement": {"not_measured": text}}, "escalation": {"rungs": [{"at_once_chosen": {"measurement": {"not_measured": text}}}]}}],
+                    "extension": {"components": [{"at_once_chosen": {"measurement": {"not_measured": text}}}]}}
+        for text in own:
+            for name in re.findall(r"[^\W_]{2,}", text):
+                self.assertEqual(index_job.without_local_folders(in_a_row(text), [], (name,)), in_a_row(text), (text, name))
+            for more in (text + " for quillon", "quillon: " + text, text.replace("(", "(quillon ") if "(" in text else text + ".", index_job.COULD_NOT_BE_MADE % "quillon",
+                         BUSY({"system": "Darwin", "pressure_level": "quillon"}, False), index_job.NOT_SETTLED % (301, "quillon at once 12", at_once.RANKS_ONLY)):
+                self.assertEqual(index_job.without_local_folders(in_a_row(more), [], ()), in_a_row(FAILED), more)
+        # Anything else is not sent, whoever sends it: the folder can come from a machine whose names nobody here knows.
+        for theirs in ("the server did not answer", "interrupted", "no reading on a machine of somebody else", "see /Users/quillon/x.log", "quillon", "12345.67", "", "high", GONE):
+            self.assertEqual(index_job.without_local_folders(in_a_row(theirs), [], ()), in_a_row(FAILED), theirs)
+        # That sentence is one of Runner's own: it stays where it stands, also when the report is sent again, and where the user is called like a word in it.
+        for name in re.findall(r"[^\W_]{2,}", FAILED):
+            self.assertEqual(index_job.without_local_folders({**in_a_row(FAILED), "problem": FAILED}, [], (name,)), {**in_a_row(FAILED), "problem": FAILED}, name)
+        # The index's summary of the same name is as it was: Runner's own sentences, which quote reasons and are not read for a name themselves.
+        summary = {"index": {"not_measured": ["Coding (quillon said no)", "Tool use (%s)" % said]}, "components": [{"problem": said, "at_once_chosen": {"measurement": {"not_measured": "quillon said no"}}}]}
+        self.assertEqual(index_job.without_local_folders(summary, [], ("quillon",)), {
+            "index": {"not_measured": ["Coding (%s)" % GONE, "Tool use (%s)" % GONE]}, "components": [{"problem": GONE, "at_once_chosen": {"measurement": {"not_measured": FAILED}}}]})
+        self.assertEqual(index_job.without_local_folders({"index": {"not_measured": ["Coding (somebody said no)"]}}, [], ("quillon",)), {"index": {"not_measured": ["Coding (somebody said no)"]}})
+
+    def probing(self, printed):
+        """The probe of a Python that was given by hand, with this as what it printed. Everything else that the run starts is as it is."""
+        plain = subprocess.run
+
+        def run(command, *more, **named):
+            if isinstance(command, list) and "sys.version_info[:2]" in str(command[-1]):
+                return SimpleNamespace(returncode=0, stdout=printed, stderr="")
+            return plain(command, *more, **named)
+        return mock.patch.object(index.subprocess, "run", run)
+
+    def pythons(self, report):
+        return [one["value"] for one in report["setup"]["overrides"] if one["name"] == "python"]
+
+    def test_a_python_given_by_hand_is_sent_as_its_version_or_not_at_all(self):
+        """A wrapper around a Python can print a line of its own before the version, with the user's name in it. The run keeps a whole `3.12` or says that the
+        version is not known, and so does what is sent of a folder that an earlier version left with the whole line in it."""
+        banner = "Interpreter of %s on %s\n3.12\n" % (USER, MACHINE)
+        self.machine = MACHINE
+        with mock.patch.dict(os.environ, {"USER": USER, "LOGNAME": USER}):
+            for name, printed, kept in (("banner", banner, evidence.PYTHON_NOT_KNOWN), ("plain", "3.12\n", "3.12"), ("silent", "", evidence.PYTHON_NOT_KNOWN)):
+                with self.subTest(name), self.probing(printed):
+                    code, said = self.run(name, *LEVELS, "--python", sys.executable)
+                    self.assertEqual(code, 0, said)
+                    saved = (self.root / name / "index-run.json").read_text()
+                    self.assertEqual((self.pythons(json.loads(saved)), USER in saved, MACHINE in saved), ([kept], False, False))
+                    body, _ = self.deliver(self.root / name)
+                    self.assertEqual((self.pythons(body["report"]), USER in json.dumps(body), MACHINE in json.dumps(body)), ([kept], False, False))
+            # A folder from before: the whole line is in its record. It is sent as not known, the override stays, and the folder is not touched.
+            folder = self.root / "plain"
+            record = json.loads((folder / "index-run.json").read_text())
+            for one in record["setup"]["overrides"]:
+                one.update(value=banner.strip() if one["name"] == "python" else one["value"])
+            (folder / "index-run.json").write_text(json.dumps(record))
+            (folder / "index-report.json").unlink()
+            before = {str(path.relative_to(folder)): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
+            body, given = self.deliver(folder)
+            self.assertEqual(self.pythons(given["report"]), [banner.strip()])  # as the folder has it
+            self.assertEqual((self.pythons(body["report"]), [one["name"] for one in body["report"]["setup"]["overrides"]]), ([evidence.PYTHON_NOT_KNOWN], [one["name"] for one in record["setup"]["overrides"]]))
+            for private in NEVER:
+                self.assertNotIn(private, json.dumps(body))
+            self.assertEqual({str(path.relative_to(folder)): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}, before)
+            # A job that a worker takes up again in such a folder posts the same.
+            self.seed = lambda report: {**report, "setup": {**report["setup"], "overrides": [*report["setup"]["overrides"], {"name": "python", "value": banner.strip()}]}}
+            body, given = self.worked()
+            self.assertEqual((self.pythons(given["report"]), self.pythons(body["report"]), USER in json.dumps(body)), ([banner.strip()], [evidence.PYTHON_NOT_KNOWN], False))
+            self.seed = None
+        # What counts as a version: digits, a dot, digits, in ASCII, and nothing else.
+        for printed, kept in (("3.12", "3.12"), ("3.9", "3.9"), ("10.0", "10.0"), ("3.12.1", None), ("3", None), ("３.１２", None), (" 3.12", None), ("3.12\n", None), ("v3.12", None), ("Python 3.12", None), ("", None), (None, None),
+                              (evidence.PYTHON_NOT_KNOWN, None)):
+            self.assertEqual(evidence.python_said(printed), kept or evidence.PYTHON_NOT_KNOWN, printed)
+        # Sent as it is: a version, and the word for one that is not known. A sentence that quotes what is not sent loses it where it holds a local detail.
+        report = {"setup": {"overrides": [{"name": "python", "value": "3.12"}, {"name": "python", "value": evidence.PYTHON_NOT_KNOWN}, {"name": "python", "value": "quillon's\n3.12"}, {"name": "python", "value": "3"},
+                                          {"name": "thinking", "value": "low"}, {"name": "hours", "value": 2.5}]}, "index": {"read_before": ["By hand: the benchmark tools' Python (quillon's\n3.12)", "3 of 30 answered"]}}
+        self.assertEqual(index_job.without_local_folders(report, [], ("quillon",)), {
+            "setup": {"overrides": [{"name": "python", "value": "3.12"}, {"name": "python", "value": evidence.PYTHON_NOT_KNOWN}, {"name": "python", "value": evidence.PYTHON_NOT_KNOWN}, {"name": "python", "value": evidence.PYTHON_NOT_KNOWN},
+                                    {"name": "thinking", "value": "low"}, {"name": "hours", "value": 2.5}]}, "index": {"read_before": ["By hand: the benchmark tools' Python (%s)" % GONE, "3 of 30 answered"]}})
+
+    def test_a_folder_made_under_one_account_is_sent_from_another_without_the_firsts_names(self):
+        """Whoever sends a folder knows the names of this machine and its user, and not those of the machine that made it. So neither place is read for a name:
+        why a measurement was not made is one of the measurement's own sentences or the fixed one, and a Python's version is a version or not known."""
+        said, banner = "%s could not measure on %s" % (USER, MACHINE), "Interpreter of %s on %s\n3.12" % (USER, MACHINE)
+        self.machine = MACHINE
+        with mock.patch.dict(os.environ, {"USER": USER, "LOGNAME": USER}), mock.patch.object(index.at_once_measured, "burst", side_effect=lane.HarnessError(said)), self.probing("3.12\n"):
+            code, text = self.run("elsewhere", "--python", sys.executable)
+            self.assertEqual(code, 0, text)
+        self.machine = ORDINARY[1]  # and now the machine and the user of every other test, who are called otherwise
+        folder = self.root / "elsewhere"
+        record = json.loads((folder / "index-run.json").read_text())
+        for one in record["setup"]["overrides"]:  # as an earlier version kept what the probe printed
+            one.update(value=banner if one["name"] == "python" else one["value"])
+        (folder / "index-run.json").write_text(json.dumps(record))
+        (folder / "index-report.json").unlink()
+        before = {str(path.relative_to(folder)): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
+        body, given = self.deliver(folder)
+        self.assertFalse({USER, MACHINE} & {name for name in given["users"] if name})  # the sender is somebody else
+        there = [one for _, _, one in strings(given["report"]) if USER in one]
+        self.assertEqual((set(there), len(there) > 1), ({said, banner}, True))
+        self.assertEqual(({one for at, _, one in strings(body["report"]) if at[-3:] == index_job._MEASUREMENT_REASON}, self.pythons(body["report"])), ({FAILED}, [evidence.PYTHON_NOT_KNOWN]))
+        for private in NEVER:
+            self.assertNotIn(private, json.dumps(body))
+        self.assertEqual(body["report_sha256"], lane._digest(body["report"]))
+        self.assertEqual({str(path.relative_to(folder)): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}, before)
+        # The same from a worker that takes up a job in a folder that another account began.
+        def seed(report):
+            report = copy.deepcopy(report)
+            for row in report["components"]:
+                row["at_once_chosen"] = {**(row.get("at_once_chosen") or {}), "measurement": {"not_measured": said}}
+            report["setup"]["overrides"] = [*report["setup"]["overrides"], {"name": "python", "value": banner}]
+            return report
+        self.seed = seed
+        body, given = self.worked()
+        self.seed = None
+        self.assertEqual(({one for at, _, one in strings(body["report"]) if at[-3:] == index_job._MEASUREMENT_REASON}, self.pythons(body["report"])), ({FAILED}, [evidence.PYTHON_NOT_KNOWN]))
+        for private in NEVER:
+            self.assertNotIn(private, json.dumps(body))
+
+    def test_an_older_folder_is_checked_when_it_is_sent_and_stays_as_it_is(self):
+        """`deliver` builds the report again from the folder's records and sends it through the filter of now, whichever version of Runner wrote the folder. Here
+        one as an earlier version left it, with all three in its records: a reason that looks like a number, why a measurement was not made, and a Python's line."""
+        user = "12345"
+        folder = self.by_hand("levels")
+        record = json.loads((folder / "index-run.json").read_text())
+        setup = record["setup"]
+        for key in [key for key, usual in index.USUAL.items() if key in setup and setup[key] == usual]:  # an earlier version did not write what was the usual
+            del setup[key]
+        del setup["model"]["source"]
+        del setup["panels"]["mmlu_pro"]
+        setup["left_out"] = {"mmlu_pro": "12345.67"}
+        setup["overrides"] = [*setup["overrides"], {"name": "python", "value": "interpreter of 12345\n3.12"}]
+        for note in record["notes"].values():
+            note["at_once_chosen"] = {key: value for key, value in note["at_once_chosen"].items() if key not in ("measured_at", "measured_by")}
+            note["at_once_chosen"]["measurement"] = {"not_measured": "12345 could not measure"}
+        (folder / "index-run.json").write_text(json.dumps(record))
+        (folder / "index-report.json").unlink()  # and no report of now beside it
+        before = {str(path.relative_to(folder)): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
+        with mock.patch.dict(os.environ, {"USER": user, "LOGNAME": user}):
+            body, given = self.deliver(folder)
+        held = [one for _, _, one in strings(given["report"]) if user in one]
+        self.assertGreaterEqual(len(held), 6, held)  # the three, and Runner's sentences that quote the reason
+        self.assertLessEqual({"12345.67", "12345 could not measure", "interpreter of 12345\n3.12"}, set(held))
+        self.assertEqual([one for _, _, one in strings(body["report"]) if user in one], [])
+        report = body["report"]
+        self.assertEqual((report["setup"]["left_out"], self.pythons(report), {one for at, _, one in strings(report) if at[-3:] == index_job._MEASUREMENT_REASON}),
+                         ({"mmlu_pro": GONE}, [evidence.PYTHON_NOT_KNOWN], {FAILED}))
+        self.assertEqual(body["report_sha256"], lane._digest(report))
+        self.assertEqual({str(path.relative_to(folder)): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}, before)
 
 
 if __name__ == "__main__":
