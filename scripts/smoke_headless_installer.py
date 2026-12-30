@@ -26,7 +26,7 @@ def probe_installed_scorers(output):
     subprocess.run(["chmod", "-R", "a-w", str(bundle)], check=True)
     try:
         result = subprocess.run(
-            [str(root / "venv/bin/python"), "-c",
+            [str(root / "python-env/bin/python"), "-c",
              "import json; from infergrade.native_evaluators import EVALUATORS; "
              "print(json.dumps({name: item.preflight()['protocol_id'] for name, item in EVALUATORS.items()}))"],
             env={"PATH": "/usr/bin:/bin", "HOME": str(output), "INFERGRADE_RUNNER_ROOT": str(root / "runner"),
@@ -37,6 +37,32 @@ def probe_installed_scorers(output):
     if result.returncode:
         raise ValueError("Installed benchmark scorers failed: " + result.stderr[-2000:])
     return json.loads(result.stdout)
+
+
+def probe_installed_python(output):
+    """Runner must run on the packaged Python, and that Python must do for the capability index's tools with no other on the PATH."""
+    root, = (output / "installation/releases").iterdir()
+    result = subprocess.run(
+        [str(root / "python-env/bin/python"), "-c",
+         "import json, pathlib, platform, ssl, sys, tempfile\n"
+         "from infergrade import capability_index as index, native_ifeval, public_harness as lane\n"
+         "native_ifeval.verify_bundle()\n"
+         "spec = lane.harness_pins(lane.load_pins(), 'evalscope')\n"
+         "with tempfile.TemporaryDirectory() as empty:\n"
+         "    problem = index.harness_python_problem({'evalscope', 'inspect'}, None, pathlib.Path(empty))\n"
+         "print(json.dumps({'version': platform.python_version(), 'base': sys.base_prefix, 'problem': problem,\n"
+         "                  'chosen': lane._python_for(spec, None), 'trusted_roots': pathlib.Path(ssl.get_default_verify_paths().capath or '').is_dir()}))"],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(output), "INFERGRADE_RUNNER_ROOT": str(root / "runner"),
+             "PYTHONPATH": str(root / "runner/python/runner-core/src")},
+        capture_output=True, text=True, timeout=300)
+    if result.returncode:
+        raise ValueError("Installed Python failed: " + result.stderr[-2000:])
+    found = json.loads(result.stdout)
+    pinned = json.loads((root / "runner/runtime/desktop_python_runtime.json").read_text())["python_version"]
+    if (found["version"] != pinned or Path(found["base"]).resolve() != (root / "python-runtime").resolve() or found["problem"]
+            or found["chosen"] != str(root / "python-env/bin/python") or not found["trusted_roots"]):
+        raise ValueError("Installed Runner does not use its packaged Python for the benchmark tools: " + result.stdout[-2000:])
+    return found["version"]
 
 
 def smoke(bundle, output):
@@ -76,6 +102,7 @@ def smoke(bundle, output):
         if result.returncode:
             raise ValueError(attempt + " failed: " + result.stderr[-2000:])
     scorers = probe_installed_scorers(output)
+    python_version = probe_installed_python(output)
     listener_ready = threading.Event()
     observed = []
     api_url = ""
@@ -155,7 +182,7 @@ def smoke(bundle, output):
                "pair_and_start": "passed", "device_pair_and_start": "passed",
                "pasted_code_pair_and_start": "passed", "device_approval": "local_fixture_only",
                "observed_paths": observed,
-               "native_readiness_blockers": 0, "packaged_scorers": scorers,
+               "native_readiness_blockers": 0, "packaged_scorers": scorers, "packaged_python": python_version,
                "claim_boundary": "Actual Linux package, system prerequisites, public managed runtime and paired-profile listener against a local HTTP contract fixture. Hosted Hub and NVIDIA execution unverified."}
     (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, indent=2))
