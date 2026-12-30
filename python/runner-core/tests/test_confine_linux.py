@@ -656,6 +656,31 @@ results["rename inside"] = attempt(os.rename, os.path.join(scratch, "mine"), os.
         self.assertUntouched(self.shown)
         self.assertEqual(sorted(os.listdir(self.scratch)), ["again", "file", "renamed"])
 
+    def test_a_move_into_another_folder_needs_landlock_version_2(self):
+        """Linux 5.13 to 5.18 have Landlock version 1. There a confined command can move or link nothing into another
+        folder, also not between two folders that it may write in: the kernel answers EXDEV, as for a move to another
+        disk. A caller that needs such a move there has to copy, as public_harness_sandbox.py does for the harness's
+        settings and for nothing else."""
+        results = self.inside(
+            """
+scratch = given["scratch"]
+os.mkdir(os.path.join(scratch, "inner"))
+for name in ("moved", "linked", "renamed"):
+    write(os.path.join(scratch, "inner", name))
+results["move up"] = attempt(os.replace, os.path.join(scratch, "inner", "moved"), os.path.join(scratch, "moved"))
+results["link up"] = attempt(os.link, os.path.join(scratch, "inner", "linked"), os.path.join(scratch, "linked"))
+results["new name in its folder"] = attempt(os.rename, os.path.join(scratch, "inner", "renamed"), os.path.join(scratch, "inner", "again"))
+"""
+        )
+        self.assertDone(results, "new name in its folder")
+        if confine_linux.landlock_abi()[0] >= 2:
+            self.assertDone(results, "move up", "link up")
+            self.assertEqual(sorted(os.listdir(self.scratch)), ["file", "inner", "linked", "moved"])
+        else:
+            for name in ("move up", "link up"):
+                self.assertIn("[Errno %d]" % errno.EXDEV, results[name], name)
+            self.assertEqual(sorted(os.listdir(self.scratch)), ["file", "inner"])
+
     def test_cannot_change_permissions_times_or_attributes_outside(self):
         results = self.inside(
             """

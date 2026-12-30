@@ -13,6 +13,11 @@ The sandbox is macOS's own (`sandbox-exec`, with a profile written for the run).
 means where the machine allows them (confine_linux.py), and otherwise a container built here from pinned parts. Each
 gives the programs no network and one folder to write in. EvalScope still writes every prompt, takes the code out of
 every reply and decides every grade. See runtime/public_harness/livecodebench.md.
+
+Linux 5.13 to 5.18 (Landlock version 1) lets a confined process move nothing into another folder. There the harness is
+started by a few lines of ours that copy one file where the kernel refuses to move it: the harness's settings, into the
+pass's own settings folder (`_COPIES_INSTEAD`). Every other refusal stays the kernel's. The run's identity says so. No
+file of the harness is changed, and no rule of the sandbox.
 """
 
 from __future__ import annotations
@@ -74,6 +79,162 @@ _CANARY = ("import multiprocessing as m\n"
            "    c = m.get_context('spawn'); manager = c.Manager(); found = manager.list()\n"
            "    p = c.Process(target=found.append, args=(1,)); p.start(); p.join(30)\n"
            "    raise SystemExit(0 if list(found) == [1] else 1)\n")
+# What the harness does with its settings before it tests a program (EvalScope 1.16.0, config.py dump_yaml): it writes
+# `task_config.yaml` in a temporary folder `.task-config-…` inside the `configs` folder of its working folder, and moves
+# the file into `configs` with `os.replace`. A sandbox that refuses this fails every problem, after the model has answered
+# all of them. These lines do exactly that, in the settings folder that they are given (the pass's own, which is not there
+# yet), and leave nothing behind. With "copied" as a second word they run after `_COPIES_INSTEAD` and also check its limits:
+# a move that is not of the settings must still be refused as the kernel refuses it, and a copy that fails halfway (the
+# file may not grow past a limit that is set for that moment) must leave the settings that were there and the new ones as
+# they were.
+_SETTINGS, _TEMPORARY = "task_config.yaml", ".task-config-"
+_MOVE_TRIED = r"""
+import errno, os, shutil, sys, tempfile
+
+configs, copied, name = sys.argv[1], sys.argv[2:] == ["copied"], %r
+harness = os.path.dirname(configs)
+target, made = os.path.join(configs, name), [folder for folder in (configs, harness) if not os.path.lexists(folder)]
+os.makedirs(configs, exist_ok=True)
+
+
+def read(path):
+    with open(path) as handle:
+        return handle.read()
+
+
+def tried():
+    with tempfile.TemporaryDirectory(prefix=%r, dir=configs) as temporary:
+        with open(os.path.join(temporary, name), "w") as handle:
+            handle.write("first")
+        os.replace(os.path.join(temporary, name), target)
+    if read(target) != "first" or os.listdir(configs) != [name]:
+        return "the settings that were moved are not the ones that were written"
+    if not copied:
+        return None
+    other = tempfile.mkdtemp(prefix="tried-", dir=os.path.dirname(harness))
+    try:
+        for folder in ("one", "two"):
+            os.mkdir(os.path.join(other, folder))
+        with open(os.path.join(other, "one", "summary.txt"), "w") as handle:
+            handle.write("stays")
+        try:
+            os.replace(os.path.join(other, "one", "summary.txt"), os.path.join(other, "two", "summary.txt"))
+            refused = None
+        except OSError as error:
+            refused = error.errno
+        if refused != errno.EXDEV or read(os.path.join(other, "one", "summary.txt")) != "stays" or os.listdir(os.path.join(other, "two")):
+            return "a move that is not of the harness's settings was not refused as the kernel refuses it"
+    finally:
+        shutil.rmtree(other, ignore_errors=True)
+    import resource
+    temporary = tempfile.mkdtemp(prefix=%r, dir=configs)
+    try:
+        with open(os.path.join(temporary, name), "w") as handle:
+            handle.write("second" * 16384)
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (4096, hard))
+        try:
+            os.replace(os.path.join(temporary, name), target)
+            failed = None
+        except OSError as error:
+            failed = error.errno
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        if (failed != errno.EFBIG or read(target) != "first" or read(os.path.join(temporary, name)) != "second" * 16384
+                or sorted(os.listdir(configs)) != sorted([name, os.path.basename(temporary)])):
+            return "a copy of the settings that failed halfway did not leave both files as they were"
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
+    return None
+
+
+try:
+    problem = tried()
+finally:
+    if os.path.lexists(target):
+        os.remove(target)
+    for folder in made:
+        os.rmdir(folder)
+sys.exit(problem)
+""" % (_SETTINGS, _TEMPORARY, _TEMPORARY)
+# Linux's own sandbox on a kernel with Landlock version 1 (Linux 5.13 to 5.18, which is Ubuntu 22.04 as shipped). There the
+# kernel lets a confined process move or link nothing into another folder, also not between two folders that it may write
+# in (landlock(7): "In ABI v1, linking and moving of files between different directories is always forbidden"), and answers
+# EXDEV, as for a move to another disk.
+#
+# These lines run in the harness's own Python before the harness, with the pass's settings folder as their first word. After
+# them `os.rename` and `os.replace` still ask the kernel first, and act on one refusal only: EXDEV for the move of the
+# harness's settings into that folder. Which move that is, is decided by all of this together:
+#   - the settings folder is the one that the lane named on the command line, resolved once, before the harness runs. Nothing
+#     that the harness or a program does later changes it, and it is not read from the environment or from a file;
+#   - the target is the file `task_config.yaml` directly in that folder, with every link on the way resolved, and is a plain
+#     file or not there;
+#   - the source is a plain file `task_config.yaml` directly in a folder `.task-config-…` that lies directly in that folder,
+#     with every link resolved: a link in the place of the file or of its folder is no match;
+#   - the paths were given as names, not relative to an open folder.
+# For that move the file is copied under another name in the settings folder, the copy gets the mode and times, is moved
+# onto the target inside that folder, which that kernel allows, so the settings are there whole or not at all, and the
+# original is removed. If anything fails before the copy is in place, the copy is removed and the error is raised: the
+# settings that were there and the new ones are as they were. The copy is said on stderr, which is the pass's log.
+# Every other EXDEV is raised as the kernel gave it, and nothing is copied or removed: also a move of another file, to another
+# folder, or of the same name elsewhere. Nothing else is changed: no file of the harness, no rule of the sandbox. The programs
+# are tested in processes that the harness starts afresh (`spawn`), and those do not have these lines. A program could not
+# gain by them anyway: they copy nothing that it could not copy itself, inside the one folder that it may write in.
+MOVES, MOVED, COPIED = "moves_between_folders", "moved_by_the_kernel", "copied_where_the_kernel_refuses"
+_COPIES_INSTEAD = r"""
+import errno, os, shutil, stat, sys, tempfile
+
+_CONFIGS, _NAME, _FOLDER = os.path.realpath(sys.argv[1]), %r, %r
+
+
+def _the_settings(src, dst, src_dir_fd, dst_dir_fd):
+    # (the settings file to copy, where it belongs), or None for every move that is not the harness's settings into their folder.
+    if src_dir_fd is not None or dst_dir_fd is not None:
+        return None
+    try:
+        source, target = os.path.abspath(os.fsdecode(src)), os.path.abspath(os.fsdecode(dst))
+        folder = os.path.realpath(os.path.dirname(source))
+        if (os.path.basename(source) != _NAME or os.path.basename(target) != _NAME or os.path.realpath(os.path.dirname(target)) != _CONFIGS
+                or os.path.dirname(folder) != _CONFIGS or not os.path.basename(folder).startswith(_FOLDER)):
+            return None
+        source, target = os.path.join(folder, _NAME), os.path.join(_CONFIGS, _NAME)
+        if not stat.S_ISREG(os.lstat(source).st_mode) or (os.path.lexists(target) and not stat.S_ISREG(os.lstat(target).st_mode)):
+            return None
+        return source, target
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _copying(plain):
+    def move(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        try:
+            return plain(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        except OSError as refused:
+            found = _the_settings(src, dst, src_dir_fd, dst_dir_fd) if refused.errno == errno.EXDEV else None
+            if not found:
+                raise
+            source, target = found
+            handle, copy = tempfile.mkstemp(prefix=".copied-", dir=_CONFIGS)
+            try:
+                with os.fdopen(handle, "wb") as written, os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), "rb") as original:
+                    shutil.copyfileobj(original, written)
+                shutil.copystat(source, copy)
+                plain(copy, target)
+            except BaseException:
+                try:
+                    os.unlink(copy)
+                except OSError:
+                    pass
+                raise
+            os.unlink(source)
+            sys.stderr.write("infergrade: the kernel refused to move the harness's settings %%s into their folder (EXDEV), so they were copied there and the original removed\n" %% source)
+    return move
+
+
+os.rename, os.replace = _copying(os.rename), _copying(os.replace)
+""" % (_SETTINGS, _TEMPORARY)
+# And then the harness, as `python -m` runs it: the module named after the settings folder, as the main program, with the rest as its arguments.
+_THEN_THE_HARNESS = "import runpy\ndel sys.argv[:2]\nrunpy.run_module(sys.argv[0], run_name='__main__', alter_sys=True)\n"
 # Every installed file except compiled copies, which hold build times.
 _CONTENTS = (
     "import hashlib,os\nfound=[]\n"
@@ -121,6 +282,23 @@ def _own_way() -> str:
     if os.environ.get(CHOICE) or platform.system() != "Linux":
         return ""
     return ". This machine refused its own sandbox (%s). %s" % (confine_linux.available()[1], OWN_WAY)
+
+
+def _copies() -> bool:
+    """Whether Linux's own sandbox moves nothing between folders here, by the Landlock version that this kernel reports: version 1 does not."""
+    return confine_linux.landlock_abi()[0] == 1
+
+
+def _start_copying(command: List[str], configs: Path) -> List[str]:
+    """The harness's own command line, started by `_COPIES_INSTEAD` for the settings folder `configs`. Only the form that the lane gives the harness is taken."""
+    if command[1:3] != ["-I", "-m"] or len(command) < 4:
+        raise lane.HarnessError("the harness is not started as a Python module, so it cannot be started where the kernel moves no file between folders")
+    return [command[0], "-I", "-c", _COPIES_INSTEAD + _THEN_THE_HARNESS, str(configs), *command[3:]]
+
+
+def _settings_folder(place: Mapping[str, Any]) -> Path:
+    """Where the harness of a pass saves its settings, as seen from inside: `configs` in the working folder that `grade` gives it."""
+    return place["work"] / "harness" / "configs"
 
 
 def folder(cache: Path) -> Path:
@@ -174,7 +352,9 @@ def verified(cache: Path, harness: Path) -> Dict[str, Any]:
             raise lane.HarnessError("LiveCodeBench's sandbox needs %s, which this Mac does not have" % SANDBOX_EXEC)
         return {"sandbox": {"kind": MACOS, "instances": INSTANCES, "definition_sha256": definition_sha256(), "profile_sha256": lane._sha256_file(_resources() / "macos.sb")}}
     if kind() == LINUX:
-        return {"sandbox": {"kind": LINUX, "instances": INSTANCES, "definition_sha256": definition_sha256(), "confine_sha256": lane._sha256_file(Path(confine_linux.__file__))}}
+        # Only there, so that a run on a kernel that moves files itself keeps its exact fields.
+        return {"sandbox": {"kind": LINUX, "instances": INSTANCES, "definition_sha256": definition_sha256(), "confine_sha256": lane._sha256_file(Path(confine_linux.__file__)),
+                            **({MOVES: COPIED} if _copies() else {})}}
     home = folder(cache)
     try:
         ready = lane._load(home / "ready.json")
@@ -539,7 +719,7 @@ def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path,
     if chosen == MACOS:
         port = lane._free_port()
         (scratch / "rules.sb").write_text(profile(work, port, _readable(home, scratch)), encoding="utf-8")
-        return {"before": [SANDBOX_EXEC, "-f", str(scratch / "rules.sb")], "env": lane.harness_env(home, work / "home", {"TMPDIR": str(work / "tmp")}),
+        return {"kind": chosen, "before": [SANDBOX_EXEC, "-f", str(scratch / "rules.sb")], "env": lane.harness_env(home, work / "home", {"TMPDIR": str(work / "tmp")}),
                 "cwd": work / "cwd", "home": home, "dataset": scratch / "dataset", "work": work, "replies": scratch / "replies.json",
                 "launcher": _resources() / "replay_and_grade.py", "port": port}
     if chosen == LINUX:
@@ -549,8 +729,8 @@ def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path,
         # Only the folders that it is given exist inside, so it needs each one that a link leads through. System folders are there already.
         readable = [folder for folder in _readable(home, scratch, links=True) if folder.parts[1] not in confine_linux.SYSTEM_FOLDERS]
         before = confine_linux.command_prefix(write=[work], read=readable, level="full", max_processes=_PROCESSES, tmpfs_mb=1024, python=str(python))
-        return {"before": before, "env": lane.harness_env(home, work / "home", {"TMPDIR": "/tmp"}), "cwd": work / "cwd", "home": home, "dataset": scratch / "dataset",
-                "work": work, "replies": scratch / "replies.json", "launcher": _resources() / "replay_and_grade.py", "port": _PORT}
+        return {"kind": chosen, "before": before, "env": lane.harness_env(home, work / "home", {"TMPDIR": "/tmp"}), "cwd": work / "cwd", "home": home, "dataset": scratch / "dataset",
+                "work": work, "replies": scratch / "replies.json", "launcher": _resources() / "replay_and_grade.py", "port": _PORT, "copies": _copies()}
     # A Docker configuration without the user's registry logins.
     (scratch / "docker").mkdir(exist_ok=True)
     (scratch / "docker/config.json").write_text(json.dumps({}))
@@ -568,7 +748,7 @@ def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path,
               "--memory", str(_MEMORY), "--memory-swap", str(_MEMORY), "--cpus", str(_CPUS), "--tmpfs", "/tmp:rw,exec,nosuid,size=1g",
               "--volume", "%s:/work" % work, "--volume", "%s:/data:ro" % (scratch / "dataset"), "--volume", "%s:/replies.json:ro" % (scratch / "replies.json"),
               "--workdir", "/work/cwd", *[word for name, value in inside.items() for word in ("--env", "%s=%s" % (name, value))], image()]
-    return {"before": before, "env": lane._base_env({"HOME": str(work / "home"), "DOCKER_CONFIG": str(scratch / "docker"), "DOCKER_HOST": where}),
+    return {"kind": chosen, "before": before, "env": lane._base_env({"HOME": str(work / "home"), "DOCKER_CONFIG": str(scratch / "docker"), "DOCKER_HOST": where}),
             "cwd": scratch, "home": _INSIDE, "dataset": Path("/data"), "work": Path("/work"), "replies": Path("/replies.json"),
             "launcher": Path("/opt/infergrade/replay_and_grade.py"), "port": _PORT}
 
@@ -885,23 +1065,46 @@ def _write_parts(home: Path, panel: Mapping[str, Any], folders: Mapping[int, Pat
         raise lane.HarnessError("the panel's rows differ from the pinned rows")
 
 
+def _started(place: Mapping[str, Any], command: List[str]) -> List[str]:
+    """Every word that starts a command the way a pass starts the harness: in the sandbox, by the pass's launcher, beside the server that repeats."""
+    return [*place["before"], str(place["home"] / "venv/bin/python"), "-I", str(place["launcher"]), str(place["replies"]), str(place["port"]), "--", *command]
+
+
 def _try(place: Mapping[str, Any]) -> None:
-    """Start the harness's own Python in the sandbox the way the benchmark's runner starts a program. Refuses a sandbox in which that fails."""
-    try:
-        able = subprocess.run([*place["before"], str(place["home"] / "venv/bin/python"), "-I", "-c", _CANARY], env=place["env"], cwd=str(place["cwd"]),
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
-    except (OSError, subprocess.SubprocessError) as error:
-        raise lane.HarnessError("the sandbox could not be started (%s)" % type(error).__name__) from None
+    """Start the harness's own Python in the sandbox the way the benchmark's runner starts a program, and then the way a pass starts the
+    harness, to save settings exactly as the harness does: the same file name, from a temporary folder of the same name, into the pass's
+    own settings folder, by the same call. Where files are copied (`_COPIES_INSTEAD`), also that nothing but that move is copied and that a
+    copy which fails leaves both files as they were. Refuses a sandbox in which any of it fails."""
+    python = str(place["home"] / "venv/bin/python")
+
+    def inside(words: List[str]) -> Any:
+        try:
+            return subprocess.run(words, env=place["env"], cwd=str(place["cwd"]), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise lane.HarnessError("the sandbox could not be started (%s)" % type(error).__name__) from None
+    able = inside([*place["before"], python, "-I", "-c", _CANARY])
     if able.returncode:
         raise lane.HarnessError("the sandbox does not let the harness run programs, so nothing can be graded in it: %s" % (able.stderr.strip() or able.stdout.strip())[-400:])
+    copies = bool(place.get("copies"))
+    moved = inside(_started(place, [python, "-I", "-c", (_COPIES_INSTEAD if copies else "") + _MOVE_TRIED, str(_settings_folder(place)), "copied" if copies else "moved"]))
+    if moved.returncode:
+        # Never an instruction to change the machine. On Linux the container is the other way, and the words name it.
+        other = "" if place.get("kind") != LINUX else " This kernel reports Landlock version %d. %s: %s, then set %s=%s" % (
+            confine_linux.landlock_abi()[0], OWN_WAY, PREPARE, CHOICE, DOCKER)
+        raise lane.HarnessError("the sandbox does not let the harness save its settings the way it does before it tests a program, by moving the file into the folder "
+                                "above it, so nothing can be graded in it: %s.%s" % ((moved.stderr.strip() or moved.stdout.strip())[-400:], other))
 
 
-def ready(home: Path, private: Path) -> None:
-    """Try the sandbox before the first question is asked, so that a machine on which no program could be tested costs no model time.
+def ready(home: Path, private: Path) -> Optional[Dict[str, Any]]:
+    """Try the sandbox before the first question of a LiveCodeBench run is asked, so that a machine on which no program could be tested costs
+    that benchmark no model time. A run of several benchmarks comes here when it comes to LiveCodeBench, after the benchmarks before it.
 
-    The harness's own Python is started inside as in a pass. On macOS a process is also started under a pass's rules
-    and looked for, because a pass's grades are only read when that search can be trusted. Before all that, Runner has to be able to end
-    what a program leaves running.
+    The harness's own Python is started inside as in a pass, and saves settings there as the harness does. On macOS a process is also
+    started under a pass's rules and looked for, because a pass's grades are only read when that search can be trusted. Before all
+    that, Runner has to be able to end what a program leaves running.
+
+    What comes back is for the run's record of this attempt, and only Linux's own sandbox has something to say: the Landlock
+    version that the kernel reported, and whether files are moved between folders by the kernel or copied.
     """
     chosen = kind()
     if chosen == MACOS:
@@ -925,6 +1128,7 @@ def ready(home: Path, private: Path) -> None:
             finally:
                 waits.kill()  # the one process started here, by its own handle
                 waits.wait()
+        return {"kind": LINUX, "landlock_abi": confine_linux.landlock_abi()[0], MOVES: COPIED if place["copies"] else MOVED} if chosen == LINUX else None
     finally:
         clean(private, chosen)
 
@@ -995,8 +1199,7 @@ def _test_one(chosen: str, private: Path, place: Mapping[str, Any], command: Lis
     look = chosen == MACOS and work.is_dir()
     left = False
     try:
-        with lane.leashed([*place["before"], str(place["home"] / "venv/bin/python"), "-I", str(place["launcher"]), str(place["replies"]), str(place["port"]), "--", *command],
-                          place["env"], private / LOG, place["cwd"]) as process:
+        with lane.leashed(_started(place, command), place["env"], private / LOG, place["cwd"]) as process:
             ended = threading.Event()
 
             def guard() -> None:
@@ -1080,6 +1283,8 @@ def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, reque
             if not count:
                 _try(inside)
             command = lane.harness_command(inside["home"], request, lcb.part(panel, place), "http://127.0.0.1:%d/v1" % inside["port"], inside["dataset"], inside["work"] / "harness")
+            if inside.get("copies"):  # Linux's own sandbox on a kernel that moves nothing between folders
+                command = _start_copying(command, _settings_folder(inside))
             try:
                 reason, problem = _test_one(chosen, private, inside, command, work, target / name, label, panel["item_ids"][place], watch)
             except lane.CleanupUnconfirmed:
