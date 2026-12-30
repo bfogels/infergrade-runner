@@ -12,6 +12,7 @@ incremental changes only — see the git history.
   and that programs a model writes run in the sandbox. The `admission` pause holds both kinds, and so does a program of a model that may still be running. A Hub or an account without index jobs, a machine without a pinned
   server or without a Python for the benchmark tools, and a missing folder for models are each said once, and ordinary jobs go on. `--once`, `--autopilot` and `--simulate` take no index job.
   `infergrade experimental-worker` runs as before. A hold now has a name, `--clear-hold <name>` ends exactly that one, and a listener keeps to a hold that a full disk did not take.
+  A folder for models that you name with `--files`, also of `capability-index run` and the experimental worker, has to be there and is never made. If it goes away or is replaced while a run downloads, the run stops and writes nothing in its place.
 - **The desktop app takes capability index runs while it listens.** Settings shows the folder for models with its free room, what runs and how far, a drive that is missing, and what to do when a program that a model wrote
   may still be running. Home says once what these runs do.
 

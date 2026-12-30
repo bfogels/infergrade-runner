@@ -6,6 +6,8 @@ look, what to do where the queue refuses this machine, the pause that the owner 
 """
 
 import contextlib
+import os
+import stat
 import threading
 import time
 from pathlib import Path
@@ -74,8 +76,7 @@ class IndexJobs:
         """`own_files`: the folder for models is Runner's own, which is made where it is missing. One that a person chose never is."""
         self.state, self.api_url, self.say = state, api_url, say
         self.seldom = experimental_jobs.Seldom(say)
-        self.machine = index_job.Machine(files, True)
-        self.own_files = own_files
+        self.machine = index_job.Machine(files, True, own_files=own_files)
         self.disk: Optional[int] = None  # the one that the folder for models was on when it was first used
         self.queue = _Queue(self, api_url, api_token)
         self.hold = Hold(state, say, self.queue)
@@ -142,10 +143,11 @@ class IndexJobs:
         files = self.machine.files
         with contextlib.suppress(OSError):
             if self.disk is None:
-                if self.own_files:
+                if self.machine.own_files:
                     files.mkdir(parents=True, exist_ok=True)
-                self.disk = files.stat().st_dev
-            if files.is_dir() and files.stat().st_dev == self.disk:
+                self.disk = os.lstat(files).st_dev
+            now = os.lstat(files)  # a link that was put in its place is not the folder
+            if stat.S_ISDIR(now.st_mode) and now.st_dev == self.disk:
                 return False
         self._say_once(NONE_TAKEN + "the folder for models is not there, or its drive is not connected: %s" % files)
         return True

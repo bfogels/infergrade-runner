@@ -80,6 +80,7 @@ elif given["what"] == "run":
                                  "sampler": given["job"]["sampler"]}))
     said["describe"] = cli.main(["capability-index", "describe"])
     said["plan"] = cli.main(["capability-index", "plan", "--model", str(model), "--tier", "quick"])
+    (work / "files").mkdir(exist_ok=True)
     said["run"] = cli.main(["capability-index", "run", "--model", str(model), "--tier", "quick", "--output", str(work / "by-hand"), "--files", str(work / "files")])
     said["report"] = cli.main(["capability-index", "report", "--output", str(work / "by-hand")])
     said["by_hand"], asked[:] = list(asked), []

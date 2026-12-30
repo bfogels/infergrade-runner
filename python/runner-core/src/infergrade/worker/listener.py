@@ -104,7 +104,7 @@ def run_worker_loop(
         if index_jobs is not None and index_jobs.has_claim() and index_turn():  # an index job that is not settled comes before anything new
             continue
         if hold is not None and hold.on():  # what may still run would disturb a job of any kind
-            _report_listening(runner, "No new benchmark is started: %s." % ON_HOLD, emit_progress)
+            _report_listening(runner, "No new job from the Hub is started: %s." % ON_HOLD, emit_progress)
             time.sleep(max(poll_interval_seconds, 0.1))
             continue
         try:

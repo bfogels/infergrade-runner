@@ -117,6 +117,25 @@ class ClearingTests(unittest.TestCase):
                 self.assertEqual(self.jobs_on_hold(), ["job-00000002"] if real is end else ["job-00000001", "job-00000002"])
                 self.clear(self.look().name)
 
+    def test_a_folder_that_a_record_leads_to_is_locked_too(self):
+        """A is of another worker's folder, which only A's own words name. A record that comes there while A is ended waits, and stays."""
+        elsewhere, cache = self.state.with_name("another-worker"), self.state.with_name("another-cache")
+        self.leave(state=elsewhere)
+        later = cleanup_hold.entry(elsewhere, cache, "job-00000002", "b" * 32, "left", [54322])
+        end, written = cleanup_hold._end, []
+        writer = threading.Thread(target=lambda: written.append(cleanup_hold.keep(later)))
+
+        def slow(now):
+            writer.start()
+            writer.join(0.2)
+            self.assertTrue(writer.is_alive())
+            end(now)
+        with mock.patch.object(cleanup_hold, "_end", slow):
+            self.assertEqual(self.clear(self.look().name)[0], 0)
+        writer.join(10)
+        self.assertEqual((written, [one["job_id"] for one in cleanup_hold.look(elsewhere, cache).records]), ([True], ["job-00000002"]))
+        self.assertTrue(all(path.is_file() for path in cleanup_hold._files(elsewhere, cache)))
+
     def test_a_writer_without_the_lock_writes_nothing_that_the_clearing_could_take_and_goes_on_holding(self):
         """It comes right after the confirmed name was compared, and cannot have the lock."""
         self.leave()

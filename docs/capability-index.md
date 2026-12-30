@@ -40,6 +40,9 @@ server with `--server-binary`.
 **It runs programs that the model wrote,** [in a sandbox](sandbox.md) and nowhere else. Without a sandbox or Docker, coding
 is not measured, and the report says so.
 
+**`--files <folder>`** puts the model and the server in a folder of yours, which has to be there. If it goes away or is replaced while they are
+fetched, the run stops and writes nothing in its place.
+
 **Stop and continue:** Ctrl-C stops within seconds, and the same command goes on. One folder holds one setup. To change
 anything, choose another `--output`.
 
