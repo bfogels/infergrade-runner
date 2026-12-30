@@ -73,7 +73,7 @@ const indexFacts = () => `<ul class="meta index-facts">${INDEX_FACTS.map((fact) 
 const INDEX_NEEDS_A_PERSON = ["hold", "clearing", "drive_missing", "folder_missing", "folder_away"];
 // A drive has a name of its own only below these.
 const driveName = ({ path, drive } = {}) => /^\/(Volumes|media|mnt|run\/media)\//.test(path || "") ? drive : "";
-const holdWords = ({ pids, name }) => `On hold. A program that a model wrote may still be running on this machine${pids.length ? ` (process ${pids.join(", ")})` : ""}. Until you have checked, Runner starts no benchmark of any kind, because it would share the machine with that program.${name ? "" : " Runner could not write this down yet, so it cannot be ended here. It tries again: check that there is room on the disk."}`;
+const holdWords = ({ pids, name }) => `On hold. A program that a model wrote may still be running on this machine${pids.length ? ` (process ${pids.join(", ")})` : ""}. Until you have checked, this machine takes no job from your Hub, of either kind, because it would share the machine with that program.${name ? "" : " Runner could not write this down yet, so it cannot be ended here. It tries again: check that there is room on the disk."}`;
 function indexRun({ job, line }) {
   const what = [job.model, job.tier && `${job.tier} tier`, job.batch && `batch ${job.batch}`].filter(Boolean).join(" · ");
   const part = job.benchmark && `${job.benchmark.name || "Benchmark"}, ${job.benchmark.number} of ${job.benchmark.of}`;

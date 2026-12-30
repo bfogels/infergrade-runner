@@ -54,7 +54,7 @@ export function homePresentation(state = {}) {
   if (state.indexHold)
     return {
       title: "Needs attention",
-      sentence: "Runner starts no benchmark until you have checked that a program which a model wrote is no longer running.",
+      sentence: "This machine takes no job from your Hub until you have checked that a program which a model wrote is no longer running.",
       action: "See what to check",
       target: "index",
     };

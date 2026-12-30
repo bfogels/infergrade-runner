@@ -112,7 +112,7 @@ test("the page says what is missing, and has no switch", () => {
   assert.doesNotMatch(away, /GiB free/);
   const hold = renderIndexJobs({ state: held });
   assert.match(hold, /may still be running on this machine \(process 54321, 54322\)/);
-  assert.match(hold, /no benchmark of any kind/);
+  assert.match(hold, /no job from your Hub, of either kind/);
   assert.match(hold, /data-index-clear  >/);
   assert.match(page, /data-index-clear hidden/);
   assert.match(renderIndexJobs({}), /disabled/);

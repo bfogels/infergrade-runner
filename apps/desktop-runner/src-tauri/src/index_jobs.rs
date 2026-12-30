@@ -679,7 +679,7 @@ mod tests {
         }
     }
 
-    const HELD: &str = "this machine is on hold: a program that the model wrote from xjob-0123456789abcdef may still be running, so the experimental worker starts nothing, also after a restart. Check and end PID 54321, 54322 first. Then end the hold with: infergrade experimental-worker --clear-hold 0123456789abcdef --state /Users/ada";
+    const HELD: &str = "this machine is on hold: a program that the model wrote from xjob-0123456789abcdef may still be running, so no job from the Hub is started here, also after a restart. Check and end PID 54321, 54322 first. Then end the hold with: infergrade experimental-worker --clear-hold 0123456789abcdef --state /Users/ada";
 
     #[test]
     fn a_listener_takes_index_jobs_into_runners_own_folder_until_a_person_chooses_another() {
