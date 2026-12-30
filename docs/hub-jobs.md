@@ -44,6 +44,24 @@ infergrade start --autopilot --execution-mode local_native
 It works through the list and ends. The grant decides the models, tasks, downloads, number of jobs and expiry.
 `--max-jobs` can narrow it and never widen it.
 
+**Capability index jobs in the same process.** Experimental, and off unless you ask for it:
+
+```bash
+infergrade start --execution-mode local_native --capability-index --files /path/for/models
+```
+
+The listener then takes ordinary jobs and [capability index](capability-index.md) jobs in turn, one job at a time. For an index
+job it **downloads the model, the pinned server and the benchmark tools**, runs programs that the model wrote
+[in a sandbox](sandbox.md), and sends the finished run to the Hub.
+
+- What holds for the [separate worker](#experimental-jobs) holds here too: Ctrl-C gives the job back, a killed job continues from
+  the same `--state` folder, and a finished result is kept until the Hub has it. Use one of the two, not both, on one `--state` folder.
+- If a program that the model wrote may still be running, the listener stays connected and takes **no job of either kind** until you
+  have checked and ended the hold.
+- If the Hub does not give index jobs to your account, if there is no pinned server for this machine, or if there is no Python that
+  the benchmark tools can use, the listener says so once, goes on with ordinary jobs, and looks again every 30 minutes.
+- It takes only jobs that name their own model. For your own `--setups`, use the separate worker.
+
 ## Pause
 
 ```bash
@@ -52,7 +70,9 @@ infergrade admission resume
 infergrade admission status --json
 ```
 
-The current job goes on to its upload. Queued jobs keep their place.
+The current job goes on to its upload. Queued jobs keep their place. This also holds the capability index jobs of `infergrade start
+--capability-index`: none is started, and one that was cut off is not continued before you resume. The separate experimental worker does
+not read this setting.
 
 **Your own runs take part.** While a job or an experimental measurement runs, a benchmark that you start by hand does not
 start and ends with status 75, so that you can try again. While one of yours runs, the listener takes no job. This holds for
@@ -82,7 +102,7 @@ The run's folder is kept. Restart `infergrade start`, and it retries the upload 
 
 ## Experimental jobs
 
-A separate worker runs the [capability index](capability-index.md), [public benchmarks](benchmarks.md) and
+A separate worker, or for the index alone [the listener](#take-jobs), runs the [capability index](capability-index.md), [public benchmarks](benchmarks.md) and
 [timed loads](speed-and-capacity.md) that a Hub queues. It exists only where the Hub's operator has switched it on. Its
 results never enter normal rankings.
 

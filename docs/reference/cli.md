@@ -160,6 +160,9 @@ Start a long-lived local runner that listens for Hub-backed local jobs.
 | `--once` |  |  |
 | `--autopilot` |  | Materialize and execute the paired benchmark agent's bounded Hub work plan, then exit. |
 | `--simulate` |  | Use simulated execution when the local runner claims jobs. |
+| `--capability-index` |  | Also take capability index jobs that name their own model. This machine downloads the model, a pinned server and the benchmark tools, and sends each finished run to the Hub. |
+| `--files` | `DIR` | With --capability-index: folder for the models and servers that it downloads. Default: capability_index_files in the --state folder. |
+| `--state` | `DIR` | With --capability-index: folder for its jobs and results. Default: ~/.infergrade/experimental-jobs |
 | `--json` |  | Print the final machine-readable worker summary. |
 | `--api-token` | `API_TOKEN` | Optional Hub/API token. Falls back to INFERGRADE_HUB_TOKEN, then INFERGRADE_API_TOKEN, then a paired local runner profile if unset. |
 

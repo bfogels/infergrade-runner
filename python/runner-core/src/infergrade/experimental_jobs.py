@@ -37,6 +37,7 @@ _WHOLE = {"output_tokens_per_item": 65536, "total_output_tokens": 50_000_000, "w
           "requests_per_level": 1000, "max_tokens": 65536, "first_answer_target_ms": 600_000, "component_wall_seconds": 604800,
           "batch": 1000, "slots": index_job.MOST_AT_ONCE}
 HEARTBEAT_SECONDS = 15.0
+ACCESS_REFUSED = "worker access refused"
 SAY_AGAIN_SECONDS = 300.0  # an idle worker says the same thing no more often than this
 MOST_SETUPS = 64  # the Hub refuses an offer with more names
 TOO_MANY = "more than 64 setups could be offered, and the Hub takes no more at once, so none is offered; remove some from the setup file"
@@ -52,6 +53,14 @@ class ClaimEnded(RuntimeError):
 
 class JobError(RuntimeError):
     """A job or setup file was refused. The message is safe to send to the Hub."""
+
+
+class Refused(JobError):
+    """The Hub does not let this machine ask for a job: `status` is its answer. A worker of its own ends here."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__("the Hub refused the claim (HTTP %d)" % status)
+        self.status = status
 
 
 class OnHold(RuntimeError):
@@ -151,6 +160,7 @@ class Stop:
     def __init__(self) -> None:
         self._claim_end: Optional[str] = None
         self.halt = False
+        self.asked = False  # by a person or a program that sent this process a signal, whatever else ended the job
 
     @property
     def reason(self) -> Optional[str]:
@@ -322,7 +332,7 @@ class Queue:
         """The same claim_id gets the same job again, so a lost answer loses nothing."""
         status, body = self.call("/claim", {"claim_id": claim_id, **offer})
         if status >= 400:
-            raise JobError("the Hub refused the claim (HTTP %d)" % status)
+            raise Refused(status)
         return body.get("job")
 
     def complete(self, job_id: str, claim_id: str, report: Mapping[str, Any], tries: int = 5, wait: float = 2.0) -> bool:
@@ -368,6 +378,7 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Call
             heard = set(ear.recv(4096))
             # Once there is a reason, the SIGTERMs are our own. A Ctrl-C never is.
             if signal.SIGINT in heard or (signal.SIGTERM in heard and stop.reason is None):
+                stop.asked = True
                 stop.request("interrupted")
 
     def heartbeat(more: Mapping[str, Any]) -> int:
@@ -396,6 +407,7 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Call
 
     def interrupted(number: int, _frame: Any) -> None:
         if number == signal.SIGINT or stop.reason is None:
+            stop.asked = True
             stop.request("interrupted")
 
     before = {number: signal.signal(number, interrupted) for number in (signal.SIGINT, signal.SIGTERM)}
@@ -534,7 +546,7 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
                 say(cleanup_hold.in_words(state, cache))
         if status != "unconfirmed":
             pending.unlink()
-        return {"claimed": True, "job_id": job_id, "status": status, **({"reason": reason} if reason else {}), "stop": stop.halt}
+        return {"claimed": True, "job_id": job_id, "status": status, **({"reason": reason} if reason else {}), "stop": stop.halt, **({"asked_to_stop": True} if stop.asked else {})}
 
 
 def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, stop: Stop,
@@ -571,7 +583,7 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
         with _worker_devices(mask), _kept_alive(queue, job_id, claim_id, stop, lambda: cleanup_hold.present(state, cache), lambda: getattr(run_says, "now", None), say):
             report = run_job(job, folder, setups, cache, run_says, machine)
         if stop.reason == "denied":
-            return "unconfirmed", "worker access refused"
+            return "unconfirmed", ACCESS_REFUSED
         if stop.reason == "lost":
             return "lost", None
         if job["type"] == index_job.JOB_TYPE:
@@ -599,7 +611,7 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
         return ("failed" if queue.settle(job_id, claim_id, "fail", cleanup_hold.REASON) else "unconfirmed"), cleanup_hold.REASON
     except (InterruptedError, RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
         if stop.reason == "denied":
-            return "unconfirmed", "worker access refused"
+            return "unconfirmed", ACCESS_REFUSED
         if stop.reason == "lost":
             return "lost", None
         if stop.reason == "interrupted" or isinstance(error, InterruptedError):
@@ -692,7 +704,7 @@ def command(args: argparse.Namespace, api_url: str) -> int:
                 seldom("%s; trying again" % error)
                 outcome = {"claimed": False, "unreachable": True}
             if args.once or outcome.get("stop"):
-                print(json.dumps({key: value for key, value in outcome.items() if key != "stop"}))
+                print(json.dumps({key: value for key, value in outcome.items() if key not in ("stop", "asked_to_stop")}))
                 return 130 if outcome.get("status") == "interrupted" else {"failed": 4, "released": 3, "busy": 3, "lost": 3, "unconfirmed": 3}.get(outcome.get("status", ""), 0)
             if outcome.get("claimed"):
                 seldom.last.clear()

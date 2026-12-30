@@ -464,6 +464,15 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
         action="store_true",
         help="Use simulated execution when the local runner claims jobs.",
     )
+    start_parser.add_argument(
+        "--capability-index",
+        action="store_true",
+        help="Also take capability index jobs that name their own model. This machine downloads the model, a pinned server and the benchmark tools, "
+             "and sends each finished run to the Hub.",
+    )
+    start_parser.add_argument("--files", metavar="DIR", help="With --capability-index: folder for the models and servers that it downloads. "
+                                                             "Default: capability_index_files in the --state folder.")
+    start_parser.add_argument("--state", metavar="DIR", help="With --capability-index: folder for its jobs and results. Default: ~/.infergrade/experimental-jobs")
     start_parser.add_argument("--json", action="store_true", help="Print the final machine-readable worker summary.")
     _add_api_token_argument(start_parser)
 
@@ -1456,6 +1465,7 @@ def main(argv: Optional[list] = None) -> int:
         return 0
 
     if args.command == "start":
+        _check_index_options(args)
         api_url = _require_runner_api_url(args.api_url, args.api_token)
         execution_mode = _resolve_local_execution_mode(args.execution_mode)
         worker_id = _resolve_runner_worker_id(args.worker_id, execution_mode)
@@ -1513,6 +1523,7 @@ def main(argv: Optional[list] = None) -> int:
                     poll_interval_seconds=args.poll_interval_seconds,
                     max_jobs=args.max_jobs,
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
+                    **({"index_jobs": _index_jobs(args, api_url, api_token)} if args.capability_index else {}),
                 )
             except RunnerTokenInvalidError as exc:
                 _exit_for_invalid_runner_token(exc, api_token)
@@ -1593,6 +1604,30 @@ def main(argv: Optional[list] = None) -> int:
     request = _request_from_args(args)
     _reject_unavailable_standalone_upload(request)
     return _run_local_request(request)
+
+
+def _check_index_options(args: argparse.Namespace) -> None:
+    """What `start` cannot do together with --capability-index, said before anything is set up."""
+    if not args.capability_index:
+        if args.files or args.state:
+            raise SystemExit("--files and --state go with --capability-index.")
+        return
+    for given, option in ((args.once, "--once"), (args.autopilot, "--autopilot"), (args.simulate, "--simulate")):
+        if given:
+            raise SystemExit("--capability-index does not go with %s. For one capability index job use `infergrade experimental-worker --capability-index --once`." % option)
+
+
+def _index_jobs(args: argparse.Namespace, api_url: str, api_token: Optional[str]):
+    """The listener's side of the capability index queue. Loaded only when it is asked for."""
+    from infergrade.worker.index_queue import IndexJobs
+
+    # Programs that a benchmark starts must not find a token in their environment. The listener has the same ones as arguments.
+    run_token = os.environ.pop("INFERGRADE_RUN_TOKEN", "").strip()
+    for name in ("INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN"):
+        os.environ.pop(name, None)
+    state = Path(args.state).expanduser() if args.state else Path.home() / ".infergrade" / "experimental-jobs"
+    return IndexJobs(api_url, run_token or api_token, state, Path(args.files).expanduser().resolve() if args.files else None,
+                     lambda message: print(message, file=sys.stderr, flush=True))
 
 
 def _not_now(reason: Exception) -> int:
