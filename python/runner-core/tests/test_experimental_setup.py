@@ -364,6 +364,8 @@ class OnlyReadyTests(Files):
         self.offers.append(offer)
         return self.answer
 
+    left = None  # as jobs.Queue has it: nothing of a job is left running
+
     def settle(self, _job_id, _claim_id, action, reason, started=True):
         self.settled.append((action, reason, started))
         return True
