@@ -7,6 +7,11 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **The contract bundle carries a settings rule and its test vectors** (contract 0.3.44). Experimental, and no run uses it. `settings_rule` v1 reads the sampler and the level of reasoning for a model file
+  from what its maker publishes: `generation_config.json`, the file's own header and the chat templates, each as a document at a pinned commit. It contacts no host and renders no template. A source that says
+  something wrong is invalid and ends the rule, and levels count only where the maker's template holds the effort selector to one set of words and the file's own header template says the same.
+  `schemas/settings_rule/v1/` holds more than 300 cases with their documents, which any other implementation must pass. No definition, no listed model and no stored result changes.
+
 - **Eight more files are listed for the capability index,** seven recent models and a smaller file of Muse Glimmer 1.5 30B, so that the two show what the smaller quantization loses. The models are Agent-Venus 35B-A3B,
   NemoChonk Nano 95B-A7B at 2 bits for a machine with two 24 GB cards, OpenFrogNano 4B, MedGemma 2 26B-A4B and E4B, Apriel Agent 26B-A4B and S5-nano. Each has its digest, its maker's sampler and its levels of reasoning.
   `infergrade capability-index run --help` names them all.

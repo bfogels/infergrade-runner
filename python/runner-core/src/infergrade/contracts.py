@@ -3,7 +3,7 @@
 import json
 import shutil
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from infergrade import __version__
 from infergrade.paths import runner_root
@@ -29,11 +29,21 @@ def load_contract_manifest(root: Optional[Path] = None) -> Dict[str, Any]:
     return manifest
 
 
+def settings_rule_files(manifest: Dict[str, Any]) -> List[str]:
+    """The files of the settings rule that a manifest declares: the schema of its test vectors, then the vector files. None where it declares no rule."""
+    declared = manifest.get("settings_rule") or {}
+    return [declared["vector_schema"], *declared["vector_files"]] if declared else []
+
+
 def export_contract_bundle(output_dir: Optional[Path] = None, root: Optional[Path] = None) -> Path:
     """Export the Runner contract bundle into a versioned directory."""
     base = Path(root) if root is not None else repo_root()
     manifest = load_contract_manifest(base)
     contract_version = manifest["contract_version"]
+    for relative_path in settings_rule_files(manifest)[1:]:  # vectors of another version of the rule than the manifest names make no bundle
+        held = json.loads((base / relative_path).read_text(encoding="utf-8")).get("settings_rule")
+        if held != manifest["settings_rule"]["version"]:
+            raise ValueError("%s holds vectors of settings rule %s, and the contract manifest names %s" % (relative_path, held, manifest["settings_rule"]["version"]))
     destination_root = Path(output_dir) if output_dir is not None else (base / "dist" / "contracts")
     bundle_dir = destination_root / contract_version
     if bundle_dir.exists():
@@ -49,6 +59,8 @@ def export_contract_bundle(output_dir: Optional[Path] = None, root: Optional[Pat
     for relative_path in manifest.get("policy_files", []):
         _copy_relative_path(base, bundle_dir, relative_path)
     for relative_path in manifest.get("supporting_docs", []):
+        _copy_relative_path(base, bundle_dir, relative_path)
+    for relative_path in settings_rule_files(manifest):
         _copy_relative_path(base, bundle_dir, relative_path)
 
     export_manifest = dict(manifest)

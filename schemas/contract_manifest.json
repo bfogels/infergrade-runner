@@ -1,5 +1,5 @@
 {
-  "contract_version": "0.3.43",
+  "contract_version": "0.3.44",
   "publisher": "infergrade-runner",
   "ontology_source": "schemas/json/model_ontology.schema.json",
   "schema_files": [
@@ -47,6 +47,15 @@
   "policy_files": [
     "schemas/policies/artifact_memory_fit_policy.v1.json"
   ],
+  "settings_rule": {
+    "version": "v1",
+    "vector_schema": "schemas/settings_rule/v1/vectors.schema.json",
+    "vector_files": [
+      "schemas/settings_rule/v1/outcomes.json",
+      "schemas/settings_rule/v1/hostile.json",
+      "schemas/settings_rule/v1/listed_models.json"
+    ]
+  },
   "supporting_docs": [
     "docs/artifact_memory_fit_policy.md",
     "docs/contract_ownership.md",
