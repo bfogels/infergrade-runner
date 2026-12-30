@@ -28,6 +28,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from . import capability_index_job as index_job, cleanup_hold, cuda_device_policy, endpoint_performance as perf, pairing, public_harness as lane, transport
 from .atomic_json import write_json_atomic
+from .kept_folder import KeptFolder
 from .process_locks import file_lock
 
 JOB_VERSION = 1
@@ -37,6 +38,7 @@ _WHOLE = {"output_tokens_per_item": 65536, "total_output_tokens": 50_000_000, "w
           "requests_per_level": 1000, "max_tokens": 65536, "first_answer_target_ms": 600_000, "component_wall_seconds": 604800,
           "batch": 1000, "slots": index_job.MOST_AT_ONCE}
 HEARTBEAT_SECONDS = 15.0
+ACCESS_REFUSED = "worker access refused"
 SAY_AGAIN_SECONDS = 300.0  # an idle worker says the same thing no more often than this
 MOST_SETUPS = 64  # the Hub refuses an offer with more names
 TOO_MANY = "more than 64 setups could be offered, and the Hub takes no more at once, so none is offered; remove some from the setup file"
@@ -52,6 +54,14 @@ class ClaimEnded(RuntimeError):
 
 class JobError(RuntimeError):
     """A job or setup file was refused. The message is safe to send to the Hub."""
+
+
+class Refused(JobError):
+    """The Hub does not let this machine ask for a job: `status` is its answer. A worker of its own ends here."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__("the Hub refused the claim (HTTP %d)" % status)
+        self.status = status
 
 
 class OnHold(RuntimeError):
@@ -151,6 +161,7 @@ class Stop:
     def __init__(self) -> None:
         self._claim_end: Optional[str] = None
         self.halt = False
+        self.asked = False  # by a person or a program that sent this process a signal, whatever else ended the job
 
     @property
     def reason(self) -> Optional[str]:
@@ -289,6 +300,7 @@ class Queue:
     def __init__(self, api_url: str, api_token: Optional[str] = None) -> None:
         self.api_url, self.api_token = api_url, api_token
         self.said_public = False  # whether this worker has said that index results are public
+        self.left: Optional[Dict[str, Any]] = None  # what a job of this process left running, until that is written down. While it is there nothing may start
 
     def say_public(self, say: Callable[[str], None]) -> None:
         """Before the first index report that this worker sends, wherever the report comes from. One that offers the index has said it when it started."""
@@ -322,7 +334,7 @@ class Queue:
         """The same claim_id gets the same job again, so a lost answer loses nothing."""
         status, body = self.call("/claim", {"claim_id": claim_id, **offer})
         if status >= 400:
-            raise JobError("the Hub refused the claim (HTTP %d)" % status)
+            raise Refused(status)
         return body.get("job")
 
     def complete(self, job_id: str, claim_id: str, report: Mapping[str, Any], tries: int = 5, wait: float = 2.0) -> bool:
@@ -368,6 +380,7 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Call
             heard = set(ear.recv(4096))
             # Once there is a reason, the SIGTERMs are our own. A Ctrl-C never is.
             if signal.SIGINT in heard or (signal.SIGTERM in heard and stop.reason is None):
+                stop.asked = True
                 stop.request("interrupted")
 
     def heartbeat(more: Mapping[str, Any]) -> int:
@@ -396,6 +409,7 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop, held: Call
 
     def interrupted(number: int, _frame: Any) -> None:
         if number == signal.SIGINT or stop.reason is None:
+            stop.asked = True
             stop.request("interrupted")
 
     before = {number: signal.signal(number, interrupted) for number in (signal.SIGINT, signal.SIGTERM)}
@@ -484,20 +498,24 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     if threading.current_thread() is not threading.main_thread():
         raise JobError("the worker must run in the main thread, or it could not be stopped")
-    with file_lock(state / "worker.lock", blocking=False, busy_message="another experimental worker uses this folder"):
+    with file_lock(state / "worker.lock", blocking=False, busy_message="another experimental worker uses this folder"), contextlib.ExitStack() as folders:
         pending = state / "claim.json"
         claim_id = offered_devices = None
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
             record = lane._load(pending)
             claim_id = record["claim_id"]
             offered_devices = record.get("devices")
-        if cleanup_hold.present(state, cache):
-            for one in cleanup_hold.entries(state, cache):  # the job that left it has failed. The Hub may not have heard
+        held = cleanup_hold.look(state, cache)
+        if held.held:
+            for one in held.records:  # the job that left it has failed. The Hub may not have heard
                 if claim_id and one.get("claim_id") == claim_id and queue.settle(str(one.get("job_id")), claim_id, "fail", cleanup_hold.REASON):
                     pending.unlink()
                     break
-            raise OnHold(cleanup_hold.in_words(state, cache))
-        machine = machine._replace(files=index_job.files_folder(state, machine))
+            raise OnHold(held.words())
+        # The folder for models is known by what it is from before the claim until the job has ended.
+        # A folder that was named was resolved when the worker was started. A link that is in its place by now is not followed.
+        kept = folders.enter_context(KeptFolder(machine.files or index_job.files_folder(state, machine).resolve(), own=machine.own_files or machine.files is None))
+        machine = machine._replace(files=kept.path, kept=kept)
         types, offered, missing = offer_now(setups, usable, machine)
         # A job that names its model needs what a managed setup needs of this moment. "" is no setup's name, and stands for such jobs here.
         startable = {**offered, "": {"server": {"mode": "managed"}}} if machine.model_fetch and index_job.JOB_TYPE in types else offered
@@ -530,11 +548,12 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
         status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say, offered_devices, usable, machine)
         if reason != cleanup_hold.REASON:  # that ending is said where it happens, and the way out of the hold stays the last line
             say(how_it_ended(job_id, status, reason))
-            if stop.halt and cleanup_hold.present(state, cache):  # another worker's, which stopped this job
-                say(cleanup_hold.in_words(state, cache))
+            held = cleanup_hold.look(state, cache)
+            if stop.halt and held.held:  # another worker's, which stopped this job
+                say(held.words())
         if status != "unconfirmed":
             pending.unlink()
-        return {"claimed": True, "job_id": job_id, "status": status, **({"reason": reason} if reason else {}), "stop": stop.halt}
+        return {"claimed": True, "job_id": job_id, "status": status, **({"reason": reason} if reason else {}), "stop": stop.halt, **({"asked_to_stop": True} if stop.asked else {})}
 
 
 def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, stop: Stop,
@@ -547,7 +566,10 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
         job = validate_job(claimed["job"])
         folder.mkdir(exist_ok=True, mode=0o700)
         if failed.is_file() and not (folder / "result.json").is_file():  # it failed before, and the Hub did not hear about it
-            raise JobError(lane._load(failed)["reason"])
+            why = lane._load(failed)["reason"]
+            if why == cleanup_hold.REASON:  # ending the hold takes this file away, so nobody has looked: the hold itself could not be written then
+                raise lane.CleanupUnconfirmed("an earlier attempt of this job may have left a program of the model running")
+            raise JobError(why)
         if (folder / "job.json").is_file() and lane._load(folder / "job.json") != job:
             raise JobError("the Hub changed a job this Runner already started")
         write_json_atomic(str(folder / "job.json"), job, durable=True)
@@ -569,9 +591,13 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
                 write_json_atomic(str(saved), key, durable=True)
         run_says = index_job.Progress(say, folder / "index" / "runs") if job["type"] == index_job.JOB_TYPE else say
         with _worker_devices(mask), _kept_alive(queue, job_id, claim_id, stop, lambda: cleanup_hold.present(state, cache), lambda: getattr(run_says, "now", None), say):
-            report = run_job(job, folder, setups, cache, run_says, machine)
+            try:
+                report = run_job(job, folder, setups, cache, run_says, machine)
+            except lane.CleanupUnconfirmed as error:  # known before anything else can fail, also what ends the run around it
+                queue.left = cleanup_hold.entry(state, cache, job_id, claim_id, str(error), error.pids)
+                raise
         if stop.reason == "denied":
-            return "unconfirmed", "worker access refused"
+            return "unconfirmed", ACCESS_REFUSED
         if stop.reason == "lost":
             return "lost", None
         if job["type"] == index_job.JOB_TYPE:
@@ -583,23 +609,13 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
         return "unconfirmed", None
     except ClaimEnded:
         return "lost", None
-    except lane.CleanupUnconfirmed as error:
-        # No interruption, also where one came with it: the job must not come back by itself. The hold is there before the Hub hears anything.
-        written = cleanup_hold.write(state, cache, job_id, claim_id, str(error), error.pids)
-        stop.request("interrupted")  # this worker ends here
-        with contextlib.suppress(OSError):
-            write_json_atomic(str(failed), {"reason": cleanup_hold.REASON}, durable=True)
-        say(str(error))
-        say(how_it_ended(job_id, "failed", cleanup_hold.REASON))
-        say(cleanup_hold.in_words(state, cache))
-        if not written:
-            say("the hold could not be written to the disk, so do not start the worker again before you have checked")
-        if stop.reason in ("denied", "lost"):
-            return ("unconfirmed" if stop.reason == "denied" else "lost"), cleanup_hold.REASON
-        return ("failed" if queue.settle(job_id, claim_id, "fail", cleanup_hold.REASON) else "unconfirmed"), cleanup_hold.REASON
     except (InterruptedError, RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
+        if isinstance(error, lane.CleanupUnconfirmed) and queue.left is None:
+            queue.left = cleanup_hold.entry(state, cache, job_id, claim_id, str(error), error.pids)
+        if queue.left is not None:
+            return _left_running(queue, queue.left, failed, stop, say)
         if stop.reason == "denied":
-            return "unconfirmed", "worker access refused"
+            return "unconfirmed", ACCESS_REFUSED
         if stop.reason == "lost":
             return "lost", None
         if stop.reason == "interrupted" or isinstance(error, InterruptedError):
@@ -618,6 +634,28 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
         return ("failed" if queue.settle(job_id, claim_id, "fail", reason) else "unconfirmed"), reason
 
 
+def _left_running(queue: Queue, left: Mapping[str, Any], failed: Path, stop: Stop, say: Callable[[str], None]) -> Tuple[str, str]:
+    """The end of a job after which a program of the model may still run. `queue.left` holds this process from before the first step here
+    that can fail, and lets go only when the hold is on the disk, where a person can end it."""
+    # No interruption, also where one came with it: the job must not come back by itself. The hold is there before the Hub hears anything.
+    stop.request("interrupted")  # the worker ends here
+    job_id, claim_id = left["job_id"], left["claim_id"]
+    written = cleanup_hold.keep(left)
+    words = cleanup_hold.look(Path(left["state"]), Path(left["cache"])).words() if written else cleanup_hold.unwritten_in_words(left)
+    if written:
+        queue.left = None
+    with contextlib.suppress(OSError):
+        write_json_atomic(str(failed), {"reason": cleanup_hold.REASON}, durable=True)
+    say(left["problem"])
+    say(how_it_ended(job_id, "failed", cleanup_hold.REASON))
+    say(words)
+    if not written:
+        say("the hold could not be written down, so do not start the worker again before you have checked")
+    if stop.reason in ("denied", "lost"):
+        return ("unconfirmed" if stop.reason == "denied" else "lost"), cleanup_hold.REASON
+    return ("failed" if queue.settle(job_id, claim_id, "fail", cleanup_hold.REASON) else "unconfirmed"), cleanup_hold.REASON
+
+
 # Command line -----------------------------------------------------------------------------------
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -627,22 +665,31 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                                                                         "at a fixed revision with its SHA-256. This machine fetches the file.")
     parser.add_argument("--offer-draft", action="append", metavar="INDEX", help="Also offer and run this draft of the capability index, by its full name. May be given more than once. "
                                                                                 "Without it no draft is offered. No setting or environment variable does the same.")
-    parser.add_argument("--files", metavar="DIR", help="Folder for the models and servers that the capability index run fetches. A model that is already there is used. "
+    parser.add_argument("--files", metavar="DIR", help="Folder for the models and servers that the capability index run fetches. A model that is already there is used. It has to be there already. "
                                                        "Default: capability_index_files in the --state folder.")
     parser.add_argument("--state", help="Folder for jobs and results. Default: ~/.infergrade/experimental-jobs")
     parser.add_argument("--api-url", help="Defaults to the paired Hub.")
     parser.add_argument("--only-ready", action="store_true", help="Offer the Hub only setups that Runner starts itself and benchmarks that are prepared. Looked up again before each job.")
     parser.add_argument("--once", action="store_true", help="Run at most one job, then stop.")
     parser.add_argument("--poll-seconds", type=float, default=15.0)
-    parser.add_argument("--clear-hold", action="store_true", help="Run no job. End the hold after a program that a model wrote may have been left running. "
-                                                                  "Check and end what the worker named first.")
+    parser.add_argument("--clear-hold", nargs="?", const=True, default=False, metavar="HOLD", help="Run no job. End the hold after a program that a model wrote may have been left running. "
+                                                                                                 "Check and end what the worker named first, and give the name that it printed for the hold: if anything was added since, nothing ends.")
 
 
-def clear_hold(state: Path, cache: Path) -> int:
-    held = cleanup_hold.present(state, cache)
-    for one in cleanup_hold.clear(state, cache):
+def clear_hold(state: Path, cache: Path, shown: Optional[str] = None) -> int:
+    if shown is None:
+        now = cleanup_hold.look(state, cache)
+        if now.held:  # whoever ends it has to have seen what it is
+            print("nothing was ended, because the hold has to be named\n%s" % now.words(), file=sys.stderr)
+            return 3
+    try:
+        ended = cleanup_hold.clear(state, cache, shown or "")
+    except cleanup_hold.Changed as error:
+        print("%s\n%s" % (error, error.now.words()), file=sys.stderr)
+        return 3
+    for one in ended:
         print("was held since %s by %s: %s" % (one.get("at"), one.get("job_id"), one.get("problem")), file=sys.stderr)
-    print("the hold has ended; the worker can be started again" if held else "there is no hold on this machine", file=sys.stderr)
+    print("the hold has ended; the worker can be started again" if ended else "there is no hold on this machine", file=sys.stderr)
     return 0
 
 
@@ -654,13 +701,15 @@ def command(args: argparse.Namespace, api_url: str) -> int:
                                 tuple(dict.fromkeys(getattr(args, "offer_draft", None) or ())))
     try:
         if getattr(args, "clear_hold", False):
-            return clear_hold(state, lane.default_cache())
+            return clear_hold(state, lane.default_cache(), None if args.clear_hold is True else args.clear_hold)
         # This CLI runs in its own process. Keep transport precedence, but
         # consume all three variables before any helper inherits the environment.
         run_token = os.environ.pop("INFERGRADE_RUN_TOKEN", "").strip()
         hub_token = os.environ.pop("INFERGRADE_HUB_TOKEN", "")
         api_token = os.environ.pop("INFERGRADE_API_TOKEN", "")
         queue = Queue(api_url, run_token or hub_token or api_token)
+        if machine.files and not machine.files.is_dir() and not (state / "claim.json").is_file():  # an earlier claim may have a result to send
+            raise JobError("there is no folder at %s. Make it, or name another one with --files" % machine.files)
         if not args.setups and not machine.model_fetch:
             raise JobError("give --setups, or --capability-index to run the capability index jobs that name their own model")
         setups = load_setups(Path(args.setups)) if args.setups else {}
@@ -692,7 +741,7 @@ def command(args: argparse.Namespace, api_url: str) -> int:
                 seldom("%s; trying again" % error)
                 outcome = {"claimed": False, "unreachable": True}
             if args.once or outcome.get("stop"):
-                print(json.dumps({key: value for key, value in outcome.items() if key != "stop"}))
+                print(json.dumps({key: value for key, value in outcome.items() if key not in ("stop", "asked_to_stop")}))
                 return 130 if outcome.get("status") == "interrupted" else {"failed": 4, "released": 3, "busy": 3, "lost": 3, "unconfirmed": 3}.get(outcome.get("status", ""), 0)
             if outcome.get("claimed"):
                 seldom.last.clear()

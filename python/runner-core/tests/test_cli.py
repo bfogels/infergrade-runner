@@ -624,6 +624,7 @@ class CliTests(unittest.TestCase):
             poll_interval_seconds=2.0,
             max_jobs=None,
             emit_progress=mock.ANY,
+            index_jobs=mock.ANY,
         )
         self.assertIn("Runner stopped · 2 completed · 1 failed or unconfirmed.", output.getvalue())
 
@@ -735,6 +736,7 @@ class CliTests(unittest.TestCase):
             poll_interval_seconds=2.0,
             max_jobs=None,
             emit_progress=mock.ANY,
+            index_jobs=mock.ANY,
         )
 
     def test_start_once_reports_claim_outcomes_and_preserves_json(self):

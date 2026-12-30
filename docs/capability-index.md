@@ -25,6 +25,8 @@ infergrade capability-index run --model /models/my-model-Q4_K_M.gguf \
 
 From a checkout, `python3 scripts/capability_index.py` takes the same commands.
 
+A paired machine that listens with `infergrade start` also takes [the index runs that you queue for it on the Hub](hub-jobs.md#capability-index-jobs).
+
 **The first run downloads** about 1.2 GB of benchmark tools, the questions, the pinned llama-server, the model if it is a
 listed one, and for the Complete tier a second model that plays a customer (2.6 GB). `plan` names what this machine still lacks. The
 tools need Python 3.11 to 3.13. The [Linux server install](install.md#a-linux-server) and the desktop app bring one, but the
@@ -37,6 +39,9 @@ server with `--server-binary`.
 
 **It runs programs that the model wrote,** [in a sandbox](sandbox.md) and nowhere else. Without a sandbox or Docker, coding
 is not measured, and the report says so.
+
+**`--files <folder>`** puts the model and the server in a folder of yours, which has to be there. If it goes away or is replaced while they are
+fetched, the run stops and writes nothing in its place.
 
 **Stop and continue:** Ctrl-C stops within seconds, and the same command goes on. One folder holds one setup. To change
 anything, choose another `--output`.
@@ -168,8 +173,8 @@ eighth of the Mac's memory, at least 2 GB, for the rest. Then it measures for a 
 more at once can make a server slower. It keeps that result for the next run, and `--measure-again` repeats it.
 
 - `plan` says how many fit now, and how many with other programs closed.
-- If not even one fits, a run that you start goes on with a warning, and stops if memory becomes critical. With `--unattended`, as the
-  [worker](hub-jobs.md#experimental-jobs) runs it, nothing is started.
+- If not even one fits, a run that you start goes on with a warning, and stops if memory becomes critical. With `--unattended`, as a
+  [Hub job](hub-jobs.md#take-jobs) runs it, nothing is started.
 - A run that you continue keeps its number, and waits up to 30 minutes for the memory it needs.
 
 **On NVIDIA cards** the number comes from the cards' free memory. If it cannot be read, it is 4, or 2 for a file of 16 GB or more.

@@ -7,6 +7,13 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **`infergrade start` takes capability index jobs beside ordinary ones.** Experimental. One process takes one job at a time, in turn from the two queues, and needs no option. `--no-capability-index` takes ordinary jobs
+  only. Models go to `~/.cache/infergrade/capability-index`, or the folder given with `--files`, and are kept. At each start it says that index results are public once the Hub's public index is open, that models are kept
+  and that programs a model writes run in the sandbox. The `admission` pause holds both kinds, and so does a program of a model that may still be running. A Hub or an account without index jobs, a machine without a pinned
+  server or without a Python for the benchmark tools, and a missing folder for models are each said once, and ordinary jobs go on. `--once`, `--autopilot` and `--simulate` take no index job.
+  `infergrade experimental-worker` runs as before. A hold now has a name, `--clear-hold <name>` ends exactly that one, and a listener keeps to a hold that a full disk did not take.
+  A folder for models that you name with `--files`, also of `capability-index run` and the experimental worker, has to be there and is never made. If it goes away or is replaced while a run downloads, the run stops and writes nothing in its place.
+
 - **LiveCodeBench is graded in Linux's own sandbox on Linux 5.13 to 5.18,** which is Ubuntu 22.04 with the kernel it ships. Those kernels have Landlock version 1, which lets a sandboxed
   process move no file into another folder, and the benchmark tool moves its settings that way before each problem. So every problem ended there with `grading_failed`, after the
   model had answered every LiveCodeBench question. On such a kernel Runner now starts the tool so that this one file, the tool's settings, is copied into its folder where the kernel

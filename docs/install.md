@@ -37,6 +37,10 @@ your distribution has. The installer itself uses the distribution's `python3` to
 The second command shows a link. Open it, approve the machine, and Runner starts to [take jobs](hub-jobs.md). Leave it out
 if you only want local runs.
 
+**Later, `~/.local/bin/infergrade start` is all that a server needs.** It takes the benchmarks and the
+[capability index runs](hub-jobs.md#capability-index-jobs) that you queue on the Hub, one at a time. Index runs download their models to
+`~/.cache/infergrade/capability-index`; `--files <folder>` puts them on another disk, in a folder that is there already.
+
 - A llama.cpp that you selected before is kept. It is verified and never upgraded silently.
 - An install from before Runner brought its own Python gets it when you run the install command again.
 - A failed setup keeps the previous version working.

@@ -521,6 +521,7 @@ class ExperimentalJobTests(unittest.TestCase):
         self.assertEqual(said, ["worker started: Hub hub.invalid:8443, this machine is Test Machine", "offers 1 setup for endpoint-performance, public-benchmark"])
         self.assertEqual(out, "")
         place = self.work / "models"
+        place.mkdir()
         said, _ = self.start([], capability_index=True, files=str(place))
         self.assertEqual(said[1:], ["offers 1 setup for endpoint-performance, public-benchmark and capability-index jobs that name their model",
                                     "models and servers that it fetches are kept in %s" % place.resolve(), jobs.index_job.WORKER_NOTICE])

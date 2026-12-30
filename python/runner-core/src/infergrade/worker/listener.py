@@ -3,17 +3,22 @@
 import re
 import socket
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
 from infergrade import __version__, one_benchmark, transport
 from infergrade.admission import claim_admission
 from infergrade.cache_control import cache_read_lease
 from infergrade.doctor import collect_runner_diagnostics
+from infergrade.cleanup_hold import REASON as ON_HOLD
 from infergrade.pairing import load_runner_profile
 
 from .events import emit_desktop_event, redact_desktop_event_text
 from .job import execute_run_job
 from .status import RunnerStatus
+
+if TYPE_CHECKING:
+    from .hold import Hold
+    from .index_queue import IndexJobs
 
 
 @cache_read_lease
@@ -32,8 +37,15 @@ def run_worker_loop(
     poll_interval_seconds: float = 10.0,
     max_jobs: Optional[int] = None,
     emit_progress: Optional[Callable[[str], None]] = None,
+    index_jobs: Optional["IndexJobs"] = None,
+    hold: Optional["Hold"] = None,
 ) -> Dict[str, Any]:
-    """Continuously poll for run jobs and execute them."""
+    """Continuously poll for run jobs and execute them.
+
+    With `index_jobs` the same process also takes capability index jobs, one job of either kind at a time. Each turn asks
+    the ordinary queue and then the other, so neither keeps the other waiting for more than one job.
+    While a program that a model wrote may still run here, `hold` keeps jobs of both kinds from starting, also without `index_jobs`.
+    """
     resolved_worker_id = worker_id or _default_worker_id()
     runner_snapshot = collect_runner_diagnostics([execution_mode])
     profile = load_runner_profile() or {}
@@ -62,15 +74,39 @@ def run_worker_loop(
         status="listening",
         **runner.fields("Runner registered and is listening for jobs."),
     )
+    hold = index_jobs.hold if index_jobs is not None else hold
     processed = 0
     completed = 0
     failed = 0
     last_claim_error_summary: Optional[str] = None
     if emit_progress:
         emit_progress("✓ Runner connected · waiting for benchmarks from InferGrade Hub.")
+    if index_jobs is not None:
+        index_jobs.begin()
+
+    def index_turn() -> bool:
+        """One look at the index queue. Whether a job of it ended here."""
+        nonlocal processed, completed, failed
+        if index_jobs is None or max_jobs is not None and processed >= max_jobs:
+            return False
+        outcome = index_jobs.turn(runner)
+        if outcome.get("claimed"):
+            processed += 1
+            completed += bool(outcome["completed"])
+            failed += not outcome["completed"]
+        if outcome.get("stop"):  # the job was given back or finished first
+            raise KeyboardInterrupt
+        return bool(outcome.get("claimed"))
+
     while True:
         if max_jobs is not None and processed >= max_jobs:
             break
+        if index_jobs is not None and index_jobs.has_claim() and index_turn():  # an index job that is not settled comes before anything new
+            continue
+        if hold is not None and hold.on():  # what may still run would disturb a job of any kind
+            _report_listening(runner, "No new job from the Hub is started: %s." % ON_HOLD, emit_progress)
+            time.sleep(max(poll_interval_seconds, 0.1))
+            continue
         try:
             result = run_worker_once(
                 api_url=api_url,
@@ -103,6 +139,8 @@ def run_worker_loop(
                 emit_progress("✓ Hub connection restored.")
             last_claim_error_summary = None
         if not result.get("claimed"):
+            if not (result.get("admission_paused") or result.get("held_back_by")) and index_turn():
+                continue
             message = (
                 "New benchmarks are paused; queued jobs keep their place."
                 if result.get("admission_paused")
@@ -118,6 +156,7 @@ def run_worker_loop(
             completed += 1
         else:
             failed += 1
+        index_turn()
     return {
         "worker_id": resolved_worker_id,
         "processed_jobs": processed,

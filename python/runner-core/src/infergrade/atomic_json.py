@@ -153,17 +153,19 @@ def _bundle_mode(path: str, directory: str, replacement_gid: int) -> int:
     return _umask_mode(directory)  # absent target or a symlink (replaced, never followed)
 
 
-def write_json_atomic(path: str, payload: Any, *, durable: bool = False, mode: Optional[int] = 0o600) -> None:
+def write_json_atomic(path: str, payload: Any, *, durable: bool = False, mode: Optional[int] = 0o600, make_folder: bool = True) -> None:
     """Replace ``path`` with ``payload`` serialized as ``utils.write_json`` does, atomically.
 
     Serialization errors are raised before any file is touched. Write, flush,
     close and replace errors remove the temporary file and are re-raised with
-    the target unchanged.
+    the target unchanged. With ``make_folder=False`` a missing directory is an
+    error and is not made.
     """
     text = dumps_like_write_json(payload)
     path = os.fspath(path)
     directory = os.path.dirname(path) or "."
-    os.makedirs(directory, exist_ok=True)
+    if make_folder:
+        os.makedirs(directory, exist_ok=True)
     posix = hasattr(os, "fchmod")
     fd, temporary = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=directory)
     try:
