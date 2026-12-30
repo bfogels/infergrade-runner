@@ -22,7 +22,7 @@ use tauri_plugin_shell::{
 const DESKTOP_EVENT_PREFIX: &str = "INFERGRADE_DESKTOP_EVENT ";
 /// How long a stop may take. An index job ends its benchmark's tools and its model server first, and goes back to the queue.
 const STOP_WITHIN: Duration = Duration::from_secs(30);
-const STOP_WITH_INDEX_JOBS_WITHIN: Duration = Duration::from_secs(90);
+const STOP_AN_INDEX_JOB_WITHIN: Duration = Duration::from_secs(90);
 const STOP_LOOK: Duration = Duration::from_millis(100);
 
 /// Hold the child and work guard until the matching termination event.
@@ -136,8 +136,8 @@ impl ListenerProcess {
     }
 
     fn stop_within(&self) -> Duration {
-        if self.index.lock().is_ok_and(|index| index.taken()) {
-            STOP_WITH_INDEX_JOBS_WITHIN
+        if self.index.lock().is_ok_and(|index| index.running()) {
+            STOP_AN_INDEX_JOB_WITHIN
         } else {
             STOP_WITHIN
         }
@@ -567,8 +567,8 @@ mod tests {
     use super::{
         assignment_to_keep, build_listener_start_plan, desktop_assignment_event_from_line,
         hear_listener, listener_events_from_output, listener_start_arguments, listener_status,
-        redact_listener_text, subject_of, ListenerProcess, ListenerTold, Subject, STOP_WITHIN,
-        STOP_WITH_INDEX_JOBS_WITHIN,
+        redact_listener_text, subject_of, ListenerProcess, ListenerTold, Subject,
+        STOP_AN_INDEX_JOB_WITHIN, STOP_WITHIN,
     };
     use serde_json::json;
     use std::sync::Mutex;
@@ -606,11 +606,16 @@ mod tests {
     }
 
     #[test]
-    fn a_listener_without_index_jobs_is_waited_for_as_before() {
+    fn a_listener_without_an_index_job_is_waited_for_as_before() {
         let process = ListenerProcess::default();
         assert_eq!(process.alive().unwrap(), (false, false));
         assert_eq!(process.stop_within(), STOP_WITHIN);
-        assert!(STOP_WITH_INDEX_JOBS_WITHIN > STOP_WITHIN);
+        process
+            .index
+            .lock()
+            .unwrap()
+            .hear_line("job xjob-1: capability-index, tier Standard, model m");
+        assert_eq!(process.stop_within(), STOP_AN_INDEX_JOB_WITHIN);
     }
 
     #[test]

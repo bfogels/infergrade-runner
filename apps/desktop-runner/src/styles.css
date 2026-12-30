@@ -708,16 +708,22 @@ button.ghost:hover:not(:disabled) {
   color: var(--red);
   font-size: 12px;
 }
-.desktop-index-jobs .index-facts,
+.desktop-index-jobs .index-about,
+.desktop-index-jobs .index-one-line,
 .desktop-index-jobs .index-now,
 .desktop-index-jobs .index-folder {
   flex-basis: 100%;
   margin: 0;
 }
-.desktop-index-jobs .index-facts {
+.desktop-index-jobs .index-about summary {
+  font-size: 13px;
+  cursor: pointer;
+}
+.index-facts {
+  margin: 8px 0;
   padding-left: 18px;
 }
-.desktop-index-jobs .index-facts li + li {
+.index-facts li + li {
   margin-top: 4px;
 }
 .desktop-index-jobs .index-folder {
@@ -726,7 +732,10 @@ button.ghost:hover:not(:disabled) {
   justify-content: space-between;
   gap: 14px;
 }
-.desktop-index-jobs .index-folder strong {
+.desktop-index-jobs .index-folder span {
+  font-size: 13px;
+}
+.desktop-index-jobs .index-path {
   overflow-wrap: anywhere;
 }
 .desktop-index-jobs .index-folder p,

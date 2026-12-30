@@ -48,22 +48,29 @@ export function renderStorage({ saved, pending, error } = {}) {
 }
 
 const INDEX_WORDS = {
-  not_listening: "Runner is not listening. Choose Start listening to take them.",
+  not_listening: "Runner takes them while it listens.",
   next_start: "Runner takes them from the next time that you choose Start listening.",
   waiting: "Listening for a capability index run from your Hub.",
   stopping: "Stopping. The run goes back to the queue first.",
   clearing: "Ending the hold…",
   drive_missing: "The drive with your models is not connected, so no capability index runs are taken. Ordinary benchmarks go on.",
   folder_missing: "The folder for models is not there any more, so no capability index runs are taken. Put it back, or choose another one.",
-  folder_away: "The folder for models was not there. Runner looks again every minute.",
+  folder_away: "The folder for models cannot be used. Runner looks again every minute, and ordinary benchmarks go on.",
   not_paired: "Connect this machine in your browser first. A token that was typed in has no capability index runs.",
-  not_given: "Your Hub does not give capability index runs to this account. Ordinary benchmarks go on, and Runner asks again every half hour.",
-  no_python: "The benchmark tools need Python 3.11 to 3.13, and Runner found none that it can use. Install one, then stop and start listening.",
-  no_build: "Runner has no pinned llama.cpp server for this computer, so it takes no capability index runs.",
+  not_given: "Your Hub does not give capability index runs to this account. Ordinary benchmarks go on.",
+  no_python: "The benchmark tools need Python 3.11 to 3.13, and Runner found none on this computer. Ordinary benchmarks go on.",
+  no_build: "Runner has no llama.cpp server for this computer that the index can use. Ordinary benchmarks go on.",
   not_taken: "Runner takes no capability index runs now. The reason is in Activity, under Live Runner logs.",
 };
+export const INDEX_UNSUPPORTED = "This computer cannot run the capability index. That needs a Mac with Apple silicon or Linux on x86-64.";
+export const INDEX_FACTS = [
+  "Results are sent to your Hub. Once its public index is open, anyone can see them; until then only your account can.",
+  "Runner downloads each model and keeps it. The models that it lists take 1 to 37 GB each, and the benchmark tools about 1.2 GB once.",
+  "Programs that a model writes are run here to test them, in Runner’s sandbox and nowhere else.",
+];
+const indexFacts = () => `<ul class="meta index-facts">${INDEX_FACTS.map((fact) => `<li>${e(fact)}</li>`).join("")}</ul>`;
 // These wait for a person, so Home shows them too.
-const INDEX_NEEDS_A_PERSON = ["hold", "clearing", "drive_missing", "folder_missing", "folder_away", "no_python", "not_taken"];
+const INDEX_NEEDS_A_PERSON = ["hold", "clearing", "drive_missing", "folder_missing", "folder_away"];
 // A drive has a name of its own only below these.
 const driveName = ({ path, drive } = {}) => /^\/(Volumes|media|mnt|run\/media)\//.test(path || "") ? drive : "";
 const holdWords = (pids) => `On hold. A program that a model wrote may still be running on this machine${pids.length ? ` (process ${pids.join(", ")})` : ""}. Until you have checked, Runner starts no benchmark of any kind, because it would share the machine with that program.`;
@@ -75,9 +82,8 @@ function indexRun({ job, line }) {
 }
 export function indexLines(state) {
   if (state.state === "hold") return [holdWords(state.hold.pids)];
-  const later = state.next_start && state.state !== "next_start" ? "Your change counts from the next time that you choose Start listening." : "";
+  const later = state.next_start && state.state !== "next_start" ? "The new folder counts from the next time that you choose Start listening." : "";
   if (state.state === "running" && state.job) return [...indexRun(state), later].filter(Boolean);
-  if (state.state === "off") return [later].filter(Boolean);
   const words = state.state === "drive_missing" && driveName(state.folder)
     ? `The drive ${driveName(state.folder)} is not connected, so no capability index runs are taken. Ordinary benchmarks go on.` : INDEX_WORDS[state.state];
   const back = state.state === "drive_missing" || state.state === "folder_missing" ? state.taken ? "Runner looks again every minute." : "When it is back, stop and start listening." : "";
@@ -85,23 +91,25 @@ export function indexLines(state) {
 }
 const clearHold = (state, off) => `<button type="button" data-index-clear ${state?.state === "hold" ? "" : "hidden"} ${off ? "disabled" : ""}>I checked. End the hold…</button>`;
 export function renderIndexJobs({ state, pending, error } = {}) {
-  const title = "Take capability index runs", folder = state?.folder, off = pending || !state;
-  if (state && !state.supported) return `<h2>${title}</h2><p class="meta">This needs a Mac with Apple silicon or Linux on x86-64.</p>`;
-  const room = !folder ? "One model often takes 2 to 25 GB."
+  const title = "Capability index runs", folder = state?.folder, off = pending || !state;
+  if (state && !state.supported) return `<h2>${title}</h2><p class="meta index-one-line">${INDEX_UNSUPPORTED}</p>`;
+  const room = !folder ? "Checking the folder…"
     : folder.missing === "drive" ? `${driveName(folder) ? `The drive ${driveName(folder)}` : "Its drive"} is not connected.`
     : folder.missing ? "This folder is not there."
-    : `${Number.isFinite(folder.free_bytes) ? `${(folder.free_bytes / 1024 ** 3).toLocaleString(undefined, { maximumFractionDigits: 0 })} GiB free` : "Free space unknown"}. One model often takes 2 to 25 GB.`;
-  return `<h2>${title}</h2>${toggle(title, state?.on, off)}`
-    + `<ul class="meta index-facts"><li>Experimental. Runner takes them from your Hub beside ordinary benchmarks, one at a time.</li>`
-    + `<li>Results are sent to your Hub. Once its public index is open, anyone can see them; until then only your account can.</li>`
-    + `<li>Runner downloads each model into the folder below and does not delete it. The benchmark tools take about 1.2 GB more, in Runner’s own cache.</li>`
-    + `<li>Programs that a model writes are run here to test them, only in Runner’s sandbox.</li></ul>`
-    + `<div class="index-folder"><div><strong>${folder ? e(folder.path) : "No folder for models chosen"}</strong><p class="meta">${e(room)}</p></div><button type="button" data-index-folder ${off ? "disabled" : ""}>${folder ? "Change folder" : "Choose folder"}</button></div>`
-    + `<div class="index-now" data-state="${e(state?.state || "")}" role="status">${(state ? indexLines(state) : []).map((line) => `<p>${e(line)}</p>`).join("")}</div>`
-    + clearHold(state, off) + errorText(error);
+    : Number.isFinite(folder.free_bytes) ? `${(folder.free_bytes / 1024 ** 3).toLocaleString(undefined, { maximumFractionDigits: 0 })} GiB free` : "Free space unknown";
+  return `<h2>${title}</h2><div class="index-now" data-state="${e(state?.state || "")}" role="status">${(state ? indexLines(state) : []).map((line) => `<p>${e(line)}</p>`).join("")}</div>`
+    + clearHold(state, off)
+    + `<div class="index-folder"><div><span>Folder for models</span><p class="meta index-path">${folder ? e(folder.path) : ""}</p><p class="meta">${e(room)}</p></div><button type="button" data-index-folder ${off ? "disabled" : ""}>Change folder</button></div>`
+    + `<details class="index-about"><summary>What these runs do here</summary>${indexFacts()}</details>`
+    + errorText(error);
 }
-// On Home: a run that is running, and what waits for a person. Most people never open Settings to look for it.
-export function renderIndexCard(state) {
-  if (!state || !(["hold", "clearing", "running", "stopping"].includes(state.state) || state.on && INDEX_NEEDS_A_PERSON.includes(state.state))) return "";
-  return `<section class="card" data-state="${e(state.state)}"><h2>Capability index run</h2>${indexLines(state).map((line) => `<p class="sub">${e(line)}</p>`).join("")}<div class="actions"><button type="button" data-index-settings>Open Settings</button></div></section>`;
+// On Home: once, what these runs do here; then a run that is running, and what waits for a person.
+export function renderIndexCard({ state, told } = {}) {
+  if (!state?.supported) return "";
+  const shows = ["running", "stopping", ...INDEX_NEEDS_A_PERSON].includes(state.state), tells = !told && ["waiting", "running"].includes(state.state);
+  if (!shows && !tells) return "";
+  return `<section class="card" data-state="${e(state.state)}"><h2>${shows ? "Capability index run" : "This machine also takes capability index runs"}</h2>`
+    + (shows ? indexLines(state).map((line) => `<p class="sub">${e(line)}</p>`).join("") : '<p class="sub">You queue them in your Hub, like any other benchmark. One runs at a time.</p>')
+    + (tells ? indexFacts() : "")
+    + `<div class="actions">${tells ? '<button type="button" data-index-told>Got it</button>' : ""}<button type="button" class="ghost" data-index-settings>Open Settings</button></div></section>`;
 }

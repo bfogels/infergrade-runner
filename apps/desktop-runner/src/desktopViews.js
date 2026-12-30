@@ -18,7 +18,7 @@ export function homePresentation(state = {}) {
   if (state.stopping)
     return {
       title: "Stopping",
-      sentence: `Listening is being stopped. ${stopTakes(state.indexTaken)}`,
+      sentence: `Listening is being stopped. ${stopTakes(state.indexRunning)}`,
       action: "Stopping…",
       target: "wait",
     };

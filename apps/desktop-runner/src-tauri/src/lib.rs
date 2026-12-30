@@ -2372,7 +2372,7 @@ pub fn run() {
             listener::stop_runner_listener,
             listener::runner_listener_status,
             index_jobs::desktop_index_jobs_status,
-            index_jobs::set_desktop_index_jobs,
+            index_jobs::set_desktop_index_folder,
             index_jobs::clear_desktop_index_hold,
             reset_runner_pairing,
             llama_cpp_runtime_plan,

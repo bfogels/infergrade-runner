@@ -293,6 +293,7 @@ let hubConnectionVerified = false;
 let listenerStopAsked = false;
 // What the native side last said of capability index jobs.
 let indexState = null;
+const indexRunning = () => ["running", "stopping"].includes(indexState?.state);
 // Why llama.cpp could not be set up, until the next try.
 let engineFailure = "";
 // The stop that is under way, and the listener it is for.
@@ -567,7 +568,7 @@ function renderConnection() {
     pairingRead, paired, connectedBefore: savedTokenAvailable || runnerProfileAvailable, refused, listening, starting: listenerStarting,
     installing: llamaRuntimeInstalling && !llamaRuntimeAvailable, engineFailure: llamaRuntimeAvailable ? "" : engineFailure, offline,
     listenerEnded, trouble: listenerTrouble, held: savedRunOnScreen() === "hub", label: machineName || nameFromHub() || connectionLabel,
-    stopping: listenerStopping(), stopFailed: listenerNotStopped(), paused, replaced, indexTaken: indexState?.taken,
+    stopping: listenerStopping(), stopFailed: listenerNotStopped(), paused, replaced, indexRunning: indexRunning(),
   });
   const known = [pairingRead, savedTokenAvailable, runnerProfileAvailable, refused, listening, listenerStarting, listenerStopping(), listenerNotStopped(), listenerEnded, offline, paused, replaced].join();
   // The first look at the saved connection is no news about what was said before it, such as after a link from Hub.
@@ -1222,7 +1223,7 @@ async function endsWorkForUpdate(yes, onYes = () => {}) {
   await listenerSpawn;
   if (childProcess) {
     const before = updateStatus?.textContent || "";
-    setUpdateStatus(`Stopping listening first. ${stopTakes(indexState?.taken)}`);
+    setUpdateStatus(`Stopping listening first. ${stopTakes(indexRunning())}`);
     await stopListening();
     setUpdateStatus(before);
   }
@@ -3747,7 +3748,7 @@ async function connectRunnerInBrowser({ fromHome = false } = {}) {
 async function oldListenerStopped() {
   try {
     if (childProcess) {
-      sayPairing(`Connected. Stopping the old listener first. ${stopTakes(indexState?.taken)}`);
+      sayPairing(`Connected. Stopping the old listener first. ${stopTakes(indexRunning())}`);
       await stopListening();
     }
   } catch (error) {
@@ -4043,7 +4044,7 @@ async function runNativeFirstRun() {
 
 async function stopRunner(question = {
   title: "Stop listening?",
-  message: indexState?.state === "running"
+  message: indexRunning()
     ? "The capability index run that is running goes back to the queue. It continues where it stopped when you listen again."
     : "A benchmark that is running will be interrupted. Partial results may be resumable.",
   yes: "Stop listening",
@@ -4564,10 +4565,10 @@ initStartupSettings({invoke:loadTauriInvoke});
 initGpuSettings({invoke:loadTauriInvoke});
 initStorageControls({invoke:loadTauriInvoke,confirmed:()=>refreshModelCache().catch(()=>{})});
 initIndexJobs({invoke:loadTauriInvoke,onState:state=>{
- const words=value=>JSON.stringify([value?.state,value?.taken]),changed=words(state)!==words(indexState);
+ const changed=state?.state!==indexState?.state;
  indexState=state;
  if(!changed)return;
- setPageState('home',{indexRunning:state?.state==='running',indexHold:state?.state==='hold',indexTaken:state?.taken===true});
+ setPageState('home',{indexRunning:indexRunning(),indexHold:state?.state==='hold'});
  renderConnection();
 }});
 initAdmissionSettings({invoke:loadTauriInvoke,onState:state=>{

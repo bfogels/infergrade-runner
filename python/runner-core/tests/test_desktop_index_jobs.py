@@ -102,7 +102,7 @@ class CommandTests(unittest.TestCase):
     def listener(self, seen):
         """The app's listener until a line has `seen` in it: (the process, its lines so far). `local_container`, so that no runtime is set up."""
         process = self.start("start", "--api-url", self.address, "--worker-id", "runner_one", "--execution-mode", "local_container", "--poll-interval-seconds", "0.2",
-                             "--capability-index", "--files", str(self.work / "models"), "--state", str(self.state))
+                             "--files", str(self.work / "models"), "--state", str(self.state))
         lines = []
         threading.Thread(target=lambda: lines.extend(iter(process.stderr.readline, "")), daemon=True).start()
         until = time.monotonic() + 60
@@ -129,6 +129,16 @@ class CommandTests(unittest.TestCase):
                 self.assertNotIn(TOKEN, "".join(lines))
                 process.send_signal(signal.SIGINT)  # as the app stops it
                 process.wait(timeout=30)
+
+    def test_what_the_app_starts_a_listener_with_where_it_takes_none(self):
+        self.assertIn('const WITHOUT: &str = "--no-capability-index";', APP)
+        process = self.start("start", "--api-url", self.address, "--worker-id", "runner_one", "--execution-mode", "local_container", "--poll-interval-seconds", "0.2", "--no-capability-index")
+        until = time.monotonic() + 60
+        while len(self.asked("/v1/runs/claim")) < 3 and time.monotonic() < until:
+            time.sleep(0.05)
+        self.assertGreaterEqual(len(self.asked("/v1/runs/claim")), 3)
+        self.assertEqual(self.asked("/v1/experimental-jobs/claim"), [])
+        process.send_signal(signal.SIGINT)
 
     def test_a_hold_is_said_with_its_processes_and_the_apps_command_ends_it_while_the_listener_goes_on(self):
         self.assertTrue(cleanup_hold.write(self.state, self.work / "cache", "xjob-0123456789abcdef", "0" * 32, "something was left", [54321, 54322]))

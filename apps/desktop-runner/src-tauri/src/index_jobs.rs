@@ -1,10 +1,10 @@
-//! Capability index jobs in the app's own listener: the switch, the folder for models and what the window says.
+//! Capability index jobs in the app's own listener: the folder for models, and what the window says.
 //!
-//! Off until a person switches it on and names the folder. Then the listener is started with `--capability-index`.
-//! Python owns both queues, the run and the sandbox. Here is only what the listener is started with, and what the window
-//! says about its index jobs: fixed sentences, numbers and plain names, never the text that a process printed.
+//! A machine that listens takes them. Python owns both queues, the run and the sandbox. Here is only what the listener is
+//! started with, and what the window says about its index jobs: fixed sentences, numbers and plain names, never the text
+//! that a process printed.
 //!
-//! A change of the setting counts from the next start of listening. It never interrupts a job.
+//! Another folder counts from the next start of listening. It never interrupts a job.
 use crate::{experiments, listener::ListenerProcess, runner_config_dir};
 use serde_json::{json, Value};
 use std::{
@@ -21,6 +21,8 @@ const UNAVAILABLE: &str = "The state of capability index jobs is unavailable.";
 const CLEAR_WITHIN: Duration = Duration::from_secs(60);
 const HOLD: &str = "this machine is on hold: ";
 const NONE_TAKEN: &str = "no capability index jobs are taken: ";
+/// For a listener that takes ordinary jobs only.
+const WITHOUT: &str = "--no-capability-index";
 const TAKEN_AGAIN: &str = "capability index jobs are taken again";
 /// The benchmarks by the names that the index gives them. A test in Python compares them.
 const BENCHMARKS: &[&str] = &[
@@ -86,13 +88,7 @@ fn supported() -> bool {
 
 // The setting ---------------------------------------------------------------------------------------
 
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Settings {
-    on: bool,
-    folder: Option<Place>,
-}
-
-/// The folder for models and servers, and the drive that it was on when it was chosen.
+/// The folder for models and servers that a person chose, and the drive that it was on then. Without one Runner uses its own.
 #[derive(Clone, Debug, PartialEq)]
 struct Place {
     path: PathBuf,
@@ -183,44 +179,50 @@ fn free_bytes(_path: &Path) -> Option<u64> {
     None
 }
 
+/// Runner's own folder, the same that the command line uses. It is made when the first job needs it.
+fn own_folder() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".cache/infergrade/capability-index"))
+        .ok_or_else(|| UNAVAILABLE.into())
+}
+
+/// What the window shows of Runner's own folder. There is room where it will be made, also before it is there.
+fn own_folder_shown(path: &Path) -> Value {
+    json!({
+        "path": path.to_str(),
+        "drive": null,
+        "missing": null,
+        "free_bytes": path.ancestors().find(|above| above.is_dir()).and_then(free_bytes),
+    })
+}
+
 fn settings_file(home: &Path) -> PathBuf {
     home.join("desktop-index-jobs.json")
 }
 
-/// Anything but a whole setting that this version wrote is off.
-fn read_settings(file: &Path) -> Settings {
-    let read = || -> Option<Settings> {
-        if fs::metadata(file).ok()?.len() > 16 * 1024 {
-            return None;
-        }
-        let found: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
-        if found["schema_version"] != SCHEMA {
-            return None;
-        }
-        let path = |name: &str| {
-            found[name]
-                .as_str()
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-        };
-        let folder = path("folder")
-            .zip(path("drive"))
-            .map(|(path, drive)| Place { path, drive });
-        Some(Settings {
-            on: found["on"] == true && folder.is_some(),
-            folder,
-        })
+/// The folder that a person chose. Anything but a whole setting that this version wrote is none.
+fn read_folder(file: &Path) -> Option<Place> {
+    if fs::metadata(file).ok()?.len() > 16 * 1024 {
+        return None;
+    }
+    let found: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    let path = |name: &str| {
+        found[name]
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
     };
-    read().unwrap_or_default()
+    (found["schema_version"] == SCHEMA)
+        .then(|| path("folder").zip(path("drive")))
+        .flatten()
+        .map(|(path, drive)| Place { path, drive })
 }
 
-fn write_settings(file: &Path, settings: &Settings) -> Result<(), String> {
-    let folder = settings.folder.as_ref();
+fn write_folder(file: &Path, place: &Place) -> Result<(), String> {
     let text = json!({
         "schema_version": SCHEMA,
-        "on": settings.on,
-        "folder": folder.and_then(|place| place.path.to_str()),
-        "drive": folder.and_then(|place| place.drive.to_str()),
+        "folder": place.path.to_str(),
+        "drive": place.drive.to_str(),
     })
     .to_string();
     let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
@@ -233,23 +235,8 @@ fn write_settings(file: &Path, settings: &Settings) -> Result<(), String> {
     };
     write().map_err(|_| {
         let _ = fs::remove_file(&temporary);
-        "The setting could not be saved, so nothing was changed.".into()
+        "The folder could not be saved, so nothing was changed.".into()
     })
-}
-
-fn change(home: &Path, on: bool, folder: Option<&str>) -> Result<(), String> {
-    let file = settings_file(home);
-    let folder = match folder {
-        Some(path) => Some(Place::choose(path)?),
-        None => read_settings(&file).folder,
-    };
-    if on && !supported() {
-        return Err("This computer cannot run the capability index.".into());
-    }
-    if on && folder.is_none() {
-        return Err("Choose the folder for models first.".into());
-    }
-    write_settings(&file, &Settings { on, folder })
 }
 
 // What the listener says of its index jobs ------------------------------------------------------------
@@ -282,7 +269,7 @@ struct Job {
 /// What one listener was started with, and what it has said since. It outlives a page that loads again.
 #[derive(Default)]
 pub(crate) struct IndexJobs {
-    with: Settings,
+    chosen: Option<Place>,
     /// Where it keeps its index jobs. A hold is ended there.
     state: Option<PathBuf>,
     why: Option<Why>,
@@ -353,43 +340,53 @@ fn pids_in(line: &str) -> Vec<u32> {
 impl IndexJobs {
     /// What the next listener of this machine is started with: the words, and the record of what it will say.
     pub(crate) fn for_listener(runner_id: Option<&str>) -> (Vec<String>, Self) {
-        let Ok(home) = runner_config_dir() else {
-            return Default::default();
-        };
-        Self::started_with(&home, read_settings(&settings_file(&home)), runner_id)
+        match (runner_config_dir(), own_folder()) {
+            (Ok(home), Ok(own)) if supported() => {
+                Self::started_with(&home, &own, read_folder(&settings_file(&home)), runner_id)
+            }
+            _ => (vec![WITHOUT.into()], Self::default()),
+        }
     }
 
-    fn started_with(home: &Path, with: Settings, runner_id: Option<&str>) -> (Vec<String>, Self) {
+    fn started_with(
+        home: &Path,
+        own: &Path,
+        chosen: Option<Place>,
+        runner_id: Option<&str>,
+    ) -> (Vec<String>, Self) {
         let mut found = Self {
-            with,
+            chosen,
             ..Self::default()
         };
-        let Some(place) = found.with.folder.as_ref().filter(|_| found.with.on) else {
-            return (Vec::new(), found);
-        };
-        if let Some(missing) = place.missing() {
+        if let Some(missing) = found.chosen.as_ref().and_then(Place::missing) {
             found.why = Some(Why::Missing(missing));
-            return (Vec::new(), found);
+            return (vec![WITHOUT.into()], found);
         }
         // The id becomes a folder's name. One folder for each identity: what an earlier pairing claimed is not this one's.
         let state = runner_id
             .filter(|id| infergrade_runner_engine::validate_hub_path_id(id, "runner_id").is_ok())
             .map(|id| home.join("index-jobs").join(id));
+        let folder = found.chosen.as_ref().map_or(own, |place| &place.path);
         let (Some(folder), Some(kept)) = (
-            place.path.to_str(),
+            folder.to_str(),
             state.as_ref().and_then(|state| state.to_str()),
         ) else {
             found.why = Some(Why::NotPaired);
-            return (Vec::new(), found);
+            return (vec![WITHOUT.into()], found);
         };
-        let words = ["--capability-index", "--files", folder, "--state", kept].map(String::from);
+        let words = ["--files", folder, "--state", kept].map(String::from);
         found.state = state;
         (words.to_vec(), found)
     }
 
-    /// Whether this listener can have an index job, which needs longer to end its model server and its tools.
-    pub(crate) fn taken(&self) -> bool {
+    /// Whether this listener takes index jobs.
+    fn taken(&self) -> bool {
         self.state.is_some()
+    }
+
+    /// Whether an index job is running. It needs longer than another one to end its model server and its tools.
+    pub(crate) fn running(&self) -> bool {
+        self.job.is_some()
     }
 
     pub(crate) fn hear(&mut self, text: &str) {
@@ -400,7 +397,7 @@ impl IndexJobs {
         }
     }
 
-    fn hear_line(&mut self, line: &str) {
+    pub(crate) fn hear_line(&mut self, line: &str) {
         if line.starts_with(HOLD) {
             self.hold = Some(pids_in(line));
         } else if let Some(reason) = line.strip_prefix(NONE_TAKEN) {
@@ -445,7 +442,7 @@ impl IndexJobs {
         self.why = None;
     }
 
-    fn state_word(&self, settings: &Settings, listening: bool, stopping: bool) -> &'static str {
+    fn state_word(&self, chosen: Option<&Place>, listening: bool, stopping: bool) -> &'static str {
         let away = |missing| match missing {
             Missing::Drive => "drive_missing",
             Missing::Folder => "folder_missing",
@@ -457,11 +454,9 @@ impl IndexJobs {
             return match (&self.job, self.why) {
                 (Some(_), _) if stopping => "stopping",
                 (Some(_), _) => "running",
-                (None, Some(Why::FolderAway | Why::Missing(_))) => settings
-                    .folder
-                    .as_ref()
-                    .and_then(Place::missing)
-                    .map_or("folder_away", away),
+                (None, Some(Why::FolderAway | Why::Missing(_))) => {
+                    chosen.and_then(Place::missing).map_or("folder_away", away)
+                }
                 (None, Some(Why::NotGiven)) => "not_given",
                 (None, Some(Why::NoPython)) => "no_python",
                 (None, Some(Why::NoBuild)) => "no_build",
@@ -469,10 +464,7 @@ impl IndexJobs {
                 (None, None) => "waiting",
             };
         }
-        if !settings.on {
-            return "off";
-        }
-        match (settings.folder.as_ref().and_then(Place::missing), self.why) {
+        match (chosen.and_then(Place::missing), self.why) {
             (Some(missing), _) => away(missing),
             (None, Some(Why::NotPaired)) if listening => "not_paired",
             _ if listening => "next_start",
@@ -480,16 +472,15 @@ impl IndexJobs {
         }
     }
 
-    fn status(&self, settings: &Settings, listening: bool, stopping: bool) -> Value {
+    fn status(&self, own: &Path, chosen: Option<&Place>, listening: bool, stopping: bool) -> Value {
         json!({
             "schema_version": SCHEMA,
             "supported": supported(),
-            "on": settings.on,
-            "folder": settings.folder.as_ref().map(Place::shown),
-            "state": self.state_word(settings, listening, stopping),
+            "folder": chosen.map_or_else(|| own_folder_shown(own), Place::shown),
+            "state": self.state_word(chosen, listening, stopping),
             "taken": listening && self.taken(),
-            // The listener that runs was started with another setting.
-            "next_start": listening && *settings != self.with,
+            // The listener that runs was started with another folder.
+            "next_start": listening && chosen != self.chosen.as_ref(),
             "line": self.line,
             "last": self.last,
             "hold": self.hold.as_ref().map(|pids| json!({"pids": pids})),
@@ -532,10 +523,10 @@ impl IndexJobs {
 // What the window can ask ---------------------------------------------------------------------------
 
 fn status_now(listener: &ListenerProcess) -> Result<Value, String> {
-    let settings = read_settings(&settings_file(&runner_config_dir()?));
+    let chosen = read_folder(&settings_file(&runner_config_dir()?));
     let (listening, stopping) = listener.alive()?;
     let index = listener.index.lock().map_err(|_| UNAVAILABLE)?;
-    Ok(index.status(&settings, listening, stopping))
+    Ok(index.status(&own_folder()?, chosen.as_ref(), listening, stopping))
 }
 
 /// Reads what is known. It starts nothing and asks no Hub.
@@ -546,14 +537,16 @@ pub(crate) fn desktop_index_jobs_status(
     status_now(&listener)
 }
 
-/// Switch it on or off, or name another folder, from the next start of listening on.
+/// Name another folder for models, from the next start of listening on. What is in the old one stays there.
 #[tauri::command]
-pub(crate) fn set_desktop_index_jobs(
+pub(crate) fn set_desktop_index_folder(
     listener: State<'_, ListenerProcess>,
-    on: bool,
-    folder: Option<String>,
+    folder: String,
 ) -> Result<Value, String> {
-    change(&runner_config_dir()?, on, folder.as_deref())?;
+    write_folder(
+        &settings_file(&runner_config_dir()?),
+        &Place::choose(&folder)?,
+    )?;
     status_now(&listener)
 }
 
@@ -624,122 +617,120 @@ mod tests {
         fn models(&self) -> String {
             self.home.join("models").to_str().unwrap().into()
         }
-        fn on(&self) -> Settings {
-            Settings {
-                on: true,
-                folder: Some(Place::choose(&self.models()).unwrap()),
-            }
+        fn own(&self) -> PathBuf {
+            self.home.join("own")
+        }
+        fn chosen(&self) -> Place {
+            Place::choose(&self.models()).unwrap()
+        }
+        fn started(&self, chosen: Option<Place>, id: Option<&str>) -> (Vec<String>, IndexJobs) {
+            IndexJobs::started_with(&self.home, &self.own(), chosen, id)
         }
         fn listener(&self) -> IndexJobs {
-            IndexJobs::started_with(&self.home, self.on(), Some("runner_one")).1
+            self.started(None, Some("runner_one")).1
+        }
+        fn shown(&self, index: &IndexJobs, listening: bool) -> Value {
+            index.status(&self.own(), None, listening, false)
+        }
+        fn shown_with(&self, index: &IndexJobs, chosen: &Place, listening: bool) -> Value {
+            index.status(&self.own(), Some(chosen), listening, false)
         }
     }
 
     const HELD: &str = "this machine is on hold: a program that the model wrote from xjob-0123456789abcdef may still be running, so the experimental worker starts nothing, also after a restart. Check and end PID 54321, 54322 first. Then end the hold with: infergrade experimental-worker --clear-hold --state /Users/ada";
 
     #[test]
-    fn it_is_off_until_a_person_switches_it_on_and_names_a_folder() {
+    fn a_listener_takes_index_jobs_into_runners_own_folder_until_a_person_chooses_another() {
         let bench = Bench::new();
         let file = settings_file(&bench.home);
-        assert_eq!(read_settings(&file), Settings::default());
+        assert_eq!(read_folder(&file), None);
+        let state = bench.home.join("index-jobs").join("runner_one");
+        let words = |folder: &Path| {
+            [
+                "--files",
+                folder.to_str().unwrap(),
+                "--state",
+                state.to_str().unwrap(),
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        let (own, index) = bench.started(None, Some("runner_one"));
+        assert_eq!(own, words(&bench.own()));
+        assert!(index.taken() && !index.running());
+        let shown = bench.shown(&index, true);
         assert_eq!(
-            IndexJobs::started_with(&bench.home, read_settings(&file), Some("runner_one")).0,
-            Vec::<String>::new()
+            (
+                &shown["state"],
+                &shown["folder"]["path"],
+                &shown["folder"]["missing"]
+            ),
+            (
+                &json!("waiting"),
+                &json!(bench.own().to_str()),
+                &Value::Null
+            )
         );
-        assert!(change(&bench.home, true, None).is_err());
+        #[cfg(unix)]
+        assert!(shown["folder"]["free_bytes"].as_u64().is_some());
+        assert!(!bench.own().exists()); // looking makes nothing
         for wrong in ["", "models", "/no/such/folder", "/tmp\n"] {
-            assert!(change(&bench.home, true, Some(wrong)).is_err(), "{wrong:?}");
+            assert!(Place::choose(wrong).is_err(), "{wrong:?}");
         }
-        assert!(!file.exists());
-        if !supported() {
-            assert!(change(&bench.home, true, Some(&bench.models())).is_err());
-            return;
+        write_folder(&file, &bench.chosen()).unwrap();
+        assert_eq!(read_folder(&file), Some(bench.chosen()));
+        let (words_now, _) = bench.started(read_folder(&file), Some("runner_one"));
+        assert_eq!(words_now, words(&bench.chosen().path));
+        // Without an identity of its own there is no folder for its jobs.
+        for unknown in [None, Some("../elsewhere"), Some("")] {
+            let (words, index) = bench.started(None, unknown);
+            assert_eq!(words, ["--no-capability-index"]);
+            assert_eq!(bench.shown(&index, true)["state"], "not_paired");
         }
-        change(&bench.home, true, Some(&bench.models())).unwrap();
-        assert_eq!(read_settings(&file), bench.on());
-        // Off keeps the folder for the next time.
-        change(&bench.home, false, None).unwrap();
-        assert_eq!(
-            read_settings(&file),
-            Settings {
-                on: false,
-                ..bench.on()
-            }
-        );
     }
 
     #[test]
-    fn anything_odd_in_the_file_is_off() {
+    fn anything_odd_in_the_file_is_no_chosen_folder() {
         let bench = Bench::new();
         let file = settings_file(&bench.home);
         for text in [
             "",
             "[]",
-            r#"{"on": true}"#,
-            r#"{"schema_version": "infergrade.desktop_index_jobs.v1", "on": true}"#,
-            r#"{"schema_version": "infergrade.desktop_index_jobs.v1", "on": true, "folder": "models", "drive": "/"}"#,
-            r#"{"schema_version": "other", "on": true, "folder": "/", "drive": "/"}"#,
+            r#"{"schema_version": "infergrade.desktop_index_jobs.v1"}"#,
+            r#"{"schema_version": "infergrade.desktop_index_jobs.v1", "folder": "models", "drive": "/"}"#,
+            r#"{"schema_version": "infergrade.desktop_index_jobs.v1", "folder": "/"}"#,
+            r#"{"schema_version": "other", "folder": "/", "drive": "/"}"#,
         ] {
             fs::write(&file, text).unwrap();
-            assert!(!read_settings(&file).on, "{text}");
-        }
-    }
-
-    #[test]
-    fn a_listener_is_started_with_the_folder_and_a_state_folder_of_its_own_identity() {
-        let bench = Bench::new();
-        let (words, index) = IndexJobs::started_with(&bench.home, bench.on(), Some("runner_one"));
-        let state = bench.home.join("index-jobs").join("runner_one");
-        assert_eq!(
-            words,
-            [
-                "--capability-index",
-                "--files",
-                &bench.models(),
-                "--state",
-                state.to_str().unwrap()
-            ]
-        );
-        assert!(index.taken());
-        for unknown in [None, Some("../elsewhere"), Some("")] {
-            let (words, index) = IndexJobs::started_with(&bench.home, bench.on(), unknown);
-            assert!(words.is_empty() && !index.taken());
-            assert_eq!(
-                index.status(&bench.on(), true, false)["state"],
-                "not_paired"
-            );
+            assert_eq!(read_folder(&file), None, "{text}");
         }
     }
 
     #[test]
     fn a_missing_drive_is_no_empty_folder_and_ordinary_listening_goes_on_without_it() {
         let bench = Bench::new();
-        let mut settings = bench.on();
         // The folder is there under its name, but on another drive than the chosen one.
-        settings.folder.as_mut().unwrap().drive = bench.home.join("not-mounted");
-        let (words, index) =
-            IndexJobs::started_with(&bench.home, settings.clone(), Some("runner_one"));
-        assert!(words.is_empty());
-        let shown = index.status(&settings, true, false);
+        let away = Place {
+            drive: bench.home.join("not-mounted"),
+            ..bench.chosen()
+        };
+        let (words, index) = bench.started(Some(away.clone()), Some("runner_one"));
+        assert_eq!(words, ["--no-capability-index"]);
+        let shown = bench.shown_with(&index, &away, true);
         assert_eq!(
             (&shown["state"], &shown["folder"]["free_bytes"]),
             (&json!("drive_missing"), &Value::Null)
         );
         // The drive is back: a listener that was started without it takes them from its next start on.
-        assert_eq!(
-            index.status(&bench.on(), true, false)["state"],
-            "next_start"
-        );
+        let back = bench.shown_with(&index, &bench.chosen(), true);
+        assert_eq!(back["state"], "next_start");
         // The drive is there, and somebody moved the folder away. Nothing makes a new one.
-        let settings = bench.on();
+        let chosen = bench.chosen();
         fs::remove_dir(bench.models()).unwrap();
-        let (words, index) =
-            IndexJobs::started_with(&bench.home, settings.clone(), Some("runner_one"));
-        assert!(words.is_empty());
-        assert_eq!(
-            index.status(&settings, false, false)["state"],
-            "folder_missing"
-        );
+        let (words, index) = bench.started(Some(chosen.clone()), Some("runner_one"));
+        assert_eq!(words, ["--no-capability-index"]);
+        let shown = bench.shown_with(&index, &chosen, false);
+        assert_eq!(shown["state"], "folder_missing");
         assert!(!Path::new(&bench.models()).exists());
     }
 
@@ -747,7 +738,7 @@ mod tests {
     fn the_window_hears_what_runs_and_how_far_in_words_of_our_own() {
         let bench = Bench::new();
         let mut index = bench.listener();
-        let shown = |index: &IndexJobs| index.status(&bench.on(), true, false);
+        let shown = |index: &IndexJobs| bench.shown(index, true);
         // An ordinary benchmark says nothing about index jobs.
         index.hear("Claimed run run_1.\nloading the model\n12 of 30 items answered");
         assert_eq!(
@@ -778,12 +769,12 @@ mod tests {
             json!({"tier": null, "batch": null, "model": null, "benchmark": null, "answered": null})
         );
         assert!(!shown(&index).to_string().contains("ada"));
-        assert_eq!(index.status(&bench.on(), true, true)["state"], "stopping");
-        index.ended();
         assert_eq!(
-            index.status(&bench.on(), false, false)["state"],
-            "not_listening"
+            index.status(&bench.own(), None, true, true)["state"],
+            "stopping"
         );
+        index.ended();
+        assert_eq!(bench.shown(&index, false)["state"], "not_listening");
     }
 
     #[test]
@@ -800,37 +791,28 @@ mod tests {
         ] {
             let mut index = bench.listener();
             index.hear(&format!("{NONE_TAKEN}{reason}"));
-            let shown = index.status(&bench.on(), true, false);
+            let shown = bench.shown(&index, true);
             assert_eq!(shown["state"], state, "{reason}");
             assert!(!shown.to_string().contains("ada"));
             index.hear(TAKEN_AGAIN);
-            assert_eq!(index.status(&bench.on(), true, false)["state"], "waiting");
+            assert_eq!(bench.shown(&index, true)["state"], "waiting");
         }
     }
 
     #[test]
-    fn a_change_counts_from_the_next_start_and_leaves_the_job_alone() {
+    fn another_folder_counts_from_the_next_start_and_leaves_the_job_alone() {
         let bench = Bench::new();
         let mut index = bench.listener();
-        assert_eq!(index.status(&bench.on(), true, false)["next_start"], false);
+        assert_eq!(bench.shown(&index, true)["next_start"], false);
         index.hear("job xjob-0123456789abcdef: capability-index, tier Standard, model m");
-        let off = Settings {
-            on: false,
-            ..bench.on()
-        };
-        let shown = index.status(&off, true, false);
-        assert_eq!(
-            (&shown["on"], &shown["state"], &shown["next_start"]),
-            (&json!(false), &json!("running"), &json!(true))
-        );
-        // Switched on while a listener runs that was started without.
-        let without = IndexJobs::started_with(&bench.home, off.clone(), Some("runner_one")).1;
-        let shown = without.status(&bench.on(), true, false);
+        assert!(index.running());
+        let shown = bench.shown_with(&index, &bench.chosen(), true);
         assert_eq!(
             (&shown["state"], &shown["next_start"]),
-            (&json!("next_start"), &json!(true))
+            (&json!("running"), &json!(true))
         );
-        assert_eq!(without.status(&off, true, false)["state"], "off");
+        let shown = bench.shown_with(&index, &bench.chosen(), false);
+        assert_eq!(shown["next_start"], false);
     }
 
     #[test]
@@ -840,14 +822,14 @@ mod tests {
         index.hear("job xjob-0123456789abcdef: capability-index, tier Standard, model m");
         index.hear("failed job xjob-0123456789abcdef: words\n");
         index.hear(HELD);
-        let shown = index.status(&bench.on(), true, false);
+        let shown = bench.shown(&index, true);
         assert_eq!(
             (&shown["state"], &shown["hold"]),
             (&json!("hold"), &json!({"pids": [54321, 54322]}))
         );
         assert!(!shown.to_string().contains("ada"));
         index.ended();
-        assert_eq!(index.status(&bench.on(), false, false)["state"], "hold");
+        assert_eq!(bench.shown(&index, false)["state"], "hold");
         assert!(index.begin_clearing(&[54321]).is_err());
         let state = bench.home.join("index-jobs/runner_one");
         assert_eq!(
@@ -859,12 +841,12 @@ mod tests {
                 state.to_str().unwrap()
             ]
         );
-        assert_eq!(index.status(&bench.on(), true, false)["state"], "clearing");
+        assert_eq!(bench.shown(&index, true)["state"], "clearing");
         assert!(index.begin_clearing(&[54321, 54322]).is_err()); // one at a time
         assert!(index.end_clearing(false).is_err());
-        assert_eq!(index.status(&bench.on(), true, false)["state"], "hold");
+        assert_eq!(bench.shown(&index, true)["state"], "hold");
         index.begin_clearing(&[54321, 54322]).unwrap();
         index.end_clearing(true).unwrap();
-        assert_eq!(index.status(&bench.on(), true, false)["state"], "waiting");
+        assert_eq!(bench.shown(&index, true)["state"], "waiting");
     }
 }

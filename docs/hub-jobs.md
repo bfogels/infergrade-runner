@@ -73,6 +73,8 @@ needed. What to know first, which it also prints each time it starts:
 - If the folder for models goes away, as with a drive that you take out, no index job is taken and nothing is written in its place.
 - It takes only jobs that name their own model. For your own `--setups`, use the separate worker.
 
+The desktop app does the same while it listens: [capability index runs in the app](desktop.md#capability-index-runs).
+
 ## Pause
 
 ```bash

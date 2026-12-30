@@ -1,4 +1,4 @@
-// Capability index jobs in this machine's listener: the switch, the folder for models and what runs now.
+// Capability index jobs in this machine's listener: the folder for models and what runs now.
 // The native side decides everything. This page only asks for it, and shows its fixed words and numbers.
 import { renderPageComponent, showDesktopPage } from "./desktopNavigation.js";
 import { renderIndexCard, renderIndexJobs } from "./settingViews.js";
@@ -6,24 +6,20 @@ import { askFirst } from "./askFirst.js";
 
 const SCHEMA = "infergrade.desktop_index_jobs.v1";
 const LOOK_EVERY = 5000;
+// What index runs do here is told on Home the first time this machine listens for them, until the reader has seen it.
+const TOLD_KEY = "infergrade.runner.index-runs-told";
+const told = () => window.localStorage.getItem(TOLD_KEY) === "yes";
 const UNCONFIRMED = "Could not confirm capability index jobs. Try again.";
-const STATES = new Set(["off", "not_listening", "next_start", "waiting", "running", "stopping", "hold", "clearing", "drive_missing", "folder_missing",
+const STATES = new Set(["not_listening", "next_start", "waiting", "running", "stopping", "hold", "clearing", "drive_missing", "folder_missing",
   "folder_away", "not_paired", "not_given", "no_python", "no_build", "not_taken"]);
 
 export function indexJobsState(value) {
-  const wrong = !value || value.schema_version !== SCHEMA || ["on", "supported", "taken", "next_start"].some((name) => typeof value[name] !== "boolean") || !STATES.has(value.state)
-    || (value.folder !== null && typeof value.folder?.path !== "string")
+  const wrong = !value || value.schema_version !== SCHEMA || ["supported", "taken", "next_start"].some((name) => typeof value[name] !== "boolean") || !STATES.has(value.state)
+    || typeof value.folder?.path !== "string"
     || ["hold", "clearing"].includes(value.state) !== (value.hold !== null) || (value.hold && !(Array.isArray(value.hold.pids) && value.hold.pids.every(Number.isSafeInteger)));
   if (wrong) throw new Error(UNCONFIRMED);
   return value;
 }
-
-// Asked each time it is switched on, before anything is saved.
-export const ON_QUESTION = (folder) => ({
-  title: "Take capability index jobs?",
-  message: `Results are sent to your Hub. Once its public index is open, anyone can see them; until then only your account can.\n\nRunner downloads each model that you queue into ${folder}. One model often takes 2 to 25 GB, and Runner does not delete it there. The benchmark tools take about 1.2 GB more, in Runner's own cache.\n\nPrograms that a model writes are run on this computer to test them, only in Runner's sandbox.`,
-  yes: "Take them",
-});
 
 export const HOLD_QUESTION = (pids) => ({
   title: "Is nothing of it running any more?",
@@ -58,15 +54,9 @@ export function createIndexJobsController({ read, write, clear, chooseFolder, as
   return {
     current: () => state,
     look: () => run(read, { quiet: true }),
-    setOn: (on) => run(async () => {
-      if (!on) return write(false, null);
-      const folder = state?.folder && !state.folder.missing ? state.folder.path : await chooseFolder();
-      if (!folder || !await ask(ON_QUESTION(folder))) return undefined;
-      return write(true, folder);
-    }),
     choose: () => run(async () => {
       const folder = await chooseFolder();
-      return folder && folder !== state?.folder?.path ? write(state?.on === true, folder) : undefined;
+      return folder && folder !== state?.folder?.path ? write(folder) : undefined;
     }),
     clearHold: () => run(async () => {
       const pids = state?.hold?.pids;
@@ -86,7 +76,7 @@ export function initIndexJobs({ invoke, onState }) {
   };
   const controller = createIndexJobsController({
     read: () => call("desktop_index_jobs_status"),
-    write: (on, folder) => call("set_desktop_index_jobs", { on, folder }),
+    write: (folder) => call("set_desktop_index_folder", { folder }),
     clear: (pids) => call("clear_desktop_index_hold", { pids }),
     chooseFolder: async () => {
       const { open } = await import("@tauri-apps/plugin-dialog");
@@ -95,16 +85,19 @@ export function initIndexJobs({ invoke, onState }) {
     ask: askFirst,
     render: (shown) => {
       renderPageComponent("settings", "index-jobs", shown, renderIndexJobs);
-      renderPageComponent("home", "index-card", shown.state, renderIndexCard);
+      renderPageComponent("home", "index-card", { state: shown.state, told: told() }, renderIndexCard);
       onState(shown.state);
     },
   });
-  panel.onchange = (event) => { if (event.target.type === "checkbox") controller.setOn(event.target.checked); };
   panel.onclick = (event) => {
     if (event.target.matches("[data-index-folder]")) controller.choose();
     if (event.target.matches("[data-index-clear]")) controller.clearHold();
   };
   card.onclick = (event) => {
+    if (event.target.matches("[data-index-told]")) {
+      window.localStorage.setItem(TOLD_KEY, "yes");
+      controller.look();
+    }
     if (!event.target.matches("[data-index-settings]")) return;
     showDesktopPage("settings");
     panel.scrollIntoView({ block: "nearest" });
