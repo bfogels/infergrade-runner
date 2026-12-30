@@ -5,7 +5,7 @@
   {
    "id": "0.1",
    "name": "The original benchmarks",
-   "status": "retired",
+   "status": "earlier",
    "current_from": "2026-03-31",
    "current_until": "2026-12-28",
    "measured": [
@@ -14,7 +14,7 @@
     "Reasoning and knowledge: exact-answer reasoning, with MMLU-Pro and GPQA Diamond as references",
     "Speed: chat, batch and long-context generation"
    ],
-   "note": "A catalog of checks that grew and changed under this one name, so two of its results did not always answer the same questions. The first day is the earliest that InferGrade's repositories show. A Runner that was not updated can still send such a run, and it counts here.",
+   "note": "A catalog of checks that grew and changed under this one name, so two of its results did not always answer the same questions. The first day is the earliest that InferGrade's repositories show. It can still be run, and a new run counts here. Its scores are not comparable with those of 0.2.",
    "definition": null,
    "catalog": {
     "file": "schemas/capability_catalog.json",

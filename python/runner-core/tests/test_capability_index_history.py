@@ -20,7 +20,7 @@ class IndexHistoryTests(unittest.TestCase):
 
     def test_the_original_benchmarks_are_0_1_and_name_no_definition(self):
         first = self.versions[0]
-        self.assertEqual((first["id"], first["status"], first["definition"]), ("0.1", "retired", None))
+        self.assertEqual((first["id"], first["status"], first["definition"]), ("0.1", "earlier", None))
         self.assertTrue((definition.ROOT / first["catalog"]["file"]).is_file())
 
     def test_the_current_version_is_the_index_that_is_asked_by_itself(self):
@@ -35,7 +35,7 @@ class IndexHistoryTests(unittest.TestCase):
             self.assertRegex(one["current_from"], re.compile(r"^\d{4}-\d\d-\d\d$"))
             self.assertTrue(one["name"] and one["measured"] and one["note"])
         for one, following in zip(self.versions, self.versions[1:]):
-            self.assertEqual((one["status"], one["current_until"]), ("retired", following["current_from"]))
+            self.assertEqual((one["status"], one["current_until"]), ("earlier", following["current_from"]))
             self.assertLess(one["current_from"], one["current_until"])
 
     def test_every_definition_file_is_listed_once_with_its_digest(self):
