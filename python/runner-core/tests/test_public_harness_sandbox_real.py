@@ -224,6 +224,12 @@ class RealSandboxTests(unittest.TestCase):
         self.assertLessEqual(len(self.asked(request)), 31)
         self.assertEqual((report["model_code"], report["identity"]["model_code"], report["identity"]["harness"]["sandbox"]["kind"]), ("runs_in_a_sandbox", "runs_in_a_sandbox", self.kind))
         self.assertEqual(self.left_behind(out), before)
+        # Linux's own sandbox: every attempt says which Landlock the kernel reported, and whether it moved files between folders or they were copied
+        # (Linux 5.13 to 5.18). The run's identity names the copying, and only that. The other sandboxes have nothing to say.
+        abi = sandbox.confine_linux.landlock_abi()[0]
+        noted = {"kind": "linux_confine", "landlock_abi": abi, "moves_between_folders": sandbox.COPIED if abi == 1 else sandbox.MOVED} if self.kind == sandbox.LINUX else None
+        self.assertEqual([attempt.get("sandbox") for attempt in report["attempts"]], [noted] * 3)
+        self.assertEqual(report["identity"]["harness"]["sandbox"].get("moves_between_folders"), sandbox.COPIED if noted and abi == 1 else None)
 
         # The same grades as on the open machine, for the same replies.
         items = {item["item_id"]: item for item in report["items"]}

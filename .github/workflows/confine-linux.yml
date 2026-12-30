@@ -11,6 +11,8 @@ on:
       - ".github/workflows/confine-linux.yml"
       - "python/runner-core/src/infergrade/confine_linux.py"
       - "python/runner-core/tests/test_confine_linux.py"
+      - "python/runner-core/src/infergrade/public_harness_sandbox.py"
+      - "python/runner-core/tests/test_public_harness_sandbox.py"
 
 permissions:
   contents: read
@@ -71,6 +73,15 @@ jobs:
         run: |
           PYTHONPATH=python/runner-core/src python3 -m unittest discover -v \
             -s python/runner-core/tests -p "test_confine_linux.py"
+      # LiveCodeBench's grading pass with a stand-in for the harness, on this kernel's Landlock and held to the rights of version 1
+      # (Linux 5.13 to 5.18), where a confined process moves no file into another folder. No hosted image has such a kernel itself.
+      - name: A grading pass in the full level
+        if: matrix.expect == 'full'
+        env:
+          INFERGRADE_CONFINE_EXPECT: full
+        run: |
+          PYTHONPATH=python/runner-core/src python3 -m unittest discover -v \
+            -s python/runner-core/tests -p "test_public_harness_sandbox.py" -k LinuxPassTests
       - name: What the wrapper costs
         run: |
           for level in reduced full; do

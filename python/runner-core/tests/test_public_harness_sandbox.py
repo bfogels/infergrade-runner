@@ -16,6 +16,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -430,11 +431,17 @@ class PlaceTests(unittest.TestCase):
             with mock.patch.object(sandbox.platform, "system", return_value="Darwin"):
                 self.assertEqual(sandbox.kind(), "macos_sandbox_exec")
             with mock.patch.object(sandbox.platform, "system", return_value="Linux"):
-                with mock.patch.object(sandbox.confine_linux, "available", return_value=(True, "full")):
+                with mock.patch.object(sandbox.confine_linux, "available", return_value=(True, "full")), mock.patch.object(sandbox.confine_linux, "landlock_abi", return_value=(4, "")):
                     self.assertEqual(sandbox.kind(), "linux_confine")
                     self.assertEqual(sandbox.verified(self.work, self.work), {"sandbox": {
                         "kind": "linux_confine", "instances": "one_per_problem", "definition_sha256": sandbox.definition_sha256(),
                         "confine_sha256": lane._sha256_file(Path(sandbox.confine_linux.__file__))}})
+                # Linux 5.13 to 5.18: the kernel moves nothing between folders for a confined process, and a run's identity says what is done instead.
+                with mock.patch.object(sandbox.confine_linux, "available", return_value=(True, "full")), mock.patch.object(sandbox.confine_linux, "landlock_abi", return_value=(1, "")):
+                    self.assertEqual(sandbox.kind(), "linux_confine")
+                    self.assertEqual(sandbox.verified(self.work, self.work), {"sandbox": {
+                        "kind": "linux_confine", "instances": "one_per_problem", "definition_sha256": sandbox.definition_sha256(),
+                        "confine_sha256": lane._sha256_file(Path(sandbox.confine_linux.__file__)), "moves_between_folders": "copied_where_the_kernel_refuses"}})
                 with mock.patch.object(sandbox.confine_linux, "available", return_value=(False, "AppArmor gives a user namespace no privileges")):
                     self.assertEqual(sandbox.kind(), "docker")
                     # Without a container either, the refusal says why and names the container. It never tells anyone to weaken the machine.
@@ -579,6 +586,98 @@ class PlaceTests(unittest.TestCase):
                 lane.run(asked, out, self.work / "cache")
             self.assertEqual((tried.call_count, tried.call_args.args[1], waited.called, started.called, heard.called), (1, out / "private", False, False, False))
             self.assertFalse((out / "run.json").exists())
+
+    def place(self, kind="linux_confine", copies=False):
+        """How a pass would start something, without any sandbox: the words that `_try` builds on."""
+        home = self.work / "harness"
+        return {"kind": kind, "before": ["confine", "--"], "env": {}, "cwd": self.work, "home": home, "work": self.work / "w", "replies": self.work / "replies.json",
+                "launcher": Path("/launcher.py"), "port": 8000, "copies": copies}
+
+    def test_the_trial_moves_a_file_the_way_the_harness_moves_its_settings_and_a_refusal_says_what_to_do(self):
+        """The first run on Ubuntu 22.04's own kernel asked every question and then graded nothing: the harness moves its settings from a folder
+        into the one above, and Landlock version 1 refuses that. The trial tried nothing of the kind."""
+        python, started = str(self.work / "harness/venv/bin/python"), []
+        refusal = "OSError: [Errno 18] Invalid cross-device link: '/w/tried-x/inner/settings' -> '/w/tried-x/settings'"
+
+        def run(words, **_named):
+            started.append(words)
+            return subprocess.CompletedProcess(words, int(len(started) == 2), "", "Traceback ...\n" + refusal if len(started) == 2 else "")
+        with mock.patch.object(sandbox.subprocess, "run", side_effect=run), mock.patch.object(sandbox.confine_linux, "landlock_abi", return_value=(1, "")), \
+                self.assertRaises(lane.HarnessError) as refused:
+            sandbox._try(self.place())
+        said = str(refused.exception)
+        for words in ("does not let the harness move a file into the folder above it", refusal, "This kernel reports Landlock version 1",
+                      "The container is the way on such a machine", "prepare --harness evalscope --livecodebench", "INFERGRADE_LIVECODEBENCH_SANDBOX=docker"):
+            self.assertIn(words, said)
+        for words in ("sysctl", "sudo", "apparmor_restrict", "kernel."):  # never an instruction to change the machine
+            self.assertNotIn(words, said)
+        # First the benchmark's way of starting a program, as before. Then the move, started as a pass starts the harness: in the sandbox, by the launcher.
+        self.assertEqual(started[0], ["confine", "--", python, "-I", "-c", sandbox._CANARY])
+        self.assertEqual(started[1], ["confine", "--", python, "-I", "/launcher.py", str(self.work / "replies.json"), "8000", "--", python, "-I", "-c", sandbox._MOVE_TRIED, str(self.work / "w")])
+        # Where files are copied, the trial moves its file by the same lines that the harness will be started by.
+        del started[:]
+        with mock.patch.object(sandbox.subprocess, "run", side_effect=lambda words, **_named: started.append(words) or subprocess.CompletedProcess(words, 0, "", "")):
+            sandbox._try(self.place(copies=True))
+        self.assertEqual(started[1][-3:], ["-c", sandbox._COPIES_INSTEAD + sandbox._MOVE_TRIED, str(self.work / "w")])
+        # Another sandbox that refuses it is told the same, without words about Linux.
+        with mock.patch.object(sandbox.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 0, "", ""), subprocess.CompletedProcess([], 1, "", "PermissionError")]), \
+                self.assertRaises(lane.HarnessError) as refused:
+            sandbox._try(self.place("macos_sandbox_exec"))
+        self.assertIn("move a file into the folder above it", str(refused.exception))
+        self.assertNotIn("Landlock", str(refused.exception))
+        # A sandbox in which nothing starts is refused as before, and the move is not tried in it.
+        del started[:]
+        with mock.patch.object(sandbox.subprocess, "run", side_effect=lambda words, **_named: started.append(words) or subprocess.CompletedProcess(words, 1, "", "no")), \
+                self.assertRaisesRegex(lane.HarnessError, "does not let the harness run programs"):
+            sandbox._try(self.place())
+        self.assertEqual(len(started), 1)
+
+    def test_the_trials_own_move_works_on_an_open_machine_and_leaves_nothing(self):
+        for lines in (sandbox._MOVE_TRIED, sandbox._COPIES_INSTEAD + sandbox._MOVE_TRIED):
+            done = subprocess.run([sys.executable, "-I", "-c", lines, str(self.work)], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stderr, os.listdir(self.work)), (0, "", []))
+
+    def test_a_run_keeps_what_linux_own_sandbox_was_at_each_attempt(self):
+        """The Landlock version that the kernel reported, and whether files were moved by the kernel or copied. Other sandboxes have nothing to say, and their runs keep their exact fields."""
+        panel = lane.load_panel("livecodebench-v6-30-v1")
+        asked = {"request_version": lane.REQUEST_VERSION, "panel": panel["panel_id"], "protocol": "paired_v1", "model": {"label": "m"}, "model_code": "runs_in_a_sandbox",
+                 "server": {"mode": "attach", "url": "http://127.0.0.1:%d/v1" % lane._free_port(), "model_name": "m"},
+                 "limits": {"output_tokens_per_item": 2048, "total_output_tokens": 600000, "wall_seconds": 3600, "request_timeout_seconds": 600}}
+        noted = {"kind": "linux_confine", "landlock_abi": 1, "moves_between_folders": "copied_where_the_kernel_refuses"}
+
+        class Stop(Exception):
+            pass
+        for name, found in (("linux", noted), ("other", None)):
+            out = self.work / name
+            with mock.patch.object(lane, "_verified", return_value={}), mock.patch.object(lane, "read_rows", return_value=[{"question_id": item} for item in panel["item_ids"]]), \
+                    mock.patch.object(lane, "readiness_problem", return_value=None), mock.patch.object(lane, "competing_benchmark", return_value=False), \
+                    mock.patch.object(lane, "_write_dataset"), mock.patch.object(sandbox, "ready", return_value=found), mock.patch.object(sandbox, "relay", side_effect=Stop), \
+                    mock.patch.object(lane, "observe_server", side_effect=Stop), mock.patch.object(lane, "_wait_ready", side_effect=Stop):
+                with self.assertRaises(Stop):
+                    lane.run(asked, out, self.work / "cache")
+            (attempt,) = lane._load(out / "run.json")["attempts"]
+            self.assertEqual(attempt.get("sandbox"), found)
+            self.assertEqual("sandbox" in attempt, found is not None)
+        # What `ready` gives back, from the kernel's own word. Nothing is started here.
+        for abi, moves in ((1, "copied_where_the_kernel_refuses"), (2, "moved_by_the_kernel"), (8, "moved_by_the_kernel")):
+            with mock.patch.object(sandbox, "kind", return_value="linux_confine"), mock.patch.object(sandbox, "_try") as tried, \
+                    mock.patch.object(sandbox.confine_linux, "landlock_abi", return_value=(abi, "")):
+                (self.work / ("private%d" % abi)).mkdir()
+                (self.work / "harness/venv/bin").mkdir(parents=True, exist_ok=True)
+                if not (self.work / "harness/venv/bin/python").exists():
+                    (self.work / "harness/venv/bin/python").symlink_to(sys.executable)
+                self.assertEqual(sandbox.ready(self.work / "harness", self.work / ("private%d" % abi)), {"kind": "linux_confine", "landlock_abi": abi, "moves_between_folders": moves})
+                self.assertEqual(tried.call_args.args[0]["copies"], abi == 1)
+                self.assertEqual(os.listdir(self.work / ("private%d" % abi)), [])
+
+    def test_a_grading_pass_is_seen_as_a_running_benchmark_however_its_harness_is_started(self):
+        """Where files are copied, the harness is started by `python -c`, which names no module. Its launcher is beside it all the time."""
+        launcher = "/usr/bin/python3 -I /opt/runner/runtime/public_harness/livecodebench/replay_and_grade.py /p/replies.json 8000 -- /h/venv/bin/python -I -c import errno"
+        for arguments in ("ARGS\n/h/venv/bin/python -I -m evalscope.cli.cli eval --model m\n", "ARGS\n%s\n" % launcher):
+            with mock.patch.object(lane, "_output", side_effect=["COMM\npython3\n", arguments]):
+                self.assertTrue(lane.competing_benchmark())
+        with mock.patch.object(lane, "_output", side_effect=["COMM\npython3\n", "ARGS\n/h/venv/bin/python -I -c import errno, os\n"]):
+            self.assertFalse(lane.competing_benchmark())
 
     def test_a_machine_without_a_sandbox_is_refused(self):
         with mock.patch.object(sandbox, "kind", return_value="macos_sandbox_exec"), mock.patch.object(sandbox, "SANDBOX_EXEC", str(self.work / "missing")), \
@@ -1365,7 +1464,7 @@ class LeftoverTests(unittest.TestCase):
                 mock.patch.object(lane, "readiness_problem", return_value=None), mock.patch.object(lane, "competing_benchmark", return_value=False), \
                 mock.patch.object(lane, "_write_dataset"), mock.patch.object(sandbox, "kind", return_value=sandbox.MACOS), \
                 mock.patch.object(lane, "leashed") as started, mock.patch.object(sandbox, "relay") as heard, mock.patch.object(lane, "_wait_ready", side_effect=unsettled) as waited:
-            with mock.patch.object(sandbox, "ready"), self.assertRaises(lane.CleanupUnconfirmed):  # as if it had come from the pass
+            with mock.patch.object(sandbox, "ready", return_value=None), self.assertRaises(lane.CleanupUnconfirmed):  # as if it had come from the pass
                 lane.run(asked, out, self.private / "cache")
             # The record says why the run ended, and holds nothing that counts as an end for good.
             record = lane._load(out / "run.json")
@@ -1460,6 +1559,266 @@ class LeftoverTests(unittest.TestCase):
         signal.signal(signal.SIGTERM, mine)
         with sandbox._sigterm_unwinds():
             self.assertIs(signal.getsignal(signal.SIGTERM), mine)  # whoever takes the signal already keeps it
+
+
+# As Landlock version 1 answers a confined process: a file or folder can get another name in its folder, and nothing can be moved or linked into another folder.
+OLD_KERNEL = """
+import errno, os
+def _as_landlock_1(real):
+    def move(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        whole = [os.path.dirname(os.path.abspath(os.fsdecode(path))) for path in (src, dst)]
+        if src_dir_fd is None and dst_dir_fd is None and os.path.lexists(src) and os.path.isdir(whole[1]) and not os.path.samefile(*whole):
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), os.fsdecode(src), None, os.fsdecode(dst))
+        return real(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+    return move
+os.rename, os.replace = _as_landlock_1(os.rename), _as_landlock_1(os.replace)
+"""
+# A stand-in for the harness that this test wrote. It saves its settings as EvalScope 1.16.0 does (config.py, dump_yaml): in a folder of their own, and then
+# moved into the folder above. It starts a process as the benchmark's runner starts a program's, and leaves the two logs that a pass takes.
+STAND_IN = """
+import json, multiprocessing, os, sys, tempfile
+from pathlib import Path
+
+
+def of_the_kernel(found):
+    found.append(type(os.replace).__name__ == "builtin_function_or_method")
+
+
+if __name__ == "__main__":
+    work = Path(sys.argv[1])
+    configs = work / "configs"
+    configs.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(prefix=".task-config-", dir=str(configs)) as temporary:
+        Path(temporary, "task_config.yaml").write_text("settings")
+        os.replace(os.path.join(temporary, "task_config.yaml"), str(configs / "task_config.yaml"))
+    context = multiprocessing.get_context("spawn")
+    manager = context.Manager()
+    found = manager.list()
+    process = context.Process(target=of_the_kernel, args=(found,))
+    process.start()
+    process.join(60)
+    row = {"index": 0, "settings": (configs / "task_config.yaml").read_text(), "left": sorted(os.listdir(str(configs))), "own_move_is_the_kernels": type(os.replace).__name__ == "builtin_function_or_method",
+           "a_program_s_move_is_the_kernels": list(found), "argv": [Path(sys.argv[0]).name, *sys.argv[2:]], "name": __name__, "spec": __spec__.name, "package": __package__,
+           "path": sys.path, "isolated": sys.flags.isolated, "main": sys.modules["__main__"].__spec__.name}
+    for kind in ("predictions", "reviews"):
+        (work / kind / "m").mkdir(parents=True)
+        (work / kind / "m" / "live_code_bench_v6.jsonl").write_text(json.dumps(row) + "\\n")
+"""
+
+
+def harness_with_a_stand_in(home):
+    """A harness's home whose environment is a real one of this Python, with the stand-in as a module in it: what `python -I -m` can run, as it runs EvalScope."""
+    import venv
+    venv.create(str(home / "venv"), symlinks=True, with_pip=False)
+    (site,) = (home / "venv/lib").glob("python3*/site-packages")
+    (site / "ig_stand_in.py").write_text(STAND_IN)
+    return [str(home / "venv/bin/python"), "-I", "-m", "ig_stand_in"]
+
+
+class CopiesInsteadTests(unittest.TestCase):
+    """The lines that start the harness where the kernel moves nothing between folders (Landlock version 1), with that kernel's answers played by the test."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve()
+
+    def inside(self, body, kernel=OLD_KERNEL):
+        done = subprocess.run([sys.executable, "-I", "-c", kernel + sandbox._COPIES_INSTEAD + "import json\nfrom pathlib import Path\nresults = {}\n"
+                               "def attempt(action, *given, **named):\n    try:\n        action(*given, **named)\n    except BaseException as error:\n"
+                               "        return type(error).__name__ + (':' + errno.errorcode.get(error.errno, '') if isinstance(error, OSError) else '')\n    return 'done'\n"
+                               + body + "\nprint(json.dumps(results))\n"], cwd=str(self.work), capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        return json.loads(done.stdout), done.stderr.splitlines()
+
+    def test_a_file_that_the_kernel_will_not_move_is_copied_whole_and_the_original_removed(self):
+        (self.work / "inner").mkdir()
+        (self.work / "inner/settings").write_text("as written")
+        os.chmod(self.work / "inner/settings", 0o640)
+        os.utime(self.work / "inner/settings", (1000000000, 1000000000))
+        (self.work / "old").write_text("to be replaced")
+        (self.work / "inner/new").write_text("the newer one")
+        (self.work / "inner/bytes").write_text("named in bytes")
+        (self.work / "inner/path").write_text("named as a path")
+        results, said = self.inside(
+            "results['replace'] = attempt(os.replace, 'inner/settings', 'settings')\n"
+            "results['onto another'] = attempt(os.replace, 'inner/new', 'old')\n"
+            "results['rename'] = attempt(os.rename, b'inner/bytes', b'bytes')\n"
+            "results['a path'] = attempt(os.replace, Path('inner/path'), Path('path'))\n")
+        self.assertEqual(results, {"replace": "done", "onto another": "done", "rename": "done", "a path": "done"})
+        self.assertEqual(sorted(os.listdir(self.work)), ["bytes", "inner", "old", "path", "settings"])  # and no copy under another name
+        self.assertEqual(os.listdir(self.work / "inner"), [])
+        found = os.stat(self.work / "settings")
+        self.assertEqual(((self.work / "settings").read_text(), stat.S_IMODE(found.st_mode), int(found.st_mtime)), ("as written", 0o640, 1000000000))
+        self.assertEqual(((self.work / "old").read_text(), (self.work / "bytes").read_text(), (self.work / "path").read_text()), ("the newer one", "named in bytes", "named as a path"))
+        # Each copy is said in the pass's log, and nothing else is.
+        self.assertEqual(said, ["infergrade: the kernel refused to move inner/%s to %s (EXDEV), so it was copied there and removed" % names
+                                for names in (("settings", "settings"), ("new", "old"), ("bytes", "bytes"), ("path", "path"))])
+
+    def test_only_where_the_kernel_answers_exdev_and_only_a_plain_file_named_by_its_path(self):
+        (self.work / "inner/folder").mkdir(parents=True)
+        (self.work / "inner/folder/file").write_text("in a folder")
+        (self.work / "inner/link").symlink_to("folder/file")
+        (self.work / "inner/by-descriptor").write_text("x")
+        (self.work / "same").write_text("stays in its folder")
+        (self.work / "inner/kept").write_text("kept")
+        (self.work / "taken").mkdir()
+        results, said = self.inside(
+            "results['in one folder'] = attempt(os.rename, 'same', 'renamed')\n"
+            "results['a folder'] = attempt(os.rename, 'inner/folder', 'folder')\n"
+            "results['a link'] = attempt(os.replace, 'inner/link', 'link')\n"
+            "here = os.open('.', os.O_RDONLY)\n"
+            "results['by a descriptor'] = attempt(os.rename, 'inner/by-descriptor', 'by-descriptor', src_dir_fd=here, dst_dir_fd=here)\n"
+            "results['nothing there'] = attempt(os.replace, 'inner/missing', 'missing')\n"
+            "results['no such folder'] = attempt(os.replace, 'inner/kept', 'nowhere/kept')\n"
+            "results['onto a folder'] = attempt(os.replace, 'inner/kept', 'taken')\n")
+        # A move inside one folder is the kernel's and is not copied. What is no plain file stays refused, as the kernel refused it. Every other error is the kernel's own.
+        self.assertEqual(results, {"in one folder": "done", "a folder": "OSError:EXDEV", "a link": "OSError:EXDEV", "by a descriptor": "done", "nothing there": "FileNotFoundError:ENOENT",
+                                   "no such folder": "FileNotFoundError:ENOENT", "onto a folder": "IsADirectoryError:EISDIR"})
+        self.assertEqual(sorted(os.listdir(self.work)), ["by-descriptor", "inner", "renamed", "taken"])
+        self.assertEqual(sorted(os.listdir(self.work / "inner")), ["folder", "kept", "link"])  # nothing was lost, and no half copy lies about
+        self.assertEqual((os.listdir(self.work / "taken"), (self.work / "inner/kept").read_text()), ([], "kept"))
+        self.assertEqual(said, ["infergrade: the kernel refused to move inner/%s to %s (EXDEV), and only a plain file named by its path is copied instead" % (name, name) for name in ("folder", "link")])
+
+    def test_on_a_kernel_that_moves_files_the_lines_change_nothing(self):
+        (self.work / "inner/folder").mkdir(parents=True)
+        (self.work / "inner/settings").write_text("as written")
+        before = os.stat(self.work / "inner/settings").st_ino
+        results, said = self.inside("results['file'] = attempt(os.replace, 'inner/settings', 'settings')\nresults['folder'] = attempt(os.rename, 'inner/folder', 'folder')\n", kernel="")
+        self.assertEqual((results, said, os.stat(self.work / "settings").st_ino), ({"file": "done", "folder": "done"}, [], before))  # the same file, moved and not copied
+
+    def test_only_the_lanes_own_way_of_starting_the_harness_is_taken(self):
+        python = "/h/venv/bin/python"
+        self.assertEqual(sandbox._start_copying([python, "-I", "-m", "evalscope.cli.cli", "eval", "--model", "m"]),
+                         [python, "-I", "-c", sandbox._COPIES_INSTEAD + sandbox._THEN_THE_HARNESS, "evalscope.cli.cli", "eval", "--model", "m"])
+        for other in ([python, "-I", "-c", "pass"], [python, "-m", "evalscope.cli.cli"], [python, "-I", "-m"], [python, "script.py"]):
+            with self.assertRaisesRegex(lane.HarnessError, "not started as a Python module"):
+                sandbox._start_copying(other)
+        # The real command of a LiveCodeBench pass is of that form.
+        panel = lcb.part(lane.load_panel("livecodebench-v6-30-v1"), 0)
+        request = {"protocol": "paired_v1", "model": {"label": "m"}, "server": {"model_name": "m"}, "limits": {"output_tokens_per_item": 256, "request_timeout_seconds": 30}}
+        command = lane.harness_command(Path("/h"), request, panel, "http://127.0.0.1:8000/v1", Path("/d"), Path("/w/harness"))
+        self.assertEqual(sandbox._start_copying(command)[4:], command[3:])
+
+    def test_the_harness_started_by_these_lines_is_the_main_program_as_python_m_starts_it(self):
+        """What a program sees of how it was started, and what a process sees that it starts afresh, as the benchmark's runner starts a program's: that one has the kernel's own way of moving."""
+        try:
+            command = harness_with_a_stand_in(self.work)
+        except Exception as error:  # a Python without the means to make an environment
+            self.skipTest("cannot make a Python environment here: %s" % error)
+        seen = []
+        for name, words in (("plain", command), ("copying", sandbox._start_copying(command))):
+            done = subprocess.run([*words, str(self.work / name), "http://127.0.0.1:8000/v1"], cwd=str(self.work), capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr[-800:])
+            seen.append(json.loads((self.work / name / "reviews/m/live_code_bench_v6.jsonl").read_text()))
+        plain, copying = seen
+        self.assertEqual((plain["own_move_is_the_kernels"], copying["own_move_is_the_kernels"]), (True, False))
+        self.assertEqual({key: value for key, value in copying.items() if key != "own_move_is_the_kernels"}, {key: value for key, value in plain.items() if key != "own_move_is_the_kernels"})
+        self.assertEqual((plain["name"], plain["spec"], plain["main"], plain["argv"], plain["isolated"], plain["a_program_s_move_is_the_kernels"], plain["settings"], plain["left"]),
+                         ("__main__", "ig_stand_in", "ig_stand_in", ["ig_stand_in.py", "http://127.0.0.1:8000/v1"], 1, [True], "settings", ["task_config.yaml"]))
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux's own sandbox: user namespaces and Landlock")
+class LinuxPassTests(unittest.TestCase):
+    """A whole grading pass in Linux's own sandbox, the real one at its full level, with a stand-in for the harness that this test wrote.
+
+    Once with this kernel's own Landlock, and once held to the rights of Landlock version 1, which is what Linux 5.13 to 5.18 has (Ubuntu 22.04
+    as shipped): a kernel answers a set of rules without the right to move between folders as version 1 answers every set. Skipped where the
+    machine refuses the full level, as Ubuntu 23.10 and later do as shipped, and the inside of an ordinary container. With
+    INFERGRADE_CONFINE_EXPECT=full, as test_confine_linux.py takes it, a machine that refuses the full level fails these tests.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        works, why = sandbox.confine_linux.available()
+        if not works and os.environ.get("INFERGRADE_CONFINE_EXPECT") == "full":
+            raise AssertionError("the full level of Linux's own sandbox must work here: %s" % why)
+        if not works:
+            raise unittest.SkipTest("the full level of Linux's own sandbox does not work on this machine: %s" % why)
+        cls.abi = sandbox.confine_linux.landlock_abi()[0]
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.top = Path(temporary.name).resolve()
+        self.private, self.home = self.top / "private", self.top / "home"
+        self.private.mkdir()
+        self.home.mkdir()
+        try:
+            self.command = harness_with_a_stand_in(self.home)
+        except Exception as error:
+            self.skipTest("cannot make a Python environment here: %s" % error)
+        self.panel = {"panel_id": "p", "benchmark": "live_code_bench", "item_ids": ["a", "b"], "sent_sha256": ["0" * 64, "1" * 64]}
+        (self.private / sandbox.REPLIES).write_text("".join(json.dumps({"sent_sha256": said, "seconds": 1, "response": {"id": name, "choices": [{"message": {"content": "reply to " + name}}]}}) + "\n"
+                                                              for name, said in zip(self.panel["item_ids"], self.panel["sent_sha256"])))
+        for patcher in (mock.patch.object(sandbox, "kind", return_value=sandbox.LINUX), mock.patch.object(sandbox, "_write_parts")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def as_version_1(self):
+        """Hold the sandbox to the rights of Landlock version 1, for the test's own process and for the wrapper that it starts."""
+        wrapper, real = self.top / "as_version_1.py", sandbox.confine_linux.command_prefix
+        wrapper.write_text("import sys\nsys.path.insert(0, %r)\nimport confine_linux\nreal = confine_linux.landlock_abi\n"
+                           "confine_linux.landlock_abi = lambda: (min(real()[0], 1), real()[1])\nsys.exit(confine_linux.main())\n" % str(Path(sandbox.confine_linux.__file__).parent))
+
+        def prefix(*given, **named):
+            words = real(*given, **named)
+            self.assertEqual(words[2], os.path.abspath(sandbox.confine_linux.__file__))
+            return [*words[:2], str(wrapper), *words[3:]]
+        for patcher in (mock.patch.object(sandbox.confine_linux, "command_prefix", side_effect=prefix), mock.patch.object(sandbox.confine_linux, "landlock_abi", return_value=(1, ""))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def grade(self):
+        def command(home, request, panel, base, dataset, work):
+            return [*self.command, str(work), base]
+        with mock.patch.object(lane, "harness_command", side_effect=command), mock.patch.object(lane, "leashed", wraps=lane.leashed) as started, mock.patch("builtins.print"):
+            reason = sandbox.grade(self.home, self.private, self.panel, "m", {}, self.private / "harness", lambda process: process.wait(300) and None)
+        log = (self.private / sandbox.LOG).read_text() if (self.private / sandbox.LOG).exists() else ""
+        rows = [json.loads(path.read_text()) for path in sorted((self.private / "harness").glob("*/reviews/m/live_code_bench_v6.jsonl"))]
+        return reason, started.call_args.args[0], log, rows
+
+    def test_a_pass_on_this_kernel(self):
+        copies = self.abi == 1  # a machine with Linux 5.13 to 5.18 is the real thing
+        moves = "copied_where_the_kernel_refuses" if copies else "moved_by_the_kernel"
+        self.assertEqual(sandbox.ready(self.home, self.private), {"kind": "linux_confine", "landlock_abi": self.abi, "moves_between_folders": moves})
+        self.assertEqual(sandbox.verified(self.top, self.home)["sandbox"].get("moves_between_folders"), "copied_where_the_kernel_refuses" if copies else None)
+        reason, command, log, rows = self.grade()
+        self.assertIsNone(reason, log[-1200:])
+        self.assertEqual([(row["settings"], row["left"], row["own_move_is_the_kernels"], row["a_program_s_move_is_the_kernels"], row["name"], row["spec"]) for row in rows],
+                         [("settings", ["task_config.yaml"], not copies, [True], "__main__", "ig_stand_in")] * 2)
+        self.assertEqual((log.count("so it was copied there and removed"), command[command.index("--", command.index("--") + 1) + 2:][:2] == ["-I", "-m"]), (2 if copies else 0, not copies))
+        self.assertEqual(sorted(os.listdir(self.private)), ["grading.log", "harness", "replies.jsonl"])
+
+    def test_a_pass_where_the_kernel_moves_nothing_between_folders(self):
+        """Ubuntu 22.04 as shipped. The trial before the first question passes, the harness saves its settings, and each copy is in the pass's log."""
+        self.as_version_1()
+        self.assertEqual(sandbox.ready(self.home, self.private), {"kind": "linux_confine", "landlock_abi": 1, "moves_between_folders": "copied_where_the_kernel_refuses"})
+        self.assertEqual(sandbox.verified(self.top, self.home)["sandbox"]["moves_between_folders"], "copied_where_the_kernel_refuses")
+        reason, command, log, rows = self.grade()
+        self.assertIsNone(reason, log[-1200:])
+        # The harness moved its settings by a copy. The process that it started afresh, as the benchmark's runner starts a program's, has the kernel's own way and nothing of ours.
+        self.assertEqual([(row["settings"], row["left"], row["own_move_is_the_kernels"], row["a_program_s_move_is_the_kernels"], row["name"], row["spec"], row["isolated"]) for row in rows],
+                         [("settings", ["task_config.yaml"], False, [True], "__main__", "ig_stand_in", 1)] * 2)
+        self.assertEqual(len(re.findall(r"infergrade: the kernel refused to move \S+/configs/\.task-config-\w+/task_config\.yaml to \S+/configs/task_config\.yaml \(EXDEV\), so it was copied there and removed", log)), 2)
+        self.assertNotIn("Invalid cross-device link", log)
+        self.assertEqual(sorted(os.listdir(self.private)), ["grading.log", "harness", "replies.jsonl"])
+
+    def test_without_the_copying_that_kernel_fails_every_problem_and_the_trial_says_so_before_anything_is_asked(self):
+        """What Runner 0.4.4 did there: every question was asked, and then no problem had a grade."""
+        self.as_version_1()
+        with mock.patch.object(sandbox, "_copies", return_value=False):
+            reason, _command, log, rows = None, None, "", []
+            with mock.patch.object(sandbox, "_try"):  # as before the trial moved a file
+                reason, _command, log, rows = self.grade()
+            self.assertEqual((reason, rows), ("grading_failed", []))
+            self.assertEqual(log.count("OSError: [Errno 18] Invalid cross-device link"), 2)
+            # Now the trial finds it, and names the kernel's word and the other way.
+            with self.assertRaises(lane.HarnessError) as refused:
+                sandbox.ready(self.home, self.private)
+            for words in ("does not let the harness move a file into the folder above it", "Invalid cross-device link", "This kernel reports Landlock version 1", "INFERGRADE_LIVECODEBENCH_SANDBOX=docker"):
+                self.assertIn(words, str(refused.exception))
+        self.assertEqual(sorted(os.listdir(self.private)), ["grading.log", "replies.jsonl"])
 
 
 class RepeatingServerTests(unittest.TestCase):
