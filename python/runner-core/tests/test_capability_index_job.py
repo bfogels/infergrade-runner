@@ -624,9 +624,9 @@ class StandInRun(Worker):
                 for private in ("54321", "problem a", "/private", str(self.work)):
                     self.assertNotIn(private, json.dumps(sent))
                 self.assertEqual(len(self.holds()), 2)
-                self.assertEqual({tuple(one["may_still_run"]) for one in cleanup_hold.entries(self.work / "state", self.work / "cache")}, {(54321,)})
+                self.assertEqual({tuple(one["may_still_run"]) for one in cleanup_hold.look(self.work / "state", self.work / "cache").records}, {(54321,)})
                 self.assertIn("Check and end PID 54321 first. Then end the hold with: infergrade experimental-worker --clear-hold %s --state %s" % (
-                    cleanup_hold.shown_as(self.work / "state", self.work / "cache"), self.work / "state"), self.said[-1])
+                    cleanup_hold.look(self.work / "state", self.work / "cache").name, self.work / "state"), self.said[-1])
 
     def test_a_held_machine_starts_nothing_for_any_worker_until_a_person_ends_the_hold(self):
         hub, self.ends = FakeHub(JOB), "left"
@@ -677,7 +677,9 @@ class StandInRun(Worker):
         self.assertEqual((held.returncode, held.stdout), (2, ""), held.stderr)
         self.assertIn("error: this machine is on hold", held.stderr)
         self.assertRegex(held.stderr, "--clear-hold [0-9a-f]{16} --state %s" % (self.work / "state"))
-        self.assertEqual(start("--clear-hold").returncode, 0)
+        unnamed = start("--clear-hold")  # refused, with the command that would do it
+        self.assertEqual((unnamed.returncode, len(self.holds())), (3, 2))
+        self.assertEqual(start("--clear-hold", re.search("--clear-hold ([0-9a-f]{16}) ", unnamed.stderr)[1]).returncode, 0)
         self.assertEqual(self.holds(), [])
         self.assertNotIn("on hold", start(*run).stderr)  # it gets as far as the Hub, which is not there
         self.assertIn("there is no hold", start("--clear-hold").stderr)
@@ -696,7 +698,7 @@ class StandInRun(Worker):
         code, err = start(*run)
         self.assertEqual((code, hub.calls, len(self.calls)), (2, [], 1))
         self.assertIn("error: this machine is on hold", err)
-        self.assertEqual((start("--clear-hold")[0], self.holds()), (0, []))
+        self.assertEqual((start("--clear-hold", re.search("--clear-hold ([0-9a-f]{16}) ", err)[1])[0], self.holds()), (0, []))
         shutil.rmtree(self.folder)  # the stand-in Hub gives every job the same id
         self.assertEqual((start(*run)[0], hub.status, len(self.calls)), (0, "completed", 2))
 
@@ -1677,7 +1679,7 @@ class RealRun(RealRunHere):
         self.assertEqual((heard.now["component"], heard.now["done"], heard.now["components"]), (second, 1, total))
         with self.assertRaises(jobs.OnHold):
             self.once(hub)
-        cleanup_hold.clear(self.work / "state", self.work / "cache")
+        cleanup_hold.clear(self.work / "state", self.work / "cache", cleanup_hold.look(self.work / "state", self.work / "cache").name)
         self.ends, hub.status = lambda component: "finished", "queued"
         self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
         self.assertEqual([component for component, _, _ in self.asked].count(index.RUN_ORDER[0]), 1)  # what was finished is not asked again

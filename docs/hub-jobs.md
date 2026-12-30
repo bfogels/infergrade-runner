@@ -69,7 +69,8 @@ needed. What to know first, which it also prints each time it starts:
 - If a program that the model wrote may still be running, the listener stays connected and takes **no job of either kind** until you
   have checked and ended the hold with the command that it prints. That ends only what it named: if anything was added since, the hold stays and
   is shown again. With `--no-capability-index` a hold counts too.
-- Both queues are asked as the one machine that you paired. `start` refuses to begin while `INFERGRADE_RUN_TOKEN` is set, which is for one run.
+- Both queues are asked as the one machine that you paired. `start` refuses to begin while `INFERGRADE_RUN_TOKEN` is set, which is for one run,
+  whichever kinds of jobs it takes. `--once` can still use it.
 - If the Hub does not give index jobs to your account, if there is no pinned server for this machine, or if there is no Python that
   the benchmark tools can use, the listener says so once, goes on with ordinary jobs, and looks again every 30 minutes.
 - If the folder for models goes away, as with a drive that you take out, no index job is taken and nothing is written in its place.

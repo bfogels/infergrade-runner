@@ -35,9 +35,10 @@ class Hold:
         """Whether nothing may start. It says why, seldom, and says when that has ended."""
         if self.unwritten():
             line = cleanup_hold.unwritten_in_words(self.queue.left)
-        elif cleanup_hold.present(self.state, lane.default_cache()):
-            line = cleanup_hold.in_words(self.state, lane.default_cache())
         else:
+            now = cleanup_hold.look(self.state, lane.default_cache())
+            line = now.words() if now.held else ""
+        if not line:
             if self.was_on:
                 self.was_on = False
                 self.seldom.last.clear()

@@ -504,12 +504,13 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
             record = lane._load(pending)
             claim_id = record["claim_id"]
             offered_devices = record.get("devices")
-        if cleanup_hold.present(state, cache):
-            for one in cleanup_hold.entries(state, cache):  # the job that left it has failed. The Hub may not have heard
+        held = cleanup_hold.look(state, cache)
+        if held.held:
+            for one in held.records:  # the job that left it has failed. The Hub may not have heard
                 if claim_id and one.get("claim_id") == claim_id and queue.settle(str(one.get("job_id")), claim_id, "fail", cleanup_hold.REASON):
                     pending.unlink()
                     break
-            raise OnHold(cleanup_hold.in_words(state, cache))
+            raise OnHold(held.words())
         machine = machine._replace(files=index_job.files_folder(state, machine))
         types, offered, missing = offer_now(setups, usable, machine)
         # A job that names its model needs what a managed setup needs of this moment. "" is no setup's name, and stands for such jobs here.
@@ -543,8 +544,9 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
         status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say, offered_devices, usable, machine)
         if reason != cleanup_hold.REASON:  # that ending is said where it happens, and the way out of the hold stays the last line
             say(how_it_ended(job_id, status, reason))
-            if stop.halt and cleanup_hold.present(state, cache):  # another worker's, which stopped this job
-                say(cleanup_hold.in_words(state, cache))
+            held = cleanup_hold.look(state, cache)
+            if stop.halt and held.held:  # another worker's, which stopped this job
+                say(held.words())
         if status != "unconfirmed":
             pending.unlink()
         return {"claimed": True, "job_id": job_id, "status": status, **({"reason": reason} if reason else {}), "stop": stop.halt, **({"asked_to_stop": True} if stop.asked else {})}
@@ -635,7 +637,7 @@ def _left_running(queue: Queue, left: Mapping[str, Any], failed: Path, stop: Sto
     stop.request("interrupted")  # the worker ends here
     job_id, claim_id = left["job_id"], left["claim_id"]
     written = cleanup_hold.keep(left)
-    words = cleanup_hold.in_words(Path(left["state"]), Path(left["cache"])) if written else cleanup_hold.unwritten_in_words(left)
+    words = cleanup_hold.look(Path(left["state"]), Path(left["cache"])).words() if written else cleanup_hold.unwritten_in_words(left)
     if written:
         queue.left = None
     with contextlib.suppress(OSError):
@@ -644,7 +646,7 @@ def _left_running(queue: Queue, left: Mapping[str, Any], failed: Path, stop: Sto
     say(how_it_ended(job_id, "failed", cleanup_hold.REASON))
     say(words)
     if not written:
-        say("the hold could not be written to the disk, so do not start the worker again before you have checked")
+        say("the hold could not be written down, so do not start the worker again before you have checked")
     if stop.reason in ("denied", "lost"):
         return ("unconfirmed" if stop.reason == "denied" else "lost"), cleanup_hold.REASON
     return ("failed" if queue.settle(job_id, claim_id, "fail", cleanup_hold.REASON) else "unconfirmed"), cleanup_hold.REASON
@@ -667,19 +669,23 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--once", action="store_true", help="Run at most one job, then stop.")
     parser.add_argument("--poll-seconds", type=float, default=15.0)
     parser.add_argument("--clear-hold", nargs="?", const=True, default=False, metavar="HOLD", help="Run no job. End the hold after a program that a model wrote may have been left running. "
-                                                                                                 "Check and end what the worker named first. With the name that the worker gave the hold, only that one ends: if anything was added since, nothing does.")
+                                                                                                 "Check and end what the worker named first, and give the name that it printed for the hold: if anything was added since, nothing ends.")
 
 
 def clear_hold(state: Path, cache: Path, shown: Optional[str] = None) -> int:
-    held = cleanup_hold.present(state, cache)
+    if shown is None:
+        now = cleanup_hold.look(state, cache)
+        if now.held:  # whoever ends it has to have seen what it is
+            print("nothing was ended, because the hold has to be named\n%s" % now.words(), file=sys.stderr)
+            return 3
     try:
-        ended = cleanup_hold.clear(state, cache, shown)
+        ended = cleanup_hold.clear(state, cache, shown or "")
     except cleanup_hold.Changed as error:
-        print("%s\n%s" % (error, cleanup_hold.in_words(state, cache)), file=sys.stderr)
+        print("%s\n%s" % (error, error.now.words()), file=sys.stderr)
         return 3
     for one in ended:
         print("was held since %s by %s: %s" % (one.get("at"), one.get("job_id"), one.get("problem")), file=sys.stderr)
-    print("the hold has ended; the worker can be started again" if held else "there is no hold on this machine", file=sys.stderr)
+    print("the hold has ended; the worker can be started again" if ended else "there is no hold on this machine", file=sys.stderr)
     return 0
 
 

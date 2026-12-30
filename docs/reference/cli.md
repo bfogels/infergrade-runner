@@ -761,7 +761,7 @@ Experimental: run typed benchmark jobs queued by the paired Hub.
 | `--only-ready` |  | Offer the Hub only setups that Runner starts itself and benchmarks that are prepared. Looked up again before each job. |
 | `--once` |  | Run at most one job, then stop. |
 | `--poll-seconds` | `POLL_SECONDS` |  |
-| `--clear-hold` | `HOLD` | Run no job. End the hold after a program that a model wrote may have been left running. Check and end what the worker named first. With the name that the worker gave the hold, only that one ends: if anything was added since, nothing does. |
+| `--clear-hold` | `HOLD` | Run no job. End the hold after a program that a model wrote may have been left running. Check and end what the worker named first, and give the name that it printed for the hold: if anything was added since, nothing ends. |
 
 ## `infergrade experimental-setup`
 
