@@ -4,6 +4,7 @@ Everything here is SYNTHETIC: a scripted fake driver, an injected clock and mach
 bytes. No model, runtime, server, subprocess or network.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import ast
 from contextlib import redirect_stderr, redirect_stdout
 import hashlib

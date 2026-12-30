@@ -7,6 +7,74 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+## 0.4.4
+
+- **Before updating**, finish any benchmark you need to continue with the same Runner and server. Keep the original folder
+  for your records. Use a new folder for a new v0.2 run.
+- **Model links and diagnostics.** Ordinary model downloads now strip credentials, queries and fragments from saved
+  addresses and protect download errors that could repeat them. Use public links. Keep older reports made with private
+  links out of uploads and sharing. Updating does not rewrite those files or remove earlier uploads.
+- **Linux desktop.** Updated the D-Bus libraries used by notifications and single-instance handling.
+
+- **Capability index v0.2 is the default of `capability-index` and of the experimental worker.** Its tiers are Standard (160 questions) and Complete (416), typed after
+  `--tier-name`. A model is asked at the highest reasoning effort that its maker documents, and `--thinking off` is a way of asking of its own. Runs at different levels are never pooled, and replies that the
+  limit cut off are counted beside every score. Every single-reply question is asked once with a reply limit of 32,768 tokens, on every machine, so runs of one model are one setup whatever the memory held that day and
+  with or without `--one-queue`. A line that says `--tier standard` and names no index is refused with what to type. `--index capability-index-v1.0-candidate.16` asks the last
+  candidate as before, and jobs that name it run as before. A worker offers both.
+- **The capability index's llama.cpp build, b13714, has servers for Linux on x86_64,** with an NVIDIA card and without, beside the one for Apple Silicon. So a worker there offers the index. A machine for which the build has no server
+  still offers none and says why.
+- **An index report shows how its run was asked.** Its setup has the context of each benchmark, the types of the KV cache, the server build beside the one that Runner pins, where and how it sampled,
+  the versions of the benchmark tools, and `overrides`, a list of everything that was set otherwise than the index says. It also says how long one question took: the time that half and that nine in ten stayed within.
+  Whether a run was asked in one queue, by a given number at once, with one limit or as a batch is written for every new run, also where it was not.
+  The report's format is `infergrade.capability_index_run.candidate_8`, so a Hub has to know that name before it takes such a report. Older run folders are read as before.
+- **A level of reasoning counts as confirmed only by evidence.** The server has to render another prompt for another level that the model's maker documents. A failed or refused rendering, or a level
+  that nobody documents, no longer counts. For a model with a switch, thinking on and off have to render two prompts, and every plain question is checked to have reached the model the selected way. The report names the kind of proof.
+- **`plan` and the first lines of `run` name every setting that was given by hand,** with what the index would do, and say that the run then counts as other settings. How the model is asked to think, and what showed it, is said before the first
+  question, for thinking off as for a level.
+- **`plan` takes its time from a finished run of the same setup, and says whose it is.** A run in one queue counts with its whole time and tokens. For a batch it says whether the questions are others than the earlier batches', which runs count as
+  batches of this setup and what keeps the others out, and the line that selects it again has the batch.
+- **A model of which nobody declared the levels is confirmed to think** where its template renders another prompt with thinking off. It is asked at its template's default as before, and the report says which named level that default is rendered like, where the template shows it.
+- **`--model-source` says where a local model file is from,** as the person's statement (`model.source.known_from`: `stated` or `fetched`). A setup has the measured size of the model file (`size_bytes`), and the notice before a report is sent says that InferGrade may ask Hugging Face about it.
+- **The address of a model file no longer reaches a report through the file's name.** For a model file in JSON with a `url` and no `file`, the name was taken from the whole address, so a query with a key in it (a signed or token link) stood in the run folder, in the
+  report and in what `deliver` sends. Now the name is the path's alone, an address with a user name or password is refused, and `report` leaves out what an earlier version wrote. `deliver` sends a run that an earlier version began without its model's
+  file name and label (`withheld`), because such a name can look like any other. Runs of a listed file keep theirs.
+- **`pool` no longer mixes setups where the runs asked different benchmarks.** It checked the setup only within each benchmark, so a run of one benchmark with thinking on and a run of the others with thinking off, or on another server, came out as
+  one index "of one setup". Now all runs have to agree on the whole setup first, the definition that they were asked under included, and a score whose sampling is not known is in no pool. The largest set that does is pooled, whatever the order of the names, and two sets of one size are refused.
+- **`pool` refuses to call one run a pool.** Where no two of the named runs are of one setup it says so with the reasons, prints no index and ends with exit code 2. Where some are left out, that comes first. A setting that differs is named with
+  both of its values, also inside the request settings.
+- **An index report says which questions passed,** as `passed_by_question`: one character for each question of a benchmark, in the order of its panel. Two reports can then be paired question by question without their run folders, and `compare` takes
+  such report files too. It holds no question, reply or id, is not shown, and the notice before a report is sent says that it goes along.
+- **Thinking off names the sampler that comes with it.** Where a model's maker gives other settings for answering without thinking, they were used and not mentioned. `plan`, `run` and the report now print both samplers. The report's JSON has the
+  second one under the override that it follows from (`follows`). `compare` names every sampler setting in which two runs differ, and for two runs of one file also their context, KV cache, server build and seed.
+- **No run is called "thinking off" that a model's template asks at a level.** Off has to render another prompt than thinking on and than every documented level. Otherwise the run is refused with what the template does.
+- **The worker starts no index run that the memory estimate has no room for,** not even with one question at a time. The job fails with `memory estimate exceeded available budget, run not attempted`, and
+  has no score. A run by hand still starts, with a warning, and its report says so. The memory is looked at before every later start too: a job that has no room for its next benchmark stops there, goes back
+  to the queue with what it has, and continues. A number at once that a job names is never lowered. One that the run chose by itself is held against the free memory again when its server is about to start,
+  also after the measurement that chose it: a run that has not asked yet begins with as many as fit then, and its report says so. Once it has asked, it keeps that number. Where a Mac's free memory or the model's own figure cannot be read, the worker starts nothing and says that.
+- **Thirteen more files are listed for the capability index,** ten recent models of which three have a smaller file for a machine with less memory. Each has its digest, its maker's sampler and its levels of reasoning.
+  Minico M2.1, LLM-jp 4.2, Muse Glimmer 1.5 and both files of Flint 1.1 cannot be asked without thinking, and `--thinking off` is refused for them before anything is prepared, whatever name or path the file is given by.
+- **An index report no longer says `publishable`.** It was false in every report and read as if a delivered run stayed private, which the notice before sending says it does not.
+- **An index report counts as never answered only replies that hold no answer.** One that the limit cut off in the middle of its answer was among them, though it is graded as it stands. No score, interval or
+  comparison used that count. The report also says whether the number at once was measured by this run or kept from before it, and when.
+- **`capability-index plan` says what holds on this machine.** Its hours are at a speed and it says whose, this model's own on this machine where a run beside it measured it, and they are no longer called the most.
+  It names the number at once that `run` would take from a kept measurement, and only the downloads that are still missing (`--files` as for `run`).
+- **Check visibility before sending a result.** When the Hub's public index is enabled, eligible new v0.2 jobs and
+  deliveries are public by default. Earlier private jobs stay private unless the owner publishes them.
+  `capability-index deliver` asks for confirmation (`--yes` for scripts). An experimental worker sends completed
+  index results automatically. Running a local benchmark by hand does not deliver it.
+- **Capability index on Apple Silicon.** A run now asks as many questions at once as the Mac's free memory holds, at most
+  16, where it asked one at a time. It counts only memory that no program needs, keeps an eighth of the Mac's memory
+  (at least 2 GiB) for everything else, and says in the report what decided the number. `--slots` still sets it by hand.
+  Below that the Runner chooses by a short measurement of its own on this machine, model file and server build, because one more
+  question at once can make a server slower. It takes a minute or two, is kept, and is made again when one of those changes or with
+  `--measure-again`. `capability-index measure-at-once` makes it by hand. To continue a Mac run that an earlier version began
+  without `--slots`, add `--slots 1`.
+- **`capability-index run --one-queue`, experimental and off by default.** The benchmarks that take several questions at once
+  share one model server and are asked in one queue, each question once with the tier's last reply limit. The server then
+  stays busy until the last question of the run, where it used to run dry at the end of every benchmark. Such a run has a speed
+  for all of its benchmarks together and none for each, and is not pooled or paired with an ordinary one.
+  See [questions at once](docs/capability-index.md#questions-at-once-and-memory).
+
 ## 0.4.3 (contract 0.3.43)
 
 - **Update the desktop app before reconnecting.** The fix ships with the app. Updating your system Python leaves the bundled copy unchanged.
@@ -26,12 +94,12 @@ incremental changes only — see the git history.
   and name its model itself: a built-in one, or a GGUF file on Hugging Face at a fixed revision with its SHA-256.
   `infergrade experimental-worker --capability-index --files DIR` runs such jobs without a setup file and tells the Hub
   which options, built-in models, memory and free disk the machine has. Jobs without the new fields run as before.
-  See [the experimental worker](docs/experimental_worker.md#a-model-that-the-job-names).
+  See [the experimental worker](docs/hub-jobs.md#experimental-jobs).
 - **Send a finished capability index run to the Hub.** `infergrade capability-index deliver --output <run folder>` sends the
   report of a run made by hand to the paired Hub, without local folders or your user name. Delivering it twice keeps it once.
-  The Hub must support it. See [the guide](docs/capability_index_run.md#send-a-finished-run-to-the-hub).
+  The Hub must support it. See [the guide](docs/capability-index.md#send-a-run-to-the-hub).
 - Experimental worker: **a job that may have left a program of the model's running fails and puts the machine on hold.** It went back to the queue before,
-  and the next worker continued it. No worker takes a job until a person ends the hold with `experimental-worker --clear-hold`. See `docs/experimental_worker.md`.
+  and the next worker continued it. No worker takes a job until a person ends the hold with `experimental-worker --clear-hold`. See `docs/hub-jobs.md#experimental-jobs`.
 - Experimental worker: **it says what it does.** It names its Hub and what it offers when it starts, each job when it is taken and when it ends, and
   that it waits, at most every five minutes. For a capability index job it also tells the Hub how many questions of which benchmark are answered.
 - **Downloads of the capability index stay within their size and write over nothing.** A fetched model or server never takes more bytes than its pin or the job says, a continued download
@@ -70,7 +138,7 @@ incremental changes only — see the git history.
 
 ## 0.4.0 (contract 0.3.43)
 
-- Use the [capability index](docs/capability_index_run.md#from-an-installed-runner)
+- Use the [capability index](docs/capability-index.md#run-it)
   from the Runner command line to plan a run, resume it, inspect a report, or
   compare runs. Start with `infergrade capability-index describe`. This release
   uses candidate.16. Earlier candidate entries below describe its development.
@@ -85,7 +153,7 @@ incremental changes only — see the git history.
   them using their process identity. A detected leftover costs that problem its grade.
   If cleanup is uncertain, Runner stops the run or batch with exit code 3 and saves a
   partial report. Check that the affected processes have ended before resuming. See
-  [cleanup and its limits](docs/livecodebench.md#what-a-program-leaves-running-on-macos).
+  [cleanup and its limits](docs/sandbox.md#what-a-program-leaves-running-on-macos).
 - Experimental, capability index: **SIGTERM and Ctrl-C end a run, however the benchmark in progress ended.** A signal that also
   ended the harness, or that came while a benchmark was made ready, was lost before and the run went on. The same command continues.
 - Experimental, benchmark lane: **code that a model wrote runs only in a sandbox.** LiveCodeBench's
@@ -245,7 +313,7 @@ incremental changes only — see the git history.
   - **This changes `lane_sha256`,** the digest of the lane's code in every run's identity. Runs made before
     cannot be continued or compared with runs made after. Finish and compare earlier runs with the Runner
     version that made them.
-  See `docs/public_harness_lane.md`, `docs/setup_effects.md` and `docs/automation_bench.md`.
+  See `runtime/public_harness/README.md`, `docs/comparing-setups.md#a-ladder-of-quantizations` and `runtime/public_harness/automation_bench/README.md`.
 - tau2-bench retail holds a score back only when the number would be wrong. A conversation that grew longer
   than the model's context, or the customer model's, now counts as not passed and the run keeps its score,
   where it used to end the run without one. So does a conversation that came to nothing that can be trusted,
@@ -253,7 +321,7 @@ incremental changes only — see the git history.
   name, and gives the score if all of them had passed (`summary.conversations.counted_as_not_passed`). A run
   that ended because a server kept failing on one reply can now be continued with `--resume`: Inspect runs
   that conversation again. The lane's code changed, and a run's identity covers it, so finish and compare
-  earlier `public-benchmark` runs with the Runner version that made them. See `docs/tau2.md`.
+  earlier `public-benchmark` runs with the Runner version that made them. See `runtime/public_harness/tau2_retail/README.md`.
 - Experimental: LiveCodeBench in the `public-benchmark` lane, as three nested panels of 30, 90 and 168 of the
   175 contest problems that release 6 added, asked and graded by the pinned EvalScope with its port of the
   benchmark's own test runner. That runner executes the programs a model writes, so a request has to say
@@ -265,7 +333,7 @@ incremental changes only — see the git history.
   `grade_integrity` what its grades are not protected against, and that they are no trusted public score.
   `"model_code": "runs_on_this_machine"` tests them as your user, behind the benchmark's own guard only, which
   is no sandbox, and a regrade of such a run needs `rescore --model-code-on-this-machine`. Without the field
-  the panels are refused. See `docs/livecodebench.md`. A LiveCodeBench run made before each problem had a sandbox
+  the panels are refused. See `runtime/public_harness/livecodebench.md`. A LiveCodeBench run made before each problem had a sandbox
   of its own cannot be continued or regraded. Finish and compare
   earlier runs of any panel with the Runner version that made them, because a run's identity covers the
   lane's code.
@@ -275,7 +343,7 @@ incremental changes only — see the git history.
   single questions can be asked several at once. BFCL single-turn is shown beside the index and not counted, as
   it does not tell small and large models apart. An index that lacks a category is marked `*` as an estimate, with
   what was not measured and why, and the report page draws the benchmarks as a spider chart. See
-  `docs/capability_index_run.md`.
+  `docs/capability-index.md`.
 - Experimental: the capability index run is part of the installed Runner as `infergrade capability-index
   plan|run|report|compare|describe`, with the script's options. A Runner installed on Linux with
   `scripts/install.sh` has the files the run reads, and the desktop app's bundle list now names them; no desktop
@@ -283,8 +351,8 @@ incremental changes only — see the git history.
   installed Runner names its version, such as `v0.3.75`, where a checkout names its commit. The experimental
   worker can therefore run a `capability-index` job without a checkout, and each time it asks the Hub for work it
   says which index and tiers it runs, which setups allow the index, with the sampler a setup names, and the format
-  of the report it would send, so that a Hub can keep a job that would fail on that machine. See `docs/capability_index_run.md` and
-  `docs/experimental_worker.md`.
+  of the report it would send, so that a Hub can keep a job that would fail on that machine. See `docs/capability-index.md` and
+  `docs/hub-jobs.md#experimental-jobs`.
 - Experimental: the capability index run's definition `candidate.4` counts tool use, with tau2-bench retail
   conversations in which a fixed small model on the processor plays the customer. Its quick tier asks 23 BBEH
   questions in place of 46, MMLU-Pro's floor is named for each panel, and reports carry the format name
@@ -292,7 +360,7 @@ incremental changes only — see the git history.
 - Experimental: the public benchmark lane can ask GPQA Diamond, with the pinned inspect-evals task: all 198
   questions, or the first 50 or 100 of one fixed order (`gpqa-diamond-198-v1`, `-100-v1`, `-50-v1`). The questions
   are fetched from their authors' own password-protected archive with `prepare --panel gpqa-diamond-198-v1`, without
-  an account, and the repository holds ids and digests only. See `docs/public_harness_lane.md`.
+  an account, and the repository holds ids and digests only. See `runtime/public_harness/README.md`.
 - Experimental: the capability index run's definition `candidate.5` counts benchmarks that current model cards
   cite, by a count that the definition records with its date. GPQA Diamond is counted for reasoning and knowledge
   and LiveCodeBench v6 for coding, whose programs are only ever tested in a sandbox; a machine without one does
@@ -333,7 +401,7 @@ incremental changes only — see the git history.
   as an evaluation and, apart, as training data, overall and for small, medium and large models, and holds the
   count against an index definition's admission and retirement rules. It decides nothing and changes no
   definition. The makers and the benchmark spellings are data files, and a count of 14 October to 24 December
-  2026 is kept in `runtime/capability_index/citations/`. See `docs/benchmark_citations.md`.
+  2026 is kept in `runtime/capability_index/citations/`. See `scripts/benchmark_citations.py`.
 - The desktop app says what it is doing while it connects, waits for your approval, starts,
   listens, loses contact with the Hub and stops, and offers the step that helps. Reconnect
   works from Home. The app asks before it removes or replaces a saved connection. If only a
@@ -382,14 +450,14 @@ incremental changes only — see the git history.
   identity covers the lane's code, and for `bfcl-multi-turn-40-v1` also the adapter that both BFCL benchmarks
   now share. Both changed, so finish and compare earlier `public-benchmark` runs with the Runner version that
   made them: this one refuses to resume them and to compare them with new runs.
-  See `docs/bfcl_single_turn.md`.
+  See `runtime/public_harness/bfcl/README.md`.
 - Adds tau2-bench retail to `public-benchmark`: three nested panels of 12, 36 and all 114 customer service
   conversations with tools, run and graded by the unmodified inspect-evals task. A second model plays the
   customer. The request names it in a new `customer` block, and Runner starts it on processors with the same
   llama-server. Scores depend on the customer, so they compare only between runs with the same one, and not
   with published tau2 numbers. A request that either server refuses ends the run without a score instead of
   becoming a failed conversation. The lane's code changed, and a run's identity covers it, so finish and
-  compare earlier `public-benchmark` runs with the Runner version that made them. See `docs/tau2.md`.
+  compare earlier `public-benchmark` runs with the Runner version that made them. See `runtime/public_harness/tau2_retail/README.md`.
 - Adds BFCL multi-turn to `public-benchmark` as a diagnostic with weight 0: 40 whole
   tool conversations, graded by the unmodified harness, with a tool for auditing how often its
   checker is wrong. Run `public-benchmark prepare` again, as the Inspect environment changed.

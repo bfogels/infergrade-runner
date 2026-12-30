@@ -1,4 +1,5 @@
 """The audit of BFCL's checker: fixed draw, blind sheets, two reviewers, and a rule that cannot flatter."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import io
 import json

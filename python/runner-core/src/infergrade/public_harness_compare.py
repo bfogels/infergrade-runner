@@ -22,7 +22,7 @@ from . import public_harness_kv_cache as kv_cache
 from . import public_harness_vllm as on_vllm
 from . import statistical_bounds as bounds
 
-# docs/public_harness_lane.md lists what changed. Still version 2 with KV cache types: `differs_in` and `kv_cache` are added only
+# Still version 2 with KV cache types: `differs_in` and `kv_cache` are added only
 # where both sides name their types, which no earlier comparison could, and every other field keeps its name and meaning.
 # The curve check and the load check add `kv_cache` in the same way. Engine qualification records this version as part of
 # what it ran, and nothing it runs has changed.
@@ -123,6 +123,8 @@ def check_parity(report: Report, again: Optional[Mapping[str, Any]], vllm: bool 
         raise lane.HarnessError("the run or regrade contains conflicting evidence labels")
     if _on_vllm(report) and not vllm:
         raise lane.HarnessError(_NOT_ON_VLLM)
+    if report["identity"].get("one_queue"):
+        raise lane.HarnessError("a run was asked in one queue with other benchmarks. Its replies waited for theirs, so its times cannot be paired with another run's")
     server = report["identity"].get("server")
     problem = kv_cache.recorded_problem(report) if isinstance(server, dict) else None
     if problem:
@@ -275,11 +277,11 @@ def _check_protocol(report: Report) -> None:
     elif sampler is not None:
         raise lane.HarnessError("the paired protocol does not take a sampler")
     thinking = report.get("thinking")
-    expected = lane.THINKING_REQUESTED[lane.PROTOCOLS[protocol]["thinking"]]
+    expected = lane.THINKING_REQUESTED[lane.thinking_switch(identity)]
     if not isinstance(thinking, dict) or thinking.get("requested") != expected:
         raise lane.HarnessError("the requested thinking mode contradicts the protocol")
     # With no switch sent, the engine chose the state. A managed server shows which before the first question.
-    if lane.PROTOCOLS[protocol]["thinking"] is None and report["evidence_tier"] == "managed_local_run" \
+    if lane.thinking_switch(identity) is None and report["evidence_tier"] == "managed_local_run" \
             and (report.get("reported_server") or {}).get("prompt_without_switch") not in lane.PROMPT_WITHOUT_SWITCH:
         raise lane.HarnessError("no thinking switch was sent and the server did not show what the prompt then looks like, so the state of this run is not established")
     if not isinstance(identity.get("generation"), dict):
@@ -580,7 +582,7 @@ def method_check(answer: Mapping[str, Any], questions: int, alpha: float) -> Dic
     """How far to trust the statements and the plans of one metric, for exactly this many questions. Null means not computed, and says so."""
     margin, checked = answer["margin"], {"questions": questions, "margin": answer["margin"], "nominal_error_per_statement": alpha / 2}
     if "gains" not in answer:  # whole questions were resampled
-        return {**checked, "worst_error": None, "worst_error_from": "not computed for these %d questions: their scores were resampled. docs/paired_difference.md has simulated cases, which guarantee nothing for other data" % questions,
+        return {**checked, "worst_error": None, "worst_error_from": "not computed for these %d questions: their scores were resampled. scripts/study_paired_difference.py simulates such cases, which guarantees nothing for other data" % questions,
                 "plans": None}
     worst = paired.worst_errors(questions, margin, alpha)
     rate, real = paired.plausible_flip_rate(answer["gains"] + answer["losses"], questions), {}
@@ -590,7 +592,7 @@ def method_check(answer: Mapping[str, Any], questions: int, alpha: float) -> Dic
         real[plan] = chances[place] if chances else None
     return {**checked, "worst_error": dict(worst) if worst else None,
             "worst_error_from": "not computed for %d questions: over 1,000" % questions if not worst else
-            "exact enumeration for %d questions over a grid of shares of changed answers up to 50%%, for questions drawn at random from one population. A fixed set of unequal questions can do worse, see docs/paired_difference.md. Not a proven maximum" % questions,
+            "exact enumeration for %d questions over a grid of shares of changed answers up to 50%%, for questions drawn at random from one population. A fixed set of unequal questions can do worse, see docs/comparing-setups.md. Not a proven maximum" % questions,
             "plans": {"method": "normal approximation", "aimed_at": 0.8, "assumed_share_of_changed_answers": rate, "exact_chance_if_nothing_really_changed": real}}
 
 

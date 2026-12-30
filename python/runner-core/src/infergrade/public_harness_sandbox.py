@@ -12,7 +12,7 @@ The benchmark's own test runner executes the model's programs in the harness's p
 The sandbox is macOS's own (`sandbox-exec`, with a profile written for the run). On Linux it is the kernel's own
 means where the machine allows them (confine_linux.py), and otherwise a container built here from pinned parts. Each
 gives the programs no network and one folder to write in. EvalScope still writes every prompt, takes the code out of
-every reply and decides every grade. See docs/livecodebench.md.
+every reply and decides every grade. See runtime/public_harness/livecodebench.md.
 """
 
 from __future__ import annotations
@@ -217,7 +217,12 @@ def _is_answer(found: Any) -> bool:
 
 
 @contextlib.contextmanager
-def relay(upstream: str, kept: Path, silent_seconds: float) -> Iterator[str]:
+def _at_once(_connection: Any) -> Iterator[None]:
+    yield None
+
+
+@contextlib.contextmanager
+def relay(upstream: str, kept: Path, silent_seconds: float, turn: Callable[[Any], Any] = _at_once) -> Iterator[str]:
     """A loopback address that the harness takes for the model server. Yields its base URL.
 
     Requests go on unchanged. A chat answer is appended to `kept` whole and returned with a placeholder as its reply.
@@ -225,6 +230,8 @@ def relay(upstream: str, kept: Path, silent_seconds: float) -> Iterator[str]:
 
     The harness continues an interrupted run only against the address it started with, so the port is kept beside
     the answers and used again.
+
+    `turn` is for a server that several benchmarks share (public_harness_queue.py): a chat request goes on when it has its turn.
     """
     target = urllib.parse.urlsplit(upstream)
     root, written = "%s://%s" % (target.scheme, target.netloc), threading.Lock()
@@ -241,6 +248,12 @@ def relay(upstream: str, kept: Path, silent_seconds: float) -> Iterator[str]:
                 self.wfile.write(body)
 
         def passed_on(self, body: Optional[bytes]) -> None:
+            if body is None or not self.path.split("?")[0].endswith("/chat/completions"):
+                return self.pass_one(body, None)
+            with turn(self.connection) as mine:
+                self.pass_one(body, mine)
+
+        def pass_one(self, body: Optional[bytes], mine: Any) -> None:
             chat = body is not None and self.path.split("?")[0].endswith("/chat/completions")
             asked = None
             if body is not None and not chat:  # another way to ask the model, whose answer would reach the harness as it is
@@ -273,11 +286,14 @@ def relay(upstream: str, kept: Path, silent_seconds: float) -> Iterator[str]:
                     return self.reply(502, json.dumps({"error": {"message": "the model server's answer is not a chat completion"}}).encode())
                 with written, kept.open("a", encoding="utf-8") as handle:
                     handle.write(json.dumps({"sent_sha256": said, "seconds": round(seconds, 3), "response": found}, ensure_ascii=False) + "\n")
+                if mine:
+                    mine.answered(data)
                 data = json.dumps(_stand_in(found)).encode()
             self.reply(code, data, kind)
 
         def do_POST(self) -> None:
-            self.passed_on(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+            with contextlib.suppress(ConnectionError):  # the harness hung up while its question waited for its turn
+                self.passed_on(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
 
         def do_GET(self) -> None:
             self.passed_on(None)

@@ -1,7 +1,7 @@
 """What finished public-benchmark replies show beside their score: length, time, and answers that were finished.
 
 Pure functions over the items of a report. Asks no model, reads no reply and grades nothing:
-"correct" is always the harness's own grade. See "Compare two runs" in docs/public_harness_lane.md.
+"correct" is always the harness's own grade. See docs/comparing-setups.md.
 """
 from __future__ import annotations
 

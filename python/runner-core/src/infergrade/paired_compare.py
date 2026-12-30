@@ -23,7 +23,6 @@ never loads a model, uses a prompt or an answer, or contacts a service.
     python -m infergrade.paired_compare RUN_A RUN_B [--benchmark ID ...] [--json]
 
 Exit status: 0 result printed (including refused benchmarks), 2 invalid or unreadable input.
-See docs/paired_compare.md.
 """
 from __future__ import annotations
 

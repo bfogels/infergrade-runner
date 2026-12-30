@@ -11,7 +11,7 @@ What to run is in runtime/server_session/queue.json, in the repository. A step i
 and each kind is one of this repository's own scripts with checked arguments: nothing in a queue can name another
 command, a Python, a server binary or a path outside the session folder. Every step has its own folder, log and
 exit code under one session folder. The same command again continues: a finished step is never repeated, and a
-step whose definition changed runs again in a new folder. See docs/server_session.md.
+step whose definition changed runs again in a new folder.
 """
 
 from __future__ import annotations
@@ -436,11 +436,26 @@ def run_folders(step: Mapping[str, Any], where: Where) -> List[Path]:
     return sorted(child for child in folder.iterdir() if child.is_dir() and not child.is_symlink() and (child / "index-run.json").is_file())
 
 
+def _tier_words(tier: str) -> List[str]:
+    """--tier and the id, or --tier-name where the id alone could mean another tier of the current index."""
+    from infergrade import capability_index as index
+
+    definition, found = index.definition, index.DEFINITION
+    try:
+        definition.tier_by_id(found, tier)
+    except definition.DefinitionError:
+        return definition.tier_arguments(found, tier) if tier in found["tiers"] else ["--tier", tier]
+    return ["--tier", tier]
+
+
 def options_of(args: Mapping[str, Any], names: Sequence[str]) -> List[str]:
     """Checked arguments as the scripts' own options: `reply_limits` becomes `--reply-limit a=1 --reply-limit b=2`."""
     words: List[str] = []
     for name in names:
         value, option = args.get(name), "--" + name.replace("_", "-")
+        if name == "tier" and value is not None:  # a queue names a tier by its stored id, which can be the name of another tier
+            words += _tier_words(value)
+            continue
         if value is True:
             words.append(option)
         elif isinstance(value, dict):
@@ -1117,7 +1132,7 @@ def needed(queue: Mapping[str, Any], where: Where, kind: str, cards_here: Sequen
         present = (where.files / index.RUNTIMES[kind]).is_dir()
         here += 0 if present else 2 * pin["size_bytes"]
         lines.append(("the pinned llama-server", pin["size_bytes"], "already here" if present else "to fetch, and as much again unpacked"))
-    except (KeyError, StopIteration, OSError, ValueError):
+    except (index.IndexError_, KeyError, OSError, ValueError):
         lines.append(("the pinned llama-server", 0, "no pinned server is listed for this machine"))
     # A tool folder that is there is taken to be complete. One that is not is installed on first use, with the data of its benchmarks.
     new_homes = [folder for folder in tool_homes.values() if not folder.is_dir()]
@@ -1500,7 +1515,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     known = {"run": run, "plan": plan, "status": status, "summary": summary, "fetch-file": fetch_file}
     if not argv or (argv[0] not in known and argv[0] not in ("-h", "--help")):
         argv.insert(0, "run")  # the one command: `python3 scripts/server_session.py`
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], epilog="Without a command: run. See docs/server_session.md.")
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], epilog="Without a command: run. The top of this file describes it.")
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in (("run", "Run the queue, or continue it. The default."), ("plan", "What would run, with downloads and disk. Changes nothing."),
                        ("status", "What is done, running, failed and left."), ("summary", "Print the text to paste back again and write the bundle again.")):

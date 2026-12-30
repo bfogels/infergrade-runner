@@ -3,7 +3,7 @@
 Reads the draft rules in runtime/index_components and every finished, regraded run of the
 public benchmark lane under one folder. Asks no model and grades nothing. Each gate can answer
 "insufficient evidence", and that is the normal answer. There is no combined number and no
-automatic winner here. See docs/index_components.md.
+automatic winner here.
 """
 from __future__ import annotations
 

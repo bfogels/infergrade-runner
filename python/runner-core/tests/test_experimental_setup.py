@@ -1,4 +1,5 @@
 """One setup for the experimental worker, written from the files themselves. No model, no server, no network."""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import hashlib
 import io

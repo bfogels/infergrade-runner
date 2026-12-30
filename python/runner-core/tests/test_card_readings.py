@@ -4,7 +4,7 @@ Where the recorded text comes from (card ids replaced, columns that are not aske
 - TWO_BUSY: raw snapshot of two cards that a vLLM server fills, driver unknown.
   github.com/word-ky/TTIE pull 180, research_log/T072M/gate_raw.txt. It has no temperature or power, so those say [N/A].
 - RTX_4090: "verified live on the RTX 4090" with a desktop on it.
-  github.com/noosxe/noctalia-plugin-gpu-usage docs/DESIGN.md at 30677360.
+  github.com/noosxe/noctalia-plugin-gpu-usage DESIGN.md in its docs folder at 30677360.
 - NO_MEMORY_PER_PROCESS: a container under WSL2, driver 610.59. github.com/NVIDIA/cuda-python issue 3468.
 - NVML_FAILED: a container that lost its card, exit code 255. github.com/whatDiracIsCooking/nevpt2-gpu-demo issue 23.
 - CARD_LOST: two RTX 4090, one fell off the bus. The same report says that nvidia-smi then hangs and cannot be killed.
@@ -12,6 +12,7 @@ Where the recorded text comes from (card ids replaced, columns that are not aske
 - No program on any card: empty, with exit code 1 from R595 on. github.com/hao-ai-lab/JetSpec issue 49.
 What nvidia-smi prints in this table for a lost card is not recorded anywhere we found, so every form is tried.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import errno
 import json
@@ -28,6 +29,7 @@ from infergrade import card_readings as cards, endpoint_performance as perf, pub
 from test_managed_vllm import Host, vllm_request
 from test_public_harness import make_request
 from test_server_packet_a_speed import CLIENT
+import own_python
 
 TWO_BUSY = """0, GPU-aaaa, NVIDIA RTX A6000, 49140, 45045, 3495, 0, [N/A], [N/A]
 1, GPU-bbbb, NVIDIA RTX A6000, 49140, 45043, 3497, 0, [N/A], [N/A]
@@ -260,7 +262,7 @@ class WatchTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name)
         program = self.work / "nvidia-smi"
-        program.write_text(STAND_IN % sys.executable)
+        program.write_text(STAND_IN % own_python.LINE)
         program.chmod(0o755)
         for patch in (mock.patch.dict(os.environ, PATH="%s:%s" % (self.work, os.environ["PATH"])), mock.patch.object(cards, "ANSWER_SECONDS", 2.0)):
             patch.start()
@@ -458,7 +460,7 @@ class RunTests(Host):
     def test_llama_cpp(self):
         request = self.llama_request()
         (self.work / "bin" / "nvidia-smi").unlink()
-        (self.work / "bin" / "nvidia-smi").write_text(WITH_SERVER % (sys.executable, request["server"]["binary"]))
+        (self.work / "bin" / "nvidia-smi").write_text(WITH_SERVER % (own_python.LINE, request["server"]["binary"]))
         (self.work / "bin" / "nvidia-smi").chmod(0o755)
         first, second = self.run_perf(request)["cards"]
         self.assertEqual([first[key] for key in ("used_before_load_mib", "used_after_load_mib", "used_after_stop_mib", "ours_peak_mib", "not_ours_peak_mib", "memory_attributable")], [310, 15310, 310, 15000, 310, True])

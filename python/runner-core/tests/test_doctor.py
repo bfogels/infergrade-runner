@@ -1,3 +1,4 @@
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import os
 import sys
 import tempfile
@@ -11,6 +12,7 @@ sys.path.insert(0, "python/runner-core/src")
 from infergrade import __version__
 from infergrade.doctor import collect_runner_diagnostics, run_doctor
 from infergrade.models import RunRequest
+from with_linux_servers import setUpModule, tearDownModule  # noqa: E402,F401
 
 
 class DoctorTests(unittest.TestCase):

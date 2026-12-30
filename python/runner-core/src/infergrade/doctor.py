@@ -8,14 +8,16 @@ from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
-from infergrade import __version__
+from infergrade import __version__, llama_cpp_builds
 from infergrade.adapters.llama_cpp import LlamaCppAdapter
+from infergrade.artifact_address import cleaned, download_address, error_text
 from infergrade.artifacts import (
     artifact_cache_status,
     artifact_request_headers,
     open_artifact_request,
     artifact_to_download_url,
     default_artifact_cache_dir,
+    download_credentials,
     min_artifact_cache_free_bytes,
 )
 from infergrade.capabilities import capability_images_for_request
@@ -188,7 +190,16 @@ def _generic_environment_checks() -> List[Dict[str, Any]]:
     if environment.get("hardware_class") == "apple_silicon":
         checks.append(_check("apple_silicon_native_runtime", "ok", "Native llama.cpp can use Metal acceleration.", environment))
     checks.append(_check("optional_container_runtime", "info", "Docker/Podman is optional for advanced sandboxed benchmarks, not native setup.", {}))
+    checks.append(_capability_index_server_check())
     return checks
+
+
+def _capability_index_server_check() -> Dict[str, Any]:
+    """The capability index runs on a llama-server of its own, which its pin may not have for this machine yet."""
+    lacking = llama_cpp_builds.lacks()
+    if lacking:
+        return _check("capability_index_server", "warning" if llama_cpp_builds.current() in lacking else "info", "The capability index cannot run here: %s." % lacking, {})
+    return _check("capability_index_server", "ok", "The capability index has a pinned llama-server for this machine.", {"build": llama_cpp_builds.current()})
 
 
 def _request_checks(request: RunRequest) -> List[Dict[str, Any]]:
@@ -491,9 +502,9 @@ def _python_version_check() -> Dict[str, Any]:
 def _api_health_check(api_url: str) -> Dict[str, Any]:
     url = api_url.rstrip("/") + "/healthz"
     try:
-        with urllib_request.urlopen(url, context=verified_https_context(url)) as response:
+        with urllib_request.urlopen(url, context=verified_https_context(url), timeout=30) as response:
             payload = response.read().decode("utf-8")
-    except urllib_error.URLError as exc:
+    except OSError as exc:  # URLError, or a bare timeout while it waits for the answer
         return _check(
             "api_health",
             "error",
@@ -676,13 +687,13 @@ def _cache_dir_check(request: RunRequest) -> Dict[str, Any]:
 
 def _artifact_reference_check(request: RunRequest) -> Dict[str, Any]:
     try:
-        download_url = artifact_to_download_url(request.quant_artifact, revision=request.quant_artifact_revision)
+        download_url = artifact_to_download_url(download_address(request), revision=request.quant_artifact_revision)
     except Exception as exc:
         return _check(
             "quant_artifact",
             "error",
             "Quant artifact reference is invalid.",
-            {"artifact": request.quant_artifact, "error": str(exc)},
+            {"artifact": request.quant_artifact, "error": _said(exc, download_address(request))},
         )
     cache_dir = os.path.expanduser(request.quant_artifact_cache_dir or default_artifact_cache_dir())
     if _artifact_appears_cached(request, cache_dir):
@@ -724,7 +735,7 @@ def _artifact_reference_check(request: RunRequest) -> Dict[str, Any]:
                 "artifact": request.quant_artifact,
                 "probe_url": probe_url,
                 "http_status": exc.code,
-                "error": str(exc.reason or exc),
+                "error": _said(exc.reason or exc, download_url),
             },
         )
     except Exception as exc:
@@ -735,7 +746,7 @@ def _artifact_reference_check(request: RunRequest) -> Dict[str, Any]:
             {
                 "artifact": request.quant_artifact,
                 "probe_url": probe_url,
-                "error": str(exc),
+                "error": _said(exc, download_url),
             },
         )
     declared_size = _remote_probe_size(content_range, content_length, status)
@@ -765,6 +776,11 @@ def _artifact_reference_check(request: RunRequest) -> Dict[str, Any]:
             "declared_size_bytes": declared_size,
         },
     )
+
+
+def _said(error: Any, address: str) -> str:
+    """An error for the report, without what stands in the model file's address and without this machine's token."""
+    return cleaned(error_text(error), download_credentials(address))
 
 
 def _artifact_appears_cached(request: RunRequest, cache_dir: str) -> bool:

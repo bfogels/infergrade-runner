@@ -4,17 +4,18 @@ Every run here uses a scripted stand-in for llama-perplexity that writes a real 
 prints the summary format of the pinned llama.cpp build. No model, runtime or network; all records are synthetic.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
 from pathlib import Path
 import struct
-import sys
 import tempfile
 import unittest
 
 from infergrade import quant_divergence as qd
+import own_python
 
 MARKER = "SECRET-CORPUS-TEXT-123"
 VOCAB = 300
@@ -133,7 +134,7 @@ class QuantDivergenceTests(unittest.TestCase):
 
     def make_tool(self, name, comment=""):
         path = self.dir / name
-        path.write_text(FAKE_TOOL % {"python": sys.executable, "summary": str(self.dir / "summary.txt")} + comment)
+        path.write_text(FAKE_TOOL % {"python": own_python.LINE, "summary": str(self.dir / "summary.txt")} + comment)
         path.chmod(0o755)
         return str(path)
 

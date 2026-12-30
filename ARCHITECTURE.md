@@ -4,7 +4,7 @@ InferGrade Runner is the open-source execution plane of InferGrade. It resolves
 quantized model artifacts, executes benchmarks on the best realistic local path
 for the hardware, and emits normalized, provenance-carrying result bundles. The
 hosted InferGrade Hub consumes those bundles; the boundary between the two is
-documented in [docs/runner_vs_hub.md](docs/runner_vs_hub.md).
+documented in [docs/hub-jobs.md](docs/hub-jobs.md).
 
 Two decisions shape everything else:
 
@@ -15,7 +15,8 @@ Two decisions shape everything else:
    [docs/contract_ownership.md](docs/contract_ownership.md).
 2. **Local execution is primary, and each platform gets its best real path.**
    Apple Silicon runs `llama.cpp` natively so Metal is actually exercised;
-   Linux prefers containerized CUDA/ROCm; CPU-only paths are labeled as such.
+   Linux and Windows run it natively too, with CUDA on NVIDIA and Vulkan on AMD;
+   CPU-only paths are labeled as such.
    Docker is optional for the first local benchmark and required only for
    sandboxed capability lanes.
 
@@ -39,7 +40,8 @@ Python and creates a virtual environment for each release.
 3. [Job execution](python/runner-core/src/infergrade/worker/job.py) loads the
    run configuration and runs preflight. It calls the same
    [benchmark engine](python/runner-core/src/infergrade/runner.py) as a local
-   run, then uploads the result bundle.
+   run, then uploads the results. [What is sent](docs/hub-jobs.md#what-is-sent)
+   lists them.
 4. [Transport](python/runner-core/src/infergrade/transport.py) accepts completion
    only on HTTP 2xx with status `completed` and the matching run and bundle IDs.
    Once Hub confirms completion, the worker sends the Desktop event and
@@ -111,7 +113,7 @@ The Rust `runner-cli` exposes managed runtime commands and an experimental
 [native first run](crates/runner-engine/src/benchmark.rs). The Tauri
 `desktop-runner` provides the UI and packages the sidecar. Python runner-core
 owns live polling, benchmark orchestration, scoring and bundle generation.
-[Native IFEval](docs/native_ifeval_execution.md) runs in a separate process
+[Native IFEval](python/runner-core/src/infergrade/native_ifeval.py) runs in a separate process
 with its own verified runtime and scoring files.
 
 ### Contract flow

@@ -8,7 +8,7 @@ of answers that change. The arithmetic is ordinary floating point.
 **Independence alone is not enough.** In a fixed set, some questions may change often and others never. Then the errors can be
 larger, with this check too: 10 of 134 questions that always change, each a gain with chance 0.701, have an expected
 difference of 3 points and are called more than that in 2.87% of cases. Questions that share text are not covered either.
-See "A fixed set of questions" in docs/paired_difference.md.
+See "A fixed set of questions" in docs/comparing-setups.md.
 
 The share of answers that change is not known, so the p-value is the worst case over its 99.99% interval, plus the 0.01% that
 this leaves out (`PADDING`). A search over a grid could miss the worst share. Here every stretch between two shares is

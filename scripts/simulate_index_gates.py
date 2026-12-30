@@ -2,8 +2,7 @@
 """How often does the separation gate accept a useless index component, or refuse a useful one?
 
 Invented models answer invented questions, and the real gate code judges the result. No model
-or benchmark is involved, so this says nothing about any real one. The table in
-docs/index_components.md comes from:
+or benchmark is involved, so this says nothing about any real one. Run it with:
 
     python3 scripts/simulate_index_gates.py --seeds 300 --models 8
 """

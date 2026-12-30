@@ -16,7 +16,7 @@ would fail here.
 
 Every refusal is a `HarnessError`. As with the lane's own, the words before the first ": " go to the Hub and the
 rest stays in this worker's output, because a sentence of another program can name a folder of this machine.
-See docs/experimental_worker.md.
+See docs/hub-jobs.md.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ import sys
 import urllib.parse
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, metal_memory, pinned_files, public_harness as lane
+from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, llama_cpp_builds, metal_memory, pinned_files, public_harness as lane
 from .atomic_json import write_json_atomic
 from .paths import runner_root
 
@@ -41,6 +41,15 @@ JOB_TYPE = "capability-index"
 PROTOCOL = "reference_v1"  # thinking on, the sampler from the model's card
 SETUP_KEY = "capability_index"  # a setup with this entry may run the index
 FILES = "capability_index_files"  # beside the job folders, for all of them. No job id has an underscore
+# Said before anything can be sent. True for every account: a Hub can have private results enabled for some, which Runner cannot know.
+OPEN = "Index results are public there once its public index is open; until then only your account can see it. "  # true in both states of a Hub, which Runner does not ask
+SHOWN = ("Of a public result anyone can read its scores, the model file, how it was asked and the kind of machine, whatever it scored. Your name, this machine's name and the model's answers are never shown. "
+         "The report also tells InferGrade which questions were answered right, by their place in the benchmark and without their text: that is used to compare runs and is not shown. "
+         "For public runs, InferGrade may ask Hugging Face about the repository and revision in your report and check the file's digest and size to show its name.")
+WORKER_NOTICE = ("This worker sends each finished index run to InferGrade. " + OPEN + SHOWN + " A run that is started and brings no result can be listed too, without numbers. "
+                 "To keep a run to yourself, run it by hand: `infergrade capability-index run` sends nothing.")
+DELIVER_NOTICE = ("This sends the report to InferGrade. " + OPEN + SHOWN + " It cannot be deleted there, only retracted. To keep it to yourself, stop here: nothing was sent, "
+                  "and a run that is not delivered sends nothing.")
 NOT_CARRIED = "this copy of Runner does not carry the capability index run"
 NOT_ALLOWED = "no setup allows the capability index"
 _REFUSAL = "capability index: "  # how the run's command line begins the sentence it ends with
@@ -60,13 +69,16 @@ _KNOWN = (("an incomplete copy was left", "a fetched file could not be copied to
           ("is not the one its sha256 names", "the model file is not the one the setup names"),
           ("there is no model file", "the model file of the setup is not there"),
           ("the server exited while loading the model", "the server exited while loading the model"),
-          ("holds a run with another setup", "the folder of this job holds a run with another setup"))
+          ("holds a run with another setup", "the folder of this job holds a run with another setup"),
+          ("has no server for this kind of machine", "the pinned llama.cpp build has no server for this kind of machine yet"),
+          ("run of another server", "the folder of this job holds a run of another llama.cpp build"))
 
 
 class Machine(NamedTuple):
     """What this worker was started with, beside its setups."""
     files: Optional[Path] = None  # where the run keeps the models and servers it fetches. None: beside the job folders
     model_fetch: bool = False  # whether a job may name a model that this machine then fetches
+    drafts: Tuple[str, ...] = ()  # the drafts of the index that its owner named when the worker was started. No other is offered or run
 
 
 # What a Hub may ask for ---------------------------------------------------------------------------
@@ -90,13 +102,28 @@ def sampler_problem(value: Any) -> Optional[str]:
     return None
 
 
-def known_tiers(index: str) -> Tuple[str, ...]:
-    """The tiers of an index whose definition this Runner has. None for an index it does not have."""
+def _definition(index: str) -> Dict[str, Any]:
+    """The definition file of an index that this Runner has, as it is, or nothing."""
     try:
         found = lane._load(runner_root() / "runtime" / "capability_index" / (index + ".json"))
-        return tuple(found["tiers"]) if found["index"] == index else ()
+        return found if found["index"] == index else {}
     except (OSError, ValueError, KeyError, TypeError):
-        return ()
+        return {}
+
+
+def _batch_words(found: Mapping[str, Any]) -> str:
+    return "a batch goes with the %s tier only" % definition.tier_name(found, definition.first_tier(found))
+
+
+def tier_words(job: Mapping[str, Any]) -> str:
+    """A job's tier as a person reads it. The job holds its id."""
+    found = _definition(job["index"])
+    return definition.tier_name(found, job["tier"]) if found else job["tier"]
+
+
+def known_tiers(index: str) -> Tuple[str, ...]:
+    """The tiers of an index whose definition this Runner has, by their stored ids. None for an index it does not have."""
+    return tuple(_definition(index).get("tiers") or ())
 
 
 def model_problem(value: Any, sampler: Any) -> Optional[str]:
@@ -138,8 +165,10 @@ def job_problem(job: Mapping[str, Any]) -> Optional[str]:
         return "the capability index runs under the reference_v1 protocol only"
     if job["tier"] not in known_tiers(job["index"]):
         return "this Runner does not know that index or tier"
-    if "batch" in job and job["tier"] != batches.FIRST:
-        return "a batch goes with the quick tier only"
+    if "batch" in job and job["tier"] != definition.first_tier(_definition(job["index"])):
+        return _batch_words(_definition(job["index"]))
+    if "index_sha256" in job and not _SHA.fullmatch(job["index_sha256"]):
+        return "index_sha256 must be the 64 hexadecimal digits of the definition file's SHA-256"
     return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None)
 
 
@@ -167,28 +196,98 @@ def not_carried() -> Optional[str]:
 
 
 def offer_problem(setups: Mapping[str, Mapping[str, Any]], machine: Machine = Machine()) -> Optional[str]:
-    """Why a worker with these setups does not offer the capability index, or None."""
-    return not_carried() or (None if machine.model_fetch or any(SETUP_KEY in setup for setup in setups.values()) else NOT_ALLOWED)
+    """Why a worker with these setups does not offer the capability index, or None. The run fetches its own server and takes none from a setup, so
+    where the pinned build has none for this machine every job would fail."""
+    return not_carried() or llama_cpp_builds.lacks() or (None if machine.model_fetch or any(SETUP_KEY in setup for setup in setups.values()) else NOT_ALLOWED)
 
 
 def runnable() -> Dict[str, Dict[str, Any]]:
-    """The indexes a job can name here, each with its protocol and its tiers in the definition's order.
+    """The indexes a job can name here without being a draft, each with its protocol and its tiers in the definition's order.
 
-    That is the current index and no other: the run asks the index that this copy of Runner defines as its current one,
-    also where the definition file of an older index is still there.
+    That is the current index and the last candidate, whose files never change. No other, also where the definition file of an older index is
+    still there. Without the current one there is none: the run could not be loaded.
     """
+    told: Dict[str, Dict[str, Any]] = {}
+    for name in definition.frozen():
+        try:
+            found = lane._load(runner_root() / files.of(name))
+            tiers = [str(tier) for tier in found["tiers"]]
+            if tiers and (found["index"], found["protocol"]) == (name, PROTOCOL) and not _lacks(found):
+                told[name] = {"protocol": PROTOCOL, "tiers": tiers}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return told if definition.CURRENT in told else {}
+
+
+def _lacks(found: Mapping[str, Any]) -> List[str]:
+    """The panels of an index's tiers that this copy of Runner does not have. What an agent works on is no panel."""
+    return sorted({panel for tier in found["tiers"].values() for name, panel in tier["panels"].items() if not found["components"][name].get("agent") and not batches.is_made(panel)})
+
+
+def draft_problem(name: str) -> Optional[str]:
+    """Why a worker cannot offer this draft, or None. For the person who names it when starting the worker."""
+    if name not in definition.DRAFTS or name == definition.CURRENT:
+        return "%s is no draft of this Runner. It has: %s" % (name, ", ".join(one for one in definition.DRAFTS if one != definition.CURRENT) or "none")
     try:
-        found = lane._load(runner_root() / files.current())
-        tiers = [str(tier) for tier in found["tiers"]]
-        return {definition.CURRENT: {"protocol": PROTOCOL, "tiers": tiers}} if tiers and (found["index"], found["protocol"]) == (definition.CURRENT, PROTOCOL) else {}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
+        found = definition.load(name)
+    except (definition.DefinitionError, OSError, ValueError, KeyError, TypeError):
+        return "this copy of Runner does not carry %s" % name
+    lacks = _lacks(found)
+    return "this copy of Runner lacks questions of %s: %s" % (name, ", ".join(lacks)) if lacks or found["protocol"] != PROTOCOL else None
+
+
+def definitions(run: Any, machine: Machine) -> Dict[str, Dict[str, Any]]:
+    """Every index that a job can name here, by name, as a claim says it: its version, whether it is the default or a draft, its tiers by the
+    ids that a job names and the names that a person reads, and the tier that has batches. All of it is read from the definition.
+
+    A sibling of `indexes`: a Hub from before this reads `indexes` alone, and so never hears of a draft."""
+    told: Dict[str, Dict[str, Any]] = {}
+    for name in (*(name for name in definition.frozen() if name == run.INDEX or name in runnable()), *machine.drafts):
+        try:
+            found = run.DEFINITION if run.DEFINITION["index"] == name else definition.load(name)  # what the run has in memory is what it would ask
+        except (definition.DefinitionError, OSError, ValueError, KeyError, TypeError):
+            continue  # gone since the worker was started: not offered
+        first = definition.first_tier(found)
+        told[name] = {"sha256": found["sha256"], "protocol": found["protocol"], "state": found["state"], "default": name == definition.CURRENT, "draft": name in machine.drafts,
+                      "tiers": [{"id": tier, **({"name": one["name"]} if one.get("name") else {})} for tier, one in found["tiers"].items()],
+                      "first_tier": first, "batches": _most_batches({tier: one["panels"] for tier, one in found["tiers"].items()}, found)}
+    return told
+
+
+def definition_for(job: Mapping[str, Any], run: Any, machine: Machine) -> Mapping[str, Any]:
+    """The definition that a job names, read once and checked, or a refusal. Fixed words, as for a built-in model that is another file.
+    What is returned is what the run has to work by: a draft's file can change, so nothing after this may read it again.
+
+    A job without `index_sha256`, from a Hub that does not send it, is held to the rule from before: an index whose file never changes, by its name."""
+    named, wanted = job["index"], job.get("index_sha256")
+    if named != run.INDEX and named not in definition.frozen():
+        if named not in definition.DRAFTS:
+            raise lane.HarnessError("this Runner's index run asks %s under %s, and no other index" % (run.INDEX, run.PROTOCOL))
+        if named not in machine.drafts:  # given back, not failed: its owner can start the worker with it, and what was asked is kept
+            raise lane.HarnessError("not started: this worker was not started with --offer-draft %s" % named)
+        if wanted is None:  # a draft changes under one name
+            raise lane.HarnessError("a job for a draft of the index must name its version, and this one does not")
+    try:
+        found = run.DEFINITION if named == run.INDEX else definition.load(named)
+    except (definition.DefinitionError, OSError, ValueError, KeyError, TypeError):
+        raise lane.HarnessError("this copy of Runner does not carry %s" % named) from None
+    _hold_to(job, found)
+    return found
+
+
+def _hold_to(job: Mapping[str, Any], found: Mapping[str, Any]) -> None:
+    if job.get("index_sha256") not in (None, found["sha256"]):
+        raise lane.HarnessError("this Runner's %s is another version than the job names" % job["index"])
 
 
 def most_batches(run: Any) -> int:
-    """The highest batch of the quick tier that this copy of Runner can ask. Some benchmarks have fewer than others."""
-    made = batches.plan(run.TIERS, run.DEFINITION.get("batches"))
-    return max((number for name in run.TIERS[batches.FIRST] if name in made
+    """The highest batch of the first tier that this copy of Runner can ask. Some benchmarks have fewer than others."""
+    return _most_batches(run.TIERS, run.DEFINITION)
+
+
+def _most_batches(tiers: Mapping[str, Mapping[str, str]], found: Mapping[str, Any]) -> int:
+    made = batches.plan(tiers, found.get("batches"))
+    return max((number for name in tiers[definition.first_tier(found)] if name in made
                 for number in range(1, len(made[name]["batches"]) + 1) if batches.is_made(batches.panel_of(made[name], number))), default=0)
 
 
@@ -270,6 +369,9 @@ def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine
     can keep the job, where otherwise the run would take its hours and the report be refused when it is sent. A run
     that cannot be loaded writes no report: then no index is named, and no job fits.
 
+    `definitions` names every index with its version, drafts too where the worker was started with one. A claim that has it takes a job
+    with `index_sha256`, and refuses one whose version is another. `indexes` has those of them that are no draft.
+
     `options` says which of the newer fields of a job this worker takes. A Runner from before them sends none, and a Hub
     must hand it no job that has one: it would refuse the job as one outside its vocabulary.
     """
@@ -278,7 +380,8 @@ def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine
     allowed = {name: dict(setup[SETUP_KEY]) for name, setup in sorted(setups.items()) if SETUP_KEY in setup}
     try:
         run = index_run()
-        return {"capability_index": {"report_format": str(run.VERSION), "indexes": runnable(), "setups": allowed, "options": options(run, machine, ready)}}
+        return {"capability_index": {"report_format": str(run.VERSION), "indexes": runnable(), "setups": allowed, "options": options(run, machine, ready),
+                                     "definitions": definitions(run, machine)}}
     except lane.HarnessError:
         return {"capability_index": {"indexes": {}, "setups": allowed}}
 
@@ -342,10 +445,13 @@ def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, ch
     names its model, `setup` is what `fetched_setup` made of it.
     """
     model = {**setup["model"], "sampler": job["sampler"]}
-    words = ["run", "--model", str(folder / "index-model.json"), "--tier", job["tier"], "--hours", repr(hours_of(job["limits"]["component_wall_seconds"])),
-             "--output", str(folder / "index"), "--files", str(files_folder(folder.parent, machine))]
+    # A job holds the tier's id. The line says it in the one form that can mean no other tier: in every candidate that is --tier and the id.
+    words = ["run", "--model", str(folder / "index-model.json"), *definition.tier_arguments(index_run().DEFINITION, job["tier"]), "--hours", repr(hours_of(job["limits"]["component_wall_seconds"])),
+             "--unattended", "--output", str(folder / "index"), "--files", str(files_folder(folder.parent, machine))]
     for option in ("batch", "slots"):
         words += ["--" + option, str(job[option])] if option in job else []
+    # A job names its index. The line does too where that index goes on from another one: there a tier's word alone can be refused as unclear.
+    words += ["--index", index_run().INDEX] if index_run().DEFINITION.get("succeeds") else []
     return words + (["--cards", chosen_cards] if chosen_cards else []), model
 
 
@@ -414,19 +520,60 @@ class _Lines(io.TextIOBase):
         self.rest = ""
 
 
+class OutOfRoom(lane.HarnessError):
+    """The run has answers, and stopped where the memory estimate had no room for the next start. The same job continues in its folder.
+    `asked`: whether this attempt counts as one. It does not where it asked nothing and only found that there is still no room."""
+
+    def __init__(self, words: str, asked: bool) -> None:
+        super().__init__(words)
+        self.asked = asked
+
+
+def _attempts(runs: Path) -> int:
+    """How often a benchmark was asked in this folder. A record that cannot be read counts as none."""
+    count = 0
+    for path in runs.glob("**/run.json"):
+        with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
+            count += len(lane._load(path).get("attempts") or [])
+    return count
+
+
+STOPPED = "stopped.json"  # in the job's folder: why its last attempt here started nothing more, for whoever takes the job up again
+
+
+def earlier_ending(folder: Path) -> Optional[str]:
+    """For the line that says that a job is taken up again: what memory had to do with how it ended here before. One of four, which are four events: it was
+    not attempted; it had begun and nothing more was started; it was not known whether there was room; or the memory guard ended a benchmark while it was being asked. None where it was none of them."""
+    for name in ("failed.json", STOPPED):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, lane.HarnessError):
+            reason = lane._load(folder / name)["reason"]
+            if reason.startswith((index_run().OVER_BUDGET, index_run().STOPPED_OVER_BUDGET, index_run().UNAVAILABLE)):
+                return reason
+    for path in sorted((folder / "index" / "runs").glob("*/report.json")):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, lane.HarnessError):
+            index, guard = index_run(), "memory_pressure_critical"
+            if index.last_outcome(lane._load(path)) == guard:
+                return "%s %s" % (index.COMPONENTS[path.parent.name]["name"], index.ENDINGS[guard])
+    return None
+
+
 class Progress:
     """How far an index run is, taken from the lines it prints and passed on as they are. `now` goes with the heartbeats.
 
     A benchmark that asks again what ran out of room begins a new count, of the questions that it asks again. Then `now` also says which asking
     it is and under which limit: the lane says when one begins, and the limits are those in its own record of the benchmark, in `runs`.
     Before the first benchmark `now` is a stage: `preparing`, or what is being fetched and how much of it is there (`fetching`).
+    So it is while a run looks at the memory and measures how many questions at once are fastest: that comes before a benchmark's first question,
+    takes minutes, and is no part of the benchmark's own time, by which a Hub says how long a run has left.
     """
     _BENCHMARK = re.compile(r"\[(\d+) of (\d+)\] (.+), ([a-z0-9][a-z0-9._-]*)")
     _ANSWERED = re.compile(r"\s*(\d+) of (\d+) items answered")
+    _SETTING_UP = re.compile(r"\s*(?:looking at the free memory (?:for \d+ seconds|again).*|measuring how many at once this server writes fastest: .*|waiting, at most \d+ minutes: it was begun with .*)")
     _LIMIT = re.compile(r"\s*reply limit (\d+): (\d+) of \d+ items(?:, \d+ at once)?")
 
     def __init__(self, say: Callable[[str], None], runs: Optional[Path] = None) -> None:
         self.say, self.runs = say, runs
+        self.aside: Optional[Dict[str, Any]] = None  # the benchmark that a run sets itself up for
         self.now: Optional[Dict[str, Any]] = {"stage": "preparing"}
 
     def fetching(self, stage: Optional[str], there: int, whole: int) -> None:
@@ -439,6 +586,14 @@ class Progress:
         self.say(line)
 
     def _hear(self, line: str) -> None:
+        if self._SETTING_UP.fullmatch(line):
+            if self.now and "component" in self.now:
+                self.aside, self.now = self.now, {"stage": "preparing"}
+            return
+        if self.aside and (line.strip() == "loading the model" or self._ANSWERED.fullmatch(line) or self._LIMIT.fullmatch(line)):
+            self.now = self.aside
+        if self.aside and self.now is self.aside or line.startswith("["):
+            self.aside = None
         begins, answered, limit = self._BENCHMARK.fullmatch(line), self._ANSWERED.fullmatch(line), self._LIMIT.fullmatch(line)
         if begins:
             self.now = None  # the last benchmark's numbers are not this one's
@@ -472,8 +627,9 @@ def _fixed(sentence: str, otherwise: str, known: Iterable[Tuple[str, str]] = ())
 LEFT_OUT = "a local detail was left out here, and the sentence with it"
 _FIELDS = frozenset("""index tier protocol version written commit runtime component components components_counted components_missing diagnostics category name label file
     model_file panel panels harness benchmark unit floor_is regraded_by source repository revision provider accelerator system machine os chip python driver_version cards
-    processor tier_also_has tier_leaves_out projection_lacks interval_from scoring_version items regrade_once_differed""".split())
-_CODES = frozenset("""state outcome known_from ran_on because counts_as sandbox model_code thinking sent resolves_to chosen_by stopped_by re_asks re_asks_why
+    processor tier_also_has tier_leaves_out projection_lacks interval_from scoring_version items regrade_once_differed
+    level levels value build k v clock chains against kind passed_by_question passed_by_question_because""".split())
+_CODES = frozenset("""state outcome known_from ran_on because counts_as sandbox model_code thinking sent resolves_to chosen_by measured_by stopped_by re_asks re_asks_why
     re_asks_checked reason caveat says_below""".split())  # one word of a program's. More than one word is a reason
 _REASONS = frozenset(("problem", "regrade", "regrade_problem", "left_out"))
 _OWN_SENTENCES = frozenset("""why_not_counted words remarks read_before not_measured not_in_this_run beside holds unfinished diagnostics_unfinished cut_off_much thinking_much
@@ -538,6 +694,20 @@ def _reason(text: str, names: Iterable[str]) -> str:
     return (begins.group(0) if begins else "") + _fixed(text, LEFT_OUT, _ABOUT)
 
 
+def is_a_pinned_link(text: str) -> bool:
+    """Whether this is a file of a Hugging Face repository at a full commit, and nothing more: the only link that a sampler may quote."""
+    return bool(_SOURCE.fullmatch(text))
+
+
+def is_a_repository(text: str) -> bool:
+    return bool(_REPOSITORY.fullmatch(text))
+
+
+def is_a_field(key: str) -> bool:
+    """Whether a value under this name is read by a program, and is no sentence for a person."""
+    return key in _FIELDS or key in _CODES or key.endswith("sha256")
+
+
 def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[Optional[str]] = ()) -> Any:
     """The report as it may leave this machine: no path, no account's name and no machine's name in any reason that another program gave.
 
@@ -587,6 +757,13 @@ def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[O
     return sendable(value, "")
 
 
+def for_the_hub(report: Mapping[str, Any]) -> Dict[str, Any]:
+    """An index report as it is sent. The Hub's queue takes a report of any kind only with `publishable: false`, its mark for what is none of its older, verified result
+    bundles, and refuses every other one with HTTP 400. So the mark is put on here, on the way out. The report itself does not have it, because there it says nothing true:
+    who can see a run that is sent is the Hub's own rule, as WORKER_NOTICE and DELIVER_NOTICE say. It can go when no Hub asks for it any more."""
+    return {**report, "publishable": False}
+
+
 def local_folders(folder: Path, setup: Mapping[str, Any], machine: Machine = Machine()) -> List[Path]:
     """The folders of this machine that a report's reasons can name, for the accounts in them: the home folder, the jobs, what the run fetches, this checkout,
     the harnesses, and where the model file is. A model file can be a link, as in Hugging Face's cache, and the run names the file it leads to."""
@@ -633,10 +810,26 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
     before = left_running(record, key)
     if before and not cleanup_hold.cleared(folder, record):  # Runner was killed after the run noted it and before the worker was held
         raise _unconfirmed(before, key)
-    if (job["index"], job["protocol"]) != (index.INDEX, index.PROTOCOL):
+    found = definition_for(job, index, machine)  # before anything is fetched or prepared
+    with index.working_by(found) if found is not index.DEFINITION else contextlib.nullcontext():
+        return _run(job, folder, setup, say, machine, index, before)
+
+
+def _run(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]], say: Callable[[str], None], machine: Machine, index: Any,
+         before: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+    """`run`, with the index run working by the definition that the job names."""
+    record, key = folder / "index" / "index-run.json", index.UNSETTLED
+    _hold_to(job, index.DEFINITION)  # what is active now, whatever put it there
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):  # and what this job's folder was begun under, where a run has written it down
+        begun = lane._load(record)["setup"]["definition"]
+        if begun["index"] == job["index"]:
+            _hold_to(job, begun)
+    if job["protocol"] != index.PROTOCOL:
         raise lane.HarnessError("this Runner's index run asks %s under %s, and no other index" % (index.INDEX, index.PROTOCOL))
     if job["tier"] not in index.TIERS:
         raise lane.HarnessError("this Runner's %s has no tier with that name" % index.INDEX)
+    if "batch" in job and job["tier"] != definition.first_tier(index.DEFINITION):
+        raise lane.HarnessError(_batch_words(index.DEFINITION))
     if "batch" in job and job["batch"] > most_batches(index):
         raise lane.HarnessError("this Runner's %s has batches 1 to %d and no other" % (index.INDEX, most_batches(index)))
     known: List[Tuple[str, str]] = []
@@ -646,6 +839,7 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
                  ("%s is not the pinned file" % setup["model"]["file"], "the fetched model file is not the one its sha256 names")]
     words, model = arguments(job, setup, folder, cards(), machine)
     write_json_atomic(str(folder / "index-model.json"), model)
+    asked = _attempts(folder / "index" / "runs")
     out, err = _Lines(say, listen_for=index.NOTHING_ELSE), _Lines(say, refusals=True, listen_for=index.NOTHING_ELSE)
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), index.watched(getattr(say, "fetching", lambda stage, there, whole: None)):
@@ -671,6 +865,12 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
         raise InterruptedError
     if err.refusal is not None and err.refusal.startswith(getattr(index, "STAYED_BUSY", "\0")):  # it could not even prepare beside another run
         raise lane.HarnessError("not started: this machine stayed busy with another benchmark or model server")
+    if err.refusal is not None and err.refusal.startswith(getattr(index, "OVER_BUDGET", "\0")):  # what this machine could give at that moment, and no word on the model
+        raise lane.HarnessError(err.refusal)  # the Hub gets what stands before the colon
+    if err.refusal is not None and err.refusal.startswith(getattr(index, "STOPPED_OVER_BUDGET", "\0")):
+        raise OutOfRoom(err.refusal, _attempts(folder / "index" / "runs") != asked)
+    if err.refusal is not None and err.refusal.startswith(getattr(index, "UNAVAILABLE", "\0")):
+        raise OutOfRoom(err.refusal, True)  # it counts as an attempt: a figure that never comes would otherwise be waited for without end
     if err.refusal is not None:
         raise lane.HarnessError("%s: %s" % (_fixed(err.refusal, "the capability index run could not start", known), err.refusal))
     try:

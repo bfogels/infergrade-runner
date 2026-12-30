@@ -3,6 +3,7 @@
 Bundles come from the real capabilities._write_ifeval_capability_run_artifact with synthetic strict/loose
 result files and a matching summary (ifeval_writer_fixture); no evaluator or model runs.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import shutil
 import sys

@@ -2,6 +2,7 @@
 
 test_public_harness_livecodebench_real.py runs the real EvalScope on programs that the test wrote.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import argparse
 import collections
 import contextlib
@@ -119,7 +120,7 @@ class AllowedTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(lane.HarnessError) as refused:
                 lane.run(request(name), self.work / name, self.work / "cache")
             said = str(refused.exception)
-            for words in ("is graded by running code that the model wrote", '"model_code": "runs_in_a_sandbox"', "without network", "It runs nowhere else", "docs/livecodebench.md"):
+            for words in ("is graded by running code that the model wrote", '"model_code": "runs_in_a_sandbox"', "without network", "It runs nowhere else", "runtime/public_harness/livecodebench.md"):
                 self.assertIn(words, said)
             self.assertNotIn("runs_on_this_machine", said)  # what is refused is not offered
             self.assertFalse((self.work / name / "run.json").exists())
@@ -362,9 +363,10 @@ class LogTests(unittest.TestCase):
         self.assertEqual({name: value for name, value in said.items() if isinstance(value, bool)},
                          {"own_grade_protected": False, "other_grades_protected": True, "one_sandbox_per_problem": True, "independently_checked": False})
         self.assertEqual((said["open_points"], said["closed_points"]), ([lcb.OWN_GRADE, lcb.UNCHECKED], [lcb.OTHER_GRADES]))
-        for words in ("can pass its own problem without solving it", "inside the process that holds the expected outputs"):
+        for words in ("could in principle pass its problem without solving it", "inside the process that holds the expected outputs"):
             self.assertIn(words, lcb.OWN_GRADE)
-        self.assertIn("Do not use these grades as a trusted public score", lcb.UNCHECKED)
+        self.assertIn("not been checked by an independent regrade", lcb.UNCHECKED)
+        self.assertNotIn("Do not use", lcb.UNCHECKED)  # a mark beside the score, which stays public
         # Other panels' reports keep their exact fields.
         self.assertEqual((lcb.integrity({}), lcb.integrity({"model_code": "elsewhere"})), ({}, {}))
         # The lane puts it into the report and into a regrade's result, and prints it after a run.

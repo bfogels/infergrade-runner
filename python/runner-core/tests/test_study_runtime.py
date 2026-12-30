@@ -1,6 +1,7 @@
 """Runtime binding for private study verification (v2, explicitly selected). Synthetic bundles only:
 fixture runtime files are never executed; no inference, network or real data."""
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import json
 import os
 import shutil

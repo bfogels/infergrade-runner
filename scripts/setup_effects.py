@@ -12,7 +12,7 @@ continues a stopped run.
 Nothing here writes a prompt, reads a reply or grades. Which runs may be compared, the interval of a difference and
 every statement about it are the lane's own (public_harness_compare, paired_difference, exact_margin, unit_margin).
 This command pairs the runs by panel, adds up the questions and says the result in words.
-See docs/setup_effects.md.
+See docs/comparing-setups.md.
 """
 
 from __future__ import annotations
@@ -714,6 +714,7 @@ def run(args: argparse.Namespace) -> int:
     cards = ",".join(sorted(set((args.cards or "0").replace(" ", "").split(",")))) if kind == "cuda" else None
     output = Path(args.output or "effects-runs/%s" % setups[0]["name"]).resolve()
     files = Path(args.files).resolve() if args.files else output.parent / "files"
+    index.refuse_another_server(output, kind, args.server_binary, "effects-run.json")
     output.mkdir(parents=True, exist_ok=True)
     say("setup effects: %s against %s, %d panels, %s -> %s" % (", ".join(one["name"] for one in setups[1:]), setups[0]["name"], len(panels), kind, output))
     cache = index.cache_for(cards, False)
@@ -729,7 +730,7 @@ def run(args: argparse.Namespace) -> int:
         if one["sha256"] == setups[0]["sha256"] and one[kv_cache.FIELD] == setups[0][kv_cache.FIELD]:
             raise EffectsError("%s is the reference's own file with the reference's settings" % one["name"])
     setup = {"reference": setups[0]["name"], "reference_sha256": setups[0]["sha256"], "protocol": PROTOCOL, "reply_limit": args.reply_limit, "slots": slots, "cards": cards,
-             "hours": args.hours, "server_sha256": found["server_sha256"], "runtime": found["runtime"], "names_cache_types": bool(args.kv_cache), "panels": panels,
+             "hours": args.hours, "server_sha256": found["server_sha256"], **index.libraries_in(found), "runtime": found["runtime"], "names_cache_types": bool(args.kv_cache), "panels": panels,
              "setups": {one["name"]: {"sha256": one["sha256"], kv_cache.FIELD: one[kv_cache.FIELD]} for one in setups}, "commit": index.commit()}
     sizes = {one["name"]: Path(one["path"]).stat().st_size for one in setups}  # what a smaller file saves: the trade a reader is making
     # Who made each file, where the caller says so: `--source model-q4_k_m=owner/repo`. A local file names no repository itself, and its name is no evidence.
@@ -742,8 +743,11 @@ def run(args: argparse.Namespace) -> int:
         changed = [key.replace("_", " ") for key in ("reference", "reference_sha256", "reply_limit", "slots", "cards", "hours", "server_sha256", "names_cache_types")
                    if before.get(key) != setup[key]]
         changed += ["the file or cache of %s" % name for name, one in setup["setups"].items() if before["setups"].get(name) not in (None, one)]
+        other = index.another_server([before], found)
+        changed += ["llama-server"] if other and not any(name.startswith("server") for name in changed) else []
         if changed:
-            raise EffectsError("%s holds a run with another setup (%s). Choose another --output, or the same options as before" % (output, ", ".join(changed)))
+            raise EffectsError("%s holds a run with another setup (%s). Choose another --output, or the same options as before%s" % (output, ", ".join(changed), ". " + other if other else ""))
+        setup["runtime"] = before.get("runtime", setup["runtime"])  # the name that the folder has for this very server
         setup["panels"] = list(dict.fromkeys([*before["panels"], *panels]))
         setup["sources"] = {**(before.get("sources") or {}), **setup["sources"]}  # no part of what makes a folder the same setup: the files' sha256 are
         setup["setups"] = {**before["setups"], **setup["setups"]}
@@ -754,7 +758,7 @@ def run(args: argparse.Namespace) -> int:
             count += 1
             say("[%d of %d] %s, %s" % (count, len(setups) * len(panels), one["name"], panel))
             folder = output / "runs" / one["name"] / panel
-            note = index.run_component(folder, request_for(panel, one, found, kind, slots, args.reply_limit, args.hours), cards, say, cache)
+            note = index.run_component(folder, request_for(panel, one, found, kind, slots, args.reply_limit, args.hours), cards, say, cache, clear=index.not_watched)
             notes.setdefault(one["name"], {})[panel] = note
             write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
             if note.get("outcome") in ("interrupted", "killed"):

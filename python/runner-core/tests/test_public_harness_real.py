@@ -6,6 +6,7 @@ Opt-in because it needs the prepared harnesses (1.2 GB):
   INFERGRADE_TEST_PUBLIC_HARNESS=1 python3 -m unittest test_public_harness_real
 No model runs, so no score here says anything about a model.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import hashlib
 import importlib.util
 import json

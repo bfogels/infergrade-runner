@@ -4,7 +4,7 @@ EvalScope writes the prompt, takes the code out of the reply and runs it with it
 test runner. There is no prompt, parser or scorer here. That runner executes the model's code in the harness's
 own processes, behind the benchmark's own guard, which is no sandbox. So the harness only ever gets a model's
 program inside a sandbox (public_harness_sandbox.py), there is no other way through the lane, and a request has to
-say in a field of its own that the code may run there. See docs/livecodebench.md.
+say in a field of its own that the code may run there. See runtime/public_harness/livecodebench.md.
 """
 from __future__ import annotations
 
@@ -75,10 +75,10 @@ PARTS = (
 # What a run's report says about how far its grades can be trusted. The benchmark's test runner executes a program
 # inside the process that holds the expected outputs and decides the result (EvalScope 1.16.0, live_code_bench:
 # testing_util.py compile_code and grade_stdio, evaluate_utils.py _temp_run). No sandbox around it changes that.
-OWN_GRADE = ("A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process "
-             "that holds the expected outputs and records the result.")
+OWN_GRADE = ("The benchmark's own test runner executes a program inside the process that holds the expected outputs and records the result, "
+             "so a program could in principle pass its problem without solving it.")
 OTHER_GRADES = "Each problem's program is tested in a sandbox of its own, so it cannot read or change another problem's tests, program or grade."
-UNCHECKED = "Nobody independent has checked this arrangement. Do not use these grades as a trusted public score."
+UNCHECKED = "The grades have not been checked by an independent regrade: do not rest a decision on them alone."
 
 
 def integrity(settings: Mapping[str, Any]) -> Dict[str, Any]:
@@ -121,7 +121,7 @@ def request_problem(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Opt
     if request.get(FIELD) != IN_A_SANDBOX:
         return ("%s is graded by running code that the model wrote, so the request has to say that it may run. \"%s\": \"%s\" tests it "
                 "without network and with one folder to write in, in macOS's own sandbox or in a container on Linux. It runs nowhere else. "
-                "See docs/livecodebench.md" % (panel["panel_id"], FIELD, IN_A_SANDBOX))
+                "See runtime/public_harness/livecodebench.md" % (panel["panel_id"], FIELD, IN_A_SANDBOX))
     return None
 
 

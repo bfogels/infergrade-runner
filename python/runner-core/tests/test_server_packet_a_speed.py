@@ -3,6 +3,7 @@
 test_server_packet_a builds its reports from the packet's own list of fields, so it cannot show
 that the two have drifted apart. Here only the model server and the load generator are stand-ins.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import io
 import json

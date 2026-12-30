@@ -8,7 +8,6 @@ Runs bounded stages with pinned files and stops at the first failure, keeping wh
 The same command again continues after an interruption or a fixed problem. The archive
 holds reports, digests and a hardware summary. Questions, replies, logs, paths, host name
 and GPU serial numbers stay in the output folder on this machine.
-See docs/server_packet_a.md.
 """
 
 from __future__ import annotations
@@ -34,7 +33,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python/runner-core/src"))
-from infergrade import endpoint_performance as perf  # noqa: E402
+from infergrade import endpoint_performance as perf, llama_cpp_builds  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade.atomic_json import write_json_atomic  # noqa: E402
 from infergrade.process_locks import file_lock  # noqa: E402
@@ -42,7 +41,7 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # Keep the original source API while the package owns all offline verdicts.
 from infergrade.packet_a_verifier import (  # noqa: E402,F401
     card_readings, provenance, compare, evidence,
-    PACKET_VERSION, RUNTIMES, MODEL, LIMITS, SHARED_FIELDS, PANEL_FIELDS, SPEED_FIELDS,
+    PACKET_VERSION, BUILD, RUNTIMES, MODEL, LIMITS, SHARED_FIELDS, PANEL_FIELDS, SPEED_FIELDS,
     HARDWARE_FIELDS, REHEARSAL, STAGES, ACTIVE, CAPS, HEARTBEAT, CLOCK_ROUNDING, PacketError,
     _asset_bytes, server_request, check_load, panel_limits, _asked_server, _server_problem, _same,
     _positive, _valid_speed_measurements, _gpu_problem, _hardware_problem, _cards_problem,
@@ -169,8 +168,7 @@ def download(url: str, target: Path, sha256: str, size: int, deadline: float) ->
 
 
 def _runtime_archive(accelerator: str) -> Mapping[str, Any]:
-    releases = json.loads((ROOT / "runtime/llama_cpp_native_releases.json").read_text())["runtimes"]
-    return next(entry["archive"] for entry in releases if entry["runtime_id"] == RUNTIMES[accelerator])
+    return llama_cpp_builds.archive(accelerator, BUILD)
 
 
 def _files_present(work: Path, accelerator: str) -> bool:

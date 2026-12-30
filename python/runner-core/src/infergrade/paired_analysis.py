@@ -2,8 +2,7 @@
 
 Lab tooling only. Pure functions: no file or archive reading, no CLI, no
 network, no exported schema. Both result dictionaries are local, experimental
-records outside the Runner contract. See ``docs/paired_analysis.md`` for the method,
-the decision rules and how to feed private records.
+records outside the Runner contract.
 
 Three measures are kept separate and never folded into one number:
 
@@ -42,7 +41,7 @@ OUTCOMES = (
     "unresolved",
 )
 
-# Proposed policy values (see docs/paired_analysis.md); pending simulation.
+# Proposed policy values; pending simulation.
 MIN_ITEMS = 100
 MARGIN_SAMPLE_FACTOR = 3.0  # with margin m (fraction), insufficient below n = 3 / m
 LOW_DISCORDANCE = 5  # below this many discordant items the interval is widened

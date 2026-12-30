@@ -10,7 +10,6 @@ benchmarks, one step after the other, within 10 hours. A failed step does not st
 The same command again continues and keeps every finished step. The archive is written after
 every step. It holds reports, digests and a hardware summary. Questions, replies, logs, paths,
 host name and GPU serial numbers stay in the output folder on this machine.
-See docs/server_packet_b.md.
 """
 
 from __future__ import annotations
@@ -308,8 +307,7 @@ def cards_problem(name: str, accelerator: str) -> Optional[str]:
 
 
 def runtime_for(accelerator: str) -> Dict[str, Any]:
-    releases = json.loads((ROOT / "runtime/llama_cpp_native_releases.json").read_text())["runtimes"]
-    return next(entry for entry in releases if entry["runtime_id"] == first.RUNTIMES[accelerator])
+    return {"runtime_id": first.RUNTIMES[accelerator], "archive": first._runtime_archive(accelerator)}
 
 
 def _model_sizes(accelerator: str, steps: Sequence[str]) -> Dict[str, int]:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan a comparison of several setups before their runs, then judge the runs by that plan. Experimental. See docs/planned_comparison.md.
+"""Plan a comparison of several setups before their runs, then judge the runs by that plan. Experimental. See docs/comparing-setups.md.
 
 It asks no model and grades nothing. It reads finished and regraded run folders of the public-harness lane.
 """

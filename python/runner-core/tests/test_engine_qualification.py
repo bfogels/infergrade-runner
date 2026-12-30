@@ -3,6 +3,7 @@
 No model runs. Speed and graded answers are invented here, except in the opt-in tests, which
 use the real AIPerf and Inspect (INFERGRADE_TEST_PUBLIC_HARNESS=1) against the stand-in server.
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
 import io
@@ -11,10 +12,8 @@ import math
 import os
 from pathlib import Path
 import random
-import re
 import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -27,6 +26,7 @@ from infergrade import engine_qualification as gate
 from infergrade import public_harness as lane
 import test_public_harness_compare as compare_tests
 from test_public_harness import FAKE_SERVER
+import own_python
 
 ON_GPU = ["CPU_Mapped model 20", "MTL0_Mapped model 1000", "MTL0 KV 100", "MTL0 compute 80", "CPU compute 10"]
 GOOD = {"thinks": "if_asked", "renders": "whole", "buffers": ON_GPU, "gpu": "MTL0 (Test GPU)"}
@@ -127,7 +127,7 @@ class GateCase(unittest.TestCase):
         folder = self.work / name
         folder.mkdir()
         binary = folder / "llama-server"
-        binary.write_text("#!%s\n" % sys.executable + FAKE_SERVER.read_text())
+        binary.write_text("#!%s\n" % own_python.LINE + FAKE_SERVER.read_text())
         binary.chmod(0o755)
         (folder / "libllama.so").write_text(name)
         (folder / "build.json").write_text(json.dumps({"build": "b1-%s" % name, **behavior}))
@@ -674,18 +674,18 @@ class SpeedTests(unittest.TestCase):
             self.assertEqual(gate._same_streamed({**row, **change}, own), same, change)
 
     def test_the_documented_chances_are_what_two_looks_give(self):
-        table = (Path(gate.__file__).resolve().parents[4] / "docs/engine_qualification.md").read_text()
-        rows = {int(row[0]): [int(cell) / 100 for cell in row[1:4]] for row in re.findall(r"(?m)^\| (\d)% \| (\d+)% \| (\d+)% \| (\d+)% \| [\d.]+% \|$", table)}
-        self.assertEqual(sorted(rows), [2, 3, 4, 5, 8])
+        # Spread between pairs in %: a good build passes after six pairs, or after up to twelve; one exactly 5% slower at one
+        # thing passes; and the real slowdown in % that twelve pairs reject 4 times in 5.
+        rows = {2: (0.99, 1.00, 0.04, 6.9), 3: (0.69, 1.00, 0.04, 7.8), 4: (0.30, 0.92, 0.03, 8.8), 5: (0.12, 0.66, 0.02, 9.8), 8: (0.01, 0.12, 0.01, 12.7)}
         rng, limit, runs = random.Random(1), 1 + gate.RULES["speed_tolerance"], 1500
-        for spread, (first, ever, slow) in rows.items():
+        for spread, (first, ever, slow, rejected) in rows.items():
             good = [two_looks(rng, spread / 100, (1.0, 1.0, 1.0)) for _ in range(runs)]
             bad = [two_looks(rng, spread / 100, (limit, 1.0, 1.0)) for _ in range(runs)]
             self.assertAlmostEqual(sum(one == ("pass", 6) for one in good) / runs, first, delta=0.05, msg=spread)
             self.assertAlmostEqual(sum(one[0] == "pass" for one in good) / runs, ever, delta=0.05, msg=spread)
             self.assertAlmostEqual(sum(one[0] == "pass" for one in bad) / runs, slow, delta=0.02, msg=spread)
             self.assertLess(slow, 0.051)
-            self.assertIn("| %.1f%% |" % (100 * (gate.rejected_from(spread / 100, *gate.RULES["speed_looks"][1]) - 1)), table)
+            self.assertAlmostEqual(100 * (gate.rejected_from(spread / 100, *gate.RULES["speed_looks"][1]) - 1), rejected, delta=0.051)
         for pairs, threshold in gate.RULES["speed_looks"]:
             self.assertAlmostEqual(gate.chance_above(threshold, pairs, 0), 0.025, delta=0.0005)
 

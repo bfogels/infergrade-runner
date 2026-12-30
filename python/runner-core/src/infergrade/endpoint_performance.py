@@ -3,7 +3,7 @@
 Runner starts or attaches to the server, runs unmodified NVIDIA AIPerf at each load
 level, and accounts for every scheduled request. The same session handling as the
 public benchmark lane. Results stay local and feed no score or recommendation.
-See docs/endpoint_performance.md.
+See docs/speed-and-capacity.md.
 """
 
 from __future__ import annotations

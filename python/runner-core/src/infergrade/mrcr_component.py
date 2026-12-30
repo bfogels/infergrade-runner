@@ -1,7 +1,7 @@
 """MRCR in the component workflow, one bin of OpenAI's dataset at a time. No queue, publication or index admission.
 
 The draft rules do not say yet which lengths and needle counts count: open question `mrcr_panel`. So every pinned bin can
-be planned and read back, none is called the component's own, and nothing here combines bins. See docs/mrcr.md.
+be planned and read back, none is called the component's own, and nothing here combines bins. See runtime/public_harness/mrcr/README.md.
 """
 from __future__ import annotations
 

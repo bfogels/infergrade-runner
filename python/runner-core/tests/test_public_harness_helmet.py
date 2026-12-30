@@ -4,6 +4,7 @@ Every case in `Cases` runs against a stand-in for `eval.py`. To run them against
   infergrade helmet-rag prepare
   INFERGRADE_TEST_HELMET=1 python3 -m unittest test_public_harness_helmet
 """
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import copy
 import hashlib
 import http.server

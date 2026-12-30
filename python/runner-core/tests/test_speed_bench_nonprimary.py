@@ -3,6 +3,7 @@
 Synthetic controls only, reusing the test_speed_bench fixtures: no model, runtime, network or install.
 """
 
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import os
 import sys
 import tempfile
