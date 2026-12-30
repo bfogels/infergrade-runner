@@ -58,7 +58,7 @@
       "schemas/settings_rule/v1/listed_models.json"
     ],
     "sha256": {
-      "schemas/settings_rule/v1/settings_rule.py": "fa1d8579981a43836c0021bc88e03fddfb11fed34ca0d758908034450ac4d7a9",
+      "schemas/settings_rule/v1/settings_rule.py": "6df173ce8f31ec9f229f7b36e3d27a62f9dfe8de606021a69d303da9cf2846fd",
       "schemas/settings_rule/v1/vectors.schema.json": "1a0c0abe091310c5de61c75926bf235d62ce6c75f9a0b2d39cb5782258eb0237",
       "schemas/settings_rule/v1/outcomes.json": "bfd63d527e22ea37698e1f82fa92453ac51526bfe9583a1c6273421702e8c9db",
       "schemas/settings_rule/v1/hostile.json": "0e1b765a8e2eda72d0badad32ad5027e7dc2001eee448bd3b9660c4aea0caef4",

@@ -814,7 +814,7 @@ class ContractTests(unittest.TestCase):
                            dict(declared, sha256=dict(declared["sha256"], **{"schemas/settings_rule/v1/other.json": "0" * 64})),
                            dict(declared, module="schemas/settings_rule/v1/rule.py"), dict(declared, module="settings_rule.py"), dict(declared, module_source="scripts/settings_rule.py"),
                            dict(declared, version="v2"), {key: value for key, value in declared.items() if key != "sha256"}, {key: value for key, value in declared.items() if key != "module"},
-                           dict(declared, sha256="fa1d"), dict(declared, vector_files=declared["vector_files"] + declared["vector_files"][:1])):
+                           dict(declared, sha256="0000"), dict(declared, vector_files=declared["vector_files"] + declared["vector_files"][:1])):
                 self.write(root, change)
                 self.refused(root)
             self.write(root, declared)

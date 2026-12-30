@@ -1,7 +1,7 @@
 """The settings rule, v1: the sampler and the level of reasoning that a model file is asked with, read from what its maker publishes.
 
-Experimental, and used by no run: nothing that executes a benchmark imports this module. It is the Runner's side of a contract. The Hub has
-its own implementation, and both must pass the vectors in `schemas/settings_rule/v1/`, which the contract bundle carries.
+Experimental, and used by no run: nothing that executes a benchmark imports this module. It is the Runner's side of a contract. There is
+one implementation: the Hub uses these same reviewed bytes, pinned by digest and checked against the vectors in `schemas/settings_rule/v1/`.
 
 `resolve` is a pure function of documents that its caller fetched at pinned commits. It opens no file, contacts no host and uses the
 standard library only. Nothing that a repository published is rendered, imported or run: a chat template is read as text, and JSON is
