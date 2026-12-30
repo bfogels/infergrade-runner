@@ -11,13 +11,13 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Mapping, Optional, Pattern, Sequence
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Pattern, Sequence
 
 FIELD = "split_manifest"  # in a job's model, in a benchmark request's model and in a report's setup.model, always in the place of the file's sha256
 FORMAT = "infergrade.split_manifest.v1"  # stands in every manifest. Another way to make the digest is another format
 FEWEST, MOST = 2, 32  # a survey of 75 recent repositories had at most 9. 32 parts of 31 GB are the largest model that a job may name (1 TB), in a job of at most 18 KB
 LONGEST_NAME = 200  # characters. A download that is under way adds 21 to its file's name, and most disks end at 255
-_PART = re.compile(r"(.+)-(\d{5})-of-(\d{5})\.gguf", re.ASCII | re.DOTALL)
+_PART = re.compile(r"(.*)-(\d{5})-of-(\d{5})\.gguf", re.ASCII | re.DOTALL)
 _SHA = re.compile(r"[0-9a-f]{64}")
 
 
@@ -61,10 +61,26 @@ def kept_name(model: Mapping[str, Any]) -> str:
     return "%s-%s" % (held["format"].replace("infergrade.", ""), held["sha256"][:32]) if held else str(model.get("sha256"))[:32]
 
 
-def is_a_whole_set(names: Sequence[str]) -> bool:
-    """Whether these links are all the parts of one model, in order: alike up to the part's number, which goes from 1 to how many there are."""
-    found = [_PART.fullmatch(name) for name in names]
-    return bool(found) and [one and one.group(1, 2, 3) for one in found] == [(found[0] and found[0].group(1), "%05d" % number, "%05d" % len(names)) for number in range(1, len(names) + 1)]
+class PartName(NamedTuple):
+    """What the file name of a part says."""
+    stem: str
+    number: int
+    total: int
+
+
+def part_name(name: str) -> Optional[PartName]:
+    """What this file name says as a part's, or None where it is none: also where nothing stands before the number. The one place that decides it, for the rule and for
+    where the parts go, so that whatever the rule takes has a place. `name` is a file's name alone, never a link or a path."""
+    found = _PART.fullmatch(name)
+    return PartName(found.group(1), int(found.group(2)), int(found.group(3))) if found and found.group(1) else None
+
+
+def _certain(name: str) -> PartName:
+    """`part_name` of a file that the rule has taken."""
+    found = part_name(name)
+    if found is None:
+        raise ValueError("%s is no part of a split model" % name)
+    return found
 
 
 def _manifest_problem(manifest: Any, fields: Sequence[str], most_bytes: Optional[int] = None) -> Optional[str]:
@@ -93,7 +109,7 @@ def _manifest_problem(manifest: Any, fields: Sequence[str], most_bytes: Optional
 def problem(manifest: Any, link: Pattern[str], most_bytes: int) -> Optional[str]:
     """Why this is no split model that can be fetched, or None. Word for word the Hub's rule for a job.
 
-    `link` is what the address of one GGUF file at a fixed revision looks like. The same beginning up to the part's number is the same repository, revision, folder and name."""
+    `link` is what the address of one GGUF file at a fixed revision looks like. What stands before the file name is the repository, the revision and the folder, and is the same for all."""
     found = _manifest_problem(manifest, ("url", "sha256", "size_bytes"), most_bytes)
     if found:
         return found
@@ -103,14 +119,16 @@ def problem(manifest: Any, link: Pattern[str], most_bytes: int) -> Optional[str]
             return "the url of each of model.%s.parts must be a Hugging Face link to one GGUF file at a fixed revision: https://huggingface.co/ORG/MODEL/resolve/<40-digit commit>/FILE.gguf" % FIELD
         if len(name_of(part)) > LONGEST_NAME:
             return "the file names of model.%s.parts may have at most %d characters" % (FIELD, LONGEST_NAME)
-    names = [_PART.fullmatch(part["url"]) for part in parts]
-    if all(names) and len({one.group(1, 3) for one in names if one}) == 1:  # one set, so far. What is missing is never taken from another one
-        numbers, total = {int(one.group(2)) for one in names if one}, int(names[0].group(3))  # type: ignore[union-attr]
-        if len(numbers) == len(parts) < total and numbers <= set(range(1, total + 1)):
+        if _PART.fullmatch(name_of(part)) and part_name(name_of(part)) is None:
+            return "each file of model.%s.parts needs a name before its number: NAME-00001-of-%05d.gguf" % (FIELD, len(parts))
+    names = [part_name(name_of(part)) for part in parts]
+    if len({part["url"].rsplit("/", 1)[0] for part in parts}) == 1 and all(names) and len({(one.stem, one.total) for one in names if one}) == 1:  # all of one set
+        numbers, total = [one.number for one in names if one], _certain(name_of(parts[0])).total
+        if numbers == list(range(1, total + 1)):
+            return None
+        if len(set(numbers)) == len(parts) < total and set(numbers) <= set(range(1, total + 1)):  # what is missing is never taken from another set
             return "model.%s.parts is an incomplete split set: %d of its %d files" % (FIELD, len(parts), total)
-    if not is_a_whole_set([part["url"] for part in parts]):
-        return "model.%s.parts must be all the parts of one model, in order and from one folder at one revision: NAME-00001-of-%05d.gguf to NAME-%05d-of-%05d.gguf" % ((FIELD,) + (len(parts),) * 3)
-    return None
+    return "model.%s.parts must be all the parts of one model, in order and from one folder at one revision: NAME-00001-of-%05d.gguf to NAME-%05d-of-%05d.gguf" % ((FIELD,) + (len(parts),) * 3)
 
 
 def request_problem(model: Mapping[str, Any]) -> Optional[str]:
@@ -118,11 +136,12 @@ def request_problem(model: Mapping[str, Any]) -> Optional[str]:
     found = _manifest_problem(model[FIELD], ("sha256", "size_bytes"))
     if found:
         return found
-    named = _PART.fullmatch(Path(model["path"]).name)
-    return None if named and named.group(2, 3) == ("00001", "%05d" % len(model[FIELD]["parts"])) else "model.path must be the first of as many parts as model.%s names" % FIELD
+    named = part_name(Path(model["path"]).name)
+    return None if named and (named.number, named.total) == (1, len(model[FIELD]["parts"])) else "model.path must be the first of as many parts as model.%s names" % FIELD
 
 
 def name_of(part: Mapping[str, Any]) -> str:
+    """The part's file name: what stands behind the last slash of its link."""
     return str(part["url"]).rsplit("/", 1)[1]
 
 
@@ -130,10 +149,10 @@ def first_file(manifest: Mapping[str, Any]) -> str:
     """Where the first part goes, below the folder for models. The set has a folder of its own with the beginning of its split manifest digest in the name, because its
     files cannot be renamed where another model's have the same names."""
     first = name_of(manifest["parts"][0])
-    return "%s-%s/%s" % (_PART.fullmatch(first).group(1)[:150], manifest["sha256"][:12], first)  # type: ignore[union-attr]
+    return "%s-%s/%s" % (_certain(first).stem[:150], manifest["sha256"][:12], first)
 
 
 def beside(first: Path, count: int) -> List[Path]:
     """The paths of all parts, as llama.cpp makes them from the first one's."""
-    stem = _PART.fullmatch(first.name).group(1)  # type: ignore[union-attr]
+    stem = _certain(first.name).stem
     return [first.with_name("%s-%05d-of-%05d.gguf" % (stem, number, count)) for number in range(1, count + 1)]

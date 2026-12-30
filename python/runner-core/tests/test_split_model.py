@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import random
 import shutil
 import tempfile
 import unittest
@@ -97,6 +98,8 @@ class JobRuleTests(unittest.TestCase):
                 ("order", whole([two, one, three]), not_whole % 3), ("gap", whole([one, three]), "model.split_manifest.parts is an incomplete split set: 2 of its 3 files"), ("twice", whole([one, two, two]), not_whole % 3), ("the last is missing", whole([one, two]), "model.split_manifest.parts is an incomplete split set: 2 of its 3 files"),
                 ("repository", moved("example-org/", "other-org/"), not_whole % 3), ("revision", moved(REVISION, "f" * 40), not_whole % 3), ("prefix", moved("Q4_K_M", "Q5_K_M"), not_whole % 3),
                 ("a similar stem", moved("/Big-Model-Q4_K_M", "/big-model-Q4_K_M"), not_whole % 3), ("folder", moved("/Big", "/x/Big"), not_whole % 3), ("no part's name", moved("-00002-of-00003", ""), not_whole % 3),
+                ("only the folder differs, with one stem", moved("/Big-Model", "/Big-Model/Big-Model"), not_whole % 3), ("a stem that only the folder has", split(prefix="Big-Model/"), "each file of model.split_manifest.parts needs a name before its number"),
+                ("no stem", split(prefix=""), "each file of model.split_manifest.parts needs a name before its number: NAME-00001-of-00003.gguf"), ("no stem in one part", moved("/Big-Model-Q4_K_M-", "/-"), "each file of model.split_manifest.parts needs a name"),
                 ("four digits", moved("-00002-", "-0002-"), not_whole % 3), ("another total", moved("of-00003", "of-00004"), not_whole % 3),
                 ("a branch", moved(REVISION, "main"), url), ("another host", moved("huggingface.co", "example.com"), url), ("no text", whole([one, {**two, "url": 5}, three]), url), ("two links", raw([{**one, "url": [one["url"], one["url"]]}, two, three]), url),
                 ("one part", split(BODIES[:1]), count), ("none", raw([]), count), ("no list", raw({"1": one}), count), ("over the cap", split([b"%d" % number for number in range(33)]), count),
@@ -115,6 +118,59 @@ class JobRuleTests(unittest.TestCase):
                 self.assertTrue(str(refusal(model)).startswith(why), refusal(model))
                 with self.assertRaises(jobs.JobError):
                     jobs.validate_job({**{key: value for key, value in JOB.items() if key != "setup"}, "model": model})
+
+
+class RuleAndPlaceTests(unittest.TestCase):
+    """Whatever the rule takes has a place, and every function between the job and the server's command line takes it too."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.place = Path(temporary.name)
+
+    def staged(self, model):
+        """The names of the set's files, by every way there is to them: a job, a model file by hand, and the request that the lane gets."""
+        parts = model["split_manifest"]["parts"]
+        made = index_job.fetched_setup({"model": model}, index, self.place)["model"]
+        path = self.place / "model.json"
+        path.write_text(json.dumps({**made, "sampler": SAMPLER}))
+        loaded = index.load_model(str(path))
+        self.assertEqual(loaded["file"], made["file"])
+        first = self.place / made["file"]
+        self.assertEqual(first.parent.parent, self.place)  # one folder below, whatever the name is
+        self.assertEqual([one.name for one in split_model.beside(first, len(parts))], [part["url"].rsplit("/", 1)[1] for part in parts])
+        self.assertIsNone(split_model.request_problem(index._asked_model(loaded, {"model": str(first)})))
+        return made["file"]
+
+    def test_a_stem_is_what_the_file_name_has_and_nothing_of_the_folder(self):
+        for prefix, stem in (("A", "A"), ("folder/A", "A"), ("-", "-"), ("a.b-c.d", "a.b-c.d"), ("Model-v1.5.gguf", "Model-v1.5.gguf"), ("a-00001-of-00002", "a-00001-of-00002"), ("x--", "x--"), ("9", "9"), ("s" * 179, "s" * 150)):
+            with self.subTest(prefix):
+                model = split(prefix=prefix)
+                self.assertIsNone(refusal(model))
+                self.assertEqual(self.staged(model).split("/")[0], "%s-%s" % (stem, model["split_manifest"]["sha256"][:12]))
+        for name in ("-00001-of-00002.gguf", "A.gguf", "", "A-0001-of-0002.gguf"):
+            self.assertIsNone(split_model.part_name(name))
+
+    def test_every_example_that_the_rule_takes_can_be_staged(self):
+        taken = [job["model"] for job in EXAMPLES["valid"] if "split_manifest" in job.get("model", {})]
+        self.assertEqual(len(taken), 3)
+        for model in taken:
+            self.staged(model)
+
+    def test_a_few_hundred_made_up_names_are_refused_in_words_or_can_be_staged(self):
+        draw, seen = random.Random(20261230), {True: 0, False: 0}
+        pieces = ("", "", "A", "b", "7", "-", "--", ".", "..", "_", "+", "/", "gguf", ".gguf", "Q4_K_M", "-00001-of-00002", "-00002-of-00003", "x" * 90, "%20", " ", "\u00e9", "?", "#")
+        for number in range(600):
+            prefix = "".join(draw.choice(pieces) for _ in range(draw.randint(0, 4)))
+            model = split([b"%d %d" % (number, part) for part in range(draw.randint(2, 4))], prefix=prefix)
+            with self.subTest(prefix=prefix):
+                why = refusal(model)
+                seen[why is None] += 1
+                if why is None:
+                    self.staged(model)
+                else:
+                    self.assertTrue(why.startswith(("the url of each of", "each file of", "the file names of", "model.split_manifest.parts")), why)
+        self.assertTrue(min(seen.values()) > 100, seen)  # both were tried
 
 
 class LaneTests(unittest.TestCase):
@@ -465,6 +521,36 @@ class SplitRun(job_tests.RealRunHere):
         outcome, _hub, sent = self.work_on(self.model)
         self.assertEqual((outcome["status"], self.requests), ("completed", [(NAMES[0], None), (NAMES[1], None)]))
         self.assertNotIn("known_from", sent[0]["setup"]["model"]["source"])
+
+    def test_a_split_model_is_called_fetched_only_where_the_receipt_of_every_part_matches(self):
+        self.assertEqual(self.work_on(self.model)[0]["status"], "completed")
+        first, parts = self.folder_of_parts / NAMES[0], self.manifest["parts"]
+        named = {"repository": "example-org/example-model-GGUF", "revision": REVISION, "provider": "example-org"}
+
+        def source():
+            found = index.source_of(self.model, first, None)
+            self.assertEqual({key: value for key, value in found.items() if key != "known_from"}, named)  # and no link, path or anything else
+            return found.get("known_from")
+        self.assertEqual(source(), "fetched")
+        for name, part in zip(NAMES, parts):
+            receipt, path = self.place / index.RECEIPTS / (part["sha256"] + ".json"), self.folder_of_parts / name
+            kept = receipt.read_text()
+            for why, change in (("none", None), ("only begun", {"state": "begun"}), ("another link", {"url": part["url"].replace("example-org", "other-org")}), ("another file", {"inode": 0})):
+                receipt.unlink()
+                if change:
+                    receipt.write_text(json.dumps({**json.loads(kept), **change}))
+                    self.assertNotEqual(json.loads(receipt.read_text()), json.loads(kept))
+                with self.subTest(part=name, receipt=why):
+                    self.assertIsNone(source())
+                receipt.write_text(kept)
+                self.assertEqual(source(), "fetched")
+            content = path.read_bytes()  # the same bytes, put there by other means
+            path.rename(path.with_name("away"))
+            path.write_bytes(content)
+            self.assertIsNone(source())
+            path.unlink()
+            path.with_name("away").rename(path)
+            self.assertEqual(source(), "fetched")
 
     def test_a_part_that_cannot_be_fetched_has_the_words_of_a_file_that_cannot(self):
         with mock.patch.object(index.urllib.request, "urlopen", side_effect=OSError("no network")):

@@ -3301,6 +3301,52 @@
      "component_wall_seconds": 43200
     }
    }
+  },
+  {
+   "why": "a split model whose files have no name before their number",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
   }
  ]
 }
