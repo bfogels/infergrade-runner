@@ -204,8 +204,8 @@ def offer_problem(setups: Mapping[str, Mapping[str, Any]], machine: Machine = Ma
 def runnable() -> Dict[str, Dict[str, Any]]:
     """The indexes a job can name here without being a draft, each with its protocol and its tiers in the definition's order.
 
-    That is the current index and the last candidate, whose files never change. No other, also where the definition file of an older index is
-    still there. Without the current one there is none: the run could not be loaded.
+    That is the released index, whose file never changes. No other, also where the definition file of an older one is still there, to read its
+    runs with.
     """
     told: Dict[str, Dict[str, Any]] = {}
     for name in definition.frozen():

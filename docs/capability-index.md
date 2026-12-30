@@ -80,8 +80,9 @@ definition and that file's digest.
 **Every version is kept in** `runtime/capability_index/index_history.json`: 0.1, the original benchmarks, which can still be
 run, then 0.2. Scores of the two are not comparable. The candidates and drafts on the way to 0.2 are listed there as development versions. A new definition needs an entry in it.
 
-**Runs of an earlier definition** keep their own index and are never pooled with new ones. `migrate <run>` says what differs. To ask the
-last candidate again, add `--index capability-index-v1.0-candidate.16 --tier quick`.
+**Runs of an earlier definition** keep their own index and are never pooled with new ones. `migrate <run>` says what differs. v0.2 is the index.
+The last definition before it can still be asked by hand, with `--index capability-index-v1.0-candidate.16 --tier quick`, and is no
+longer taken as a Hub job.
 
 ## How a model is asked
 

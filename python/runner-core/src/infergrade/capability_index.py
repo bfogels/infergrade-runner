@@ -5772,7 +5772,7 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
             sub.add_argument("--thinking-levels", metavar="LEVELS", help="For a model that Runner does not list: the efforts that its maker documents, the lowest first, such as low,high. on for one that has "
                                                                          "only on and off, none for one that does not think. Without it the model is asked at its chat template's default, and the report says so.")
             sub.add_argument("--thinking-source", metavar="URL", help="The maker's page that says so: https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md")
-        sub.add_argument("--index", choices=definition.offered(), help="Which index to ask. Default %s. Beside it the last candidate, and drafts." % definition.CURRENT)
+        sub.add_argument("--index", choices=definition.offered(), help="Which index to ask. Default %s, which is the index. The others are an earlier definition and drafts: they can be asked by hand, and are not taken as Hub jobs." % definition.CURRENT)
         sub.set_defaults(options_of=DEFINITION)  # the index that these tiers and options are of, see `command`
         tier_option(sub, named)
         if DEFINITION.get("extras"):

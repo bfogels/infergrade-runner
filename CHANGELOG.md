@@ -7,6 +7,9 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **A worker offers only released definitions of the capability index to the Hub,** which is v0.2, and a draft where one is named with `--offer-draft`. A job that names an earlier candidate fails with that reason.
+  By hand, `--index` still takes the last candidate, and its finished runs are read as before.
+
 - **The versions of the index have a written history,** `runtime/capability_index/index_history.json`. The original benchmarks are version 0.1 and capability index v0.2 is version 0.2.
   Candidates and drafts are listed as development versions that were never released. No definition and no stored result changes.
 
