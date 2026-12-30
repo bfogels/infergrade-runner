@@ -163,9 +163,9 @@ class VectorTests(unittest.TestCase):
             *("maker_template:" + why for why in ("not_read", "too_large", "not_utf8", "empty", "too_deep", "duplicate_key", "not_json", "not_an_object", "no_chat_template", "several_one_folder_down", "not_the_makers")),
             *("file_template:" + why for why in ("too_large", "not_utf8", "empty"))})
         for word in ("conflict_config_before_header", "conflict_templates", "maker_row", "maker_template_order", "top_k_minus_one", "three_decimals", "absent_source", "invalid_source", "effective_in_full", "exact_number",
-                     "guard_list", "guard_mapping", "guard_resets", "guard_governs", "selector_alias", "straight", "derived_name", "level_order", "switch_not_operative", "file_template_from", "exception_digest",
+                     "guard_list", "guard_mapping", "guard_resets", "guard_governs", "selector_alias", "straight", "copy", "level_order", "switch_not_operative", "file_template_from", "exception_digest",
                      "exception_mapping", "exception_none", "probe", "control", "step0_followed", "step0_unreadable", "refused", "look_alike", "hostile_size", "hostile_depth", "hostile_json", "hostile_encoding", "hostile_control",
-                     "hostile_number", "hostile_duplicate", "hostile_type", "hostile_time", "hostile_card", "listed", "listed_if_header", "listed_entry"):
+                     "hostile_number", "hostile_duplicate", "hostile_type", "hostile_time", "hostile_card", "listed", "listed_if_header", "listed_entry", "listed_edit"):
             self.assertIn(word, covered)
 
     def test_what_the_reviewers_found_wrong_in_the_first_reader_is_held_by_name(self):
@@ -179,6 +179,9 @@ class VectorTests(unittest.TestCase):
                 ("control_forced_low_before_the_guard", "selector_rebound"), ("control_inverted_mapping_before_the_guard", "selector_rebound"), ("control_swap_by_branches_before_the_guard", "selector_rebound"),
                 ("control_guard_only_in_an_elif_after_a_use", "guard_bypassed"), ("control_forced_enable_thinking_false", "switch_rebound"), ("control_same_owner_name_without_a_row", "no_maker_template"),
                 ("r3_selector_rebound_through_a_mapping_into_another_name", "selector_rebound"), ("r3_selector_rebound_by_branches_into_another_name", "selector_rebound"),
+                ("control_copy_set_to_another_level", "selector_rebound"), ("control_copy_swapped_by_a_mapping", "selector_rebound"), ("control_inline_mapping_get_after_the_guard", "selector_rebound"),
+                ("r3_copy_set_to_off_where_thinking_may_be_on", "selector_rebound"), ("r3_copy_set_to_a_level_where_thinking_is_off", "selector_rebound"),
+                ("listed_qwen4_35b_a3b_q4_k_m_if_its_header_swapped_the_levels_by_a_condition", "templates_disagree"), ("listed_qwen4_35b_a3b_q4_k_m_if_its_header_swapped_the_levels_by_a_mapping", "templates_disagree"),
                 ("r3_selector_rebound_where_thinking_is_off", "selector_rebound"), ("r3_guard_bypassed", "guard_bypassed"), ("r3_file_template_not_read_levels", "file_template_not_read"),
                 ("r3_file_template_not_read_switch", "file_template_not_read"), ("r3_no_maker_template_file_declares", "no_maker_template")):
             with self.subTest(case=name):
@@ -202,7 +205,9 @@ class VectorTests(unittest.TestCase):
         self.assertEqual((named["exact_header_holds_0_95"]["sampler"]["settings"]["top_p"], named["exact_header_holds_0_9499"]["sampler"]["outcome"]), (0.95, "settings_invalid"))
         # What must still count, so that the rule is of use: a straight name, a default for input that was not sent, and the switch with such a default.
         for name, outcome in (("control_straight_alias", "declared_levels"), ("control_default_for_absent_input", "declared_levels"), ("control_default_kept_where_sent", "declared_levels"),
-                              ("control_same_owner_name_with_a_row", "declared_levels"), ("r1_levels_looked_up_in_numbers", "declared_levels"), ("r1_a_name_made_from_the_selector_is_not_followed", "declared_levels"),
+                              ("control_same_owner_name_with_a_row", "declared_levels"), ("r1_levels_looked_up_in_numbers", "declared_levels"), ("control_copy_with_off_where_thinking_is_switched_off", "declared_levels"),
+                              ("r1_off_under_a_test_that_thinking_is_off", "declared_levels"), ("r1_copy_guarded_and_used", "declared_levels"), ("r1_inline_mapping_to_numbers", "declared_levels"),
+                              ("listed_qwen4_35b_a3b_q4_k_m_if_its_header_says_the_same", "declared_levels"), ("listed_agent_venus_35b_a3b_q4_k_m_if_its_header_says_the_same", "declared_levels"),
                               ("r1_guard_whose_every_branch_raises", "declared_levels"), ("r2_switch_with_a_default_for_absent_input", "switch")):
             with self.subTest(case=name):
                 self.assertEqual((named[name]["reasoning"]["outcome"], named[name]["marks"], named[name]["kind"]), (outcome, [], "makers"))
@@ -275,6 +280,10 @@ class VectorTests(unittest.TestCase):
                         copied += 1
                         self.assertEqual((name, document["license"]), ("listed_models.json", "apache-2.0"))
                         self.assertEqual(hashlib.sha256(document["text"].encode("utf-8")).hexdigest(), document["sha256"])
+                    elif document["origin"] == "changed":  # a copied document with one named line put in, and nothing else
+                        of = next(one for one in held["documents"].values() if one["origin"] == "verbatim" and one["sha256"] == document["of"]["sha256"])
+                        self.assertEqual(({key: of[key] for key in ("repository", "revision", "license")}, of["text"].count(document["before"])), ({key: document["of"][key] for key in ("repository", "revision", "license")}, 1))
+                        self.assertEqual(document["text"], of["text"].replace(document["before"], document["inserted"] + document["before"]))
                     else:
                         self.assertIn(document["origin"], ("stand_in", "written"))
         self.assertEqual(copied, 31)
@@ -344,6 +353,30 @@ class ListedModelTests(unittest.TestCase):
                 self.assertEqual((found["reasoning"]["outcome"], found["reasoning"]["levels"], found["reasoning"]["source"]), ("reviewed", reasoning["levels"] if reasoning else [], reasoning["source"] if reasoning else None))
                 model = index.asked_to_think(dict(entry), None)["thinking"]  # what a run of the listed model asks at
                 self.assertEqual(found["reasoning"]["asked"], {index.TEMPLATES_OWN: rule.TEMPLATE_DEFAULT}.get(model["level"], model["level"]))
+
+    def test_a_line_that_swaps_the_levels_in_the_files_own_template_is_seen(self):
+        """The reviewer's edit: the maker's template as it is, and in the file's side one line that gives the copy of the selector another level. A server would show two different prompts and pass."""
+        named = {case["name"]: (case, documents) for case, documents in cases()}
+        whole = named["listed_qwen4_35b_a3b_q4_k_m_if_its_header_says_the_same"][0]["expected"]
+        self.assertEqual((whole["reasoning"]["outcome"], whole["reasoning"]["level"], whole["marks"]), ("declared_levels", "xhigh", []))
+        for word in ("a_condition", "a_mapping"):
+            case, documents = named["listed_qwen4_35b_a3b_q4_k_m_if_its_header_swapped_the_levels_by_" + word]
+            found = case["expected"]
+            self.assertEqual(case["input"]["upstream"], named["listed_qwen4_35b_a3b_q4_k_m_if_its_header_says_the_same"][0]["input"]["upstream"])  # the maker's text is untouched
+            self.assertEqual(([one["outcome"] for one in found["reasoning"]["templates"]], found["reasoning"]["outcome"], found["reasoning"]["level"], found["reasoning"]["worker_must_send"], found["marks"]),
+                             (["declared_levels", "selector_rebound"], "templates_disagree", None, None, ["template_default_thinking"]))
+            edited = loaded(case, documents)
+            for side in ("file", "maker"):  # the same line in the maker's template alone, or in both, is refused as well
+                both = copy.deepcopy(edited)
+                maker = next(one for one in both["upstream"]["templates"] if one["text"] is not None and "<|im_start|>system" in str(one["text"]))
+                if side == "maker":
+                    maker["text"], both["file"]["template"] = edited["file"]["template"], loaded(named["listed_qwen4_35b_a3b_q4_k_m_if_its_header_says_the_same"][0], documents)["file"]["template"]
+                else:
+                    maker["text"] = edited["file"]["template"]
+                again = rule.resolve(both)
+                self.assertEqual((again["reasoning"]["step"], again["reasoning"]["level"], again["marks"]), ("R3", None, ["template_default_thinking"]), (word, side))
+        swapped = lane._took_the_level(lambda chat_template_kwargs: {"xhigh": "shown_low", "high": "shown_xhigh", "low": "shown_high"}[chat_template_kwargs["reasoning_effort"]], "shown_low", "xhigh", ["low", "high", "xhigh"])
+        self.assertTrue(swapped[0])  # which is why the reader has to see it: the proof does not
 
     def test_no_entry_reaches_another_file(self):
         """Not by the upstream, not by the name, not by a mapping that does not say all of it: an entry is for its own digest, or for the one other digest of a reviewed mapping row."""
@@ -475,6 +508,7 @@ class ReaderTests(unittest.TestCase):
     """What the reader of a chat template says of single texts, beside the vectors."""
 
     GUARD = "{%- if reasoning_effort not in ['low', 'high'] %}{{- raise_exception('x') }}{%- endif %}"
+    COPY = "{% set effort = reasoning_effort if reasoning_effort is not none else 'high' %}"
 
     def test_a_guard_declares_and_nothing_else_does(self):
         for text, outcome, levels in (
@@ -498,6 +532,28 @@ class ReaderTests(unittest.TestCase):
                 ("{% set e = reasoning_effort | upper %}{% if e not in ['low', 'high'] %}{{ raise_exception('x') }}{% endif %}{{ e }}", "free_form", []),
                 ("{% if reasoning_effort is not defined %}{% set reasoning_effort = 'high' %}{% endif %}" + self.GUARD + "{{ reasoning_effort }}", "declared_levels", ["low", "high"]),
                 ("{% if tools %}{% set reasoning_effort = 'high' %}{% endif %}" + self.GUARD + "{{ reasoning_effort }}", "selector_rebound", []),
+                (self.GUARD + self.COPY + "{{ effort }}", "declared_levels", ["low", "high"]),
+                (self.COPY + "{% if effort not in ['low', 'high'] %}{{ raise_exception('x') }}{% endif %}{{ effort }}", "declared_levels", ["low", "high"]),
+                (self.GUARD + self.COPY + "{% set effort = {'high': 'low', 'low': 'high'}[effort] %}{{ effort }}", "selector_rebound", []),
+                (self.GUARD + self.COPY + "{% set effort = 'low' if effort == 'high' else 'high' %}{{ effort }}", "selector_rebound", []),
+                (self.GUARD + self.COPY + "{% set effort = 'low' %}{{ effort }}", "selector_rebound", []),
+                (self.GUARD + self.COPY + "{% if not enable_thinking %}{% set effort = 'off' %}{% endif %}{{ effort }}", "declared_levels", ["low", "high"]),
+                (self.GUARD + self.COPY + "{% if enable_thinking is false %}{% set effort = 'off' %}{% endif %}{{ effort }}", "declared_levels", ["low", "high"]),
+                (self.GUARD + "{% if enable_thinking %}" + self.COPY + "{% else %}{% set effort = 'off' %}{% endif %}{{ effort }}", "declared_levels", ["low", "high"]),
+                (self.GUARD + "{% if enable_thinking is none %}" + self.COPY + "{% elif enable_thinking %}" + self.COPY + "{% else %}{% set effort = 'off' %}{% endif %}{{ effort }}", "declared_levels", ["low", "high"]),
+                (self.GUARD + "{% if tools %}" + self.COPY + "{% else %}{% set effort = 'off' %}{% endif %}{{ effort }}", "selector_rebound", []),
+                (self.GUARD + self.COPY + "{% if not enable_thinking %}{% set effort = 'low' %}{% endif %}{{ effort }}", "selector_rebound", []),
+                (self.GUARD + self.COPY + "{% if not enable_thinking or tools %}{% set effort = 'off' %}{% endif %}{{ effort }}", "selector_rebound", []),
+                (self.GUARD + self.COPY + "{% if tools %}{% set effort = 'off' %}{% endif %}{{ effort }}", "selector_rebound", []),
+                (self.GUARD + "{{ {'high': 'low', 'low': 'high'}.get(reasoning_effort) }}", "selector_rebound", []),
+                (self.GUARD + "{{ {'high': 'low', 'low': 'high'}[reasoning_effort] }}", "selector_rebound", []),
+                (self.GUARD + "{{ {'high': 9, 'low': 1}.get(reasoning_effort) }}", "declared_levels", ["low", "high"]),
+                (self.GUARD + "{% set shown = 'low' if reasoning_effort == 'high' else 'high' %}{{ shown }}", "selector_rebound", []),
+                (self.GUARD + "{{ 'low' if reasoning_effort == 'high' else 'high' }}", "selector_rebound", []),
+                (self.GUARD + "{% set shown = reasoning_effort if reasoning_effort in ['low'] else 'low' %}{{ shown }}", "selector_rebound", []),
+                (self.GUARD + "{% set shown = reasoning_effort ~ '!' %}{% set shown = 'low' %}{{ shown }}", "selector_rebound", []),
+                (self.GUARD + "{% set shown = 'Effort: ' ~ reasoning_effort %}{{ shown }}", "declared_levels", ["low", "high"]),
+                (self.GUARD + "{{ 'think hard' if reasoning_effort == 'high' else 'think briefly' }}", "declared_levels", ["low", "high"]),
                 ("{% if tools %}{{ reasoning_effort }}{% elif reasoning_effort not in ['low', 'high'] %}{{ raise_exception('x') }}{% endif %}{{ reasoning_effort }}", "guard_bypassed", []),
                 ("{% if reasoning_effort is none %}{% set reasoning_effort = 'low' %}{% elif reasoning_effort not in ['low', 'high'] %}{{ raise_exception('x') }}{% endif %}{{ reasoning_effort }}", "declared_levels", ["low", "high"]),
                 ("{{ reasoning_effort }}{% if reasoning_effort not in ['low', 'high'] %}{% set reasoning_effort = 'low' %}{% endif %}", "guard_bypassed", []),

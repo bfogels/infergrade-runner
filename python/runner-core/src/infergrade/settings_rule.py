@@ -460,10 +460,10 @@ def _straight(words: List[Word]) -> Optional[Tuple[str, str]]:
 
 
 def _selector_names(tags: List[Tuple[bool, List[Word]]]) -> frozenset:
-    """`reasoning_effort` and every name that the template sets straight from it."""
+    """`reasoning_effort` and every name that the template sets from it and nothing else: straight, or as a copy with a default for input that was not sent."""
     set_from: Dict[str, List[str]] = {}
     for statement, words in tags:
-        pair = _straight(words) if statement else None
+        pair = _set_from(words) if statement else None
         if pair:
             set_from.setdefault(pair[1], []).append(pair[0])
     names, todo = {SELECTOR}, [SELECTOR]
@@ -638,45 +638,83 @@ def _absent(condition: List[Word], names: frozenset) -> bool:
     return all(tests) if joined == ("name", "or") else any(tests)
 
 
-def _keeps(words: List[Word]) -> Optional[str]:
-    """The name of `set x = x if x is defined else ...`: x keeps what was sent, and gets a default only where nothing was. The test may also be `x is not none`, or x alone, or these joined by `and`."""
-    if len(words) < 7 or words[0] != _SET or words[1][0] != "name" or words[2] != _EQUALS or words[3] != words[1] or words[4] != ("name", "if") or ("name", "else") not in words:
+def _copy(words: List[Word]) -> Optional[Tuple[str, str]]:
+    """The two names of `set x = y if y is defined else ...`: x is what was sent as y, and a default only where nothing was.
+
+    The test may also be `y is not none`, or y alone, or these joined by `and`. Where x is y, the name keeps what was sent.
+    """
+    if len(words) < 7 or words[0] != _SET or words[1][0] != "name" or words[2] != _EQUALS or words[3][0] != "name" or words[4] != ("name", "if") or ("name", "else") not in words:
         return None
     part: List[Word] = []
     for word in words[5:words.index(("name", "else"))] + [_AND]:
         if word != _AND:
             part.append(word)
-        elif part not in ([words[1]], [words[1], _IS, ("name", "defined")], [words[1], _IS, _NOT, ("name", "none")], [words[1], _IS, _NOT, ("name", "undefined")]):
+        elif part not in ([words[3]], [words[3], _IS, ("name", "defined")], [words[3], _IS, _NOT, ("name", "none")], [words[3], _IS, _NOT, ("name", "undefined")]):
             return None
         else:
             part = []
-    return str(words[1][1])
+    return str(words[1][1]), str(words[3][1])
+
+
+def _set_from(words: List[Word]) -> Optional[Tuple[str, str]]:
+    """The two names of a `set` that makes one name what another is: straight (`_straight`), or as a copy with a default for input that was not sent (`_copy`)."""
+    return _straight(words) or _copy(words)
+
+
+_FALSE, _TRUE = (("name", "false"), ("name", "False")), (("name", "true"), ("name", "True"))
+
+
+def _thinking(condition: List[Word]) -> Optional[bool]:
+    """What a condition says of the switch, where it says it plainly: False where it can hold only with thinking switched off, True where it is the switch being on, else None.
+
+    Off: `not enable_thinking`, `enable_thinking is false` or `enable_thinking == false`, alone or joined with anything by `and`. On:
+    `enable_thinking`, `enable_thinking is true` or `enable_thinking == true`, and nothing else. A condition with brackets or `or` says nothing plainly.
+    """
+    switch = ("name", SWITCH)
+    if condition == [switch] or len(condition) == 3 and condition[0] == switch and condition[1] in (_IS, _SAME) and condition[2] in _TRUE:
+        return True
+    if ("op", "(") in condition or ("name", "or") in condition:
+        return None
+    part: List[Word] = []
+    for word in condition + [_AND]:
+        if word != _AND:
+            part.append(word)
+            continue
+        if part == [_NOT, switch] or len(part) == 3 and part[0] == switch and part[1] in (_IS, _SAME) and part[2] in _FALSE:
+            return False
+        part = []
+    return None
+
+
+def _to_words(words: List[Word], close: int) -> bool:
+    """Whether the mapping written on the spot that ends at this place leads to quoted words. One too long to look through is taken to."""
+    back, depth = close, 0
+    while back >= 0 and close - back <= MOST_INLINE:
+        depth += 1 if words[back] == ("op", "}") else -1 if words[back] == ("op", "{") else 0
+        if back < close and words[back] == _COLON and words[back + 1][0] == "string" and depth == 1:
+            return True
+        if not depth:
+            return False
+        back -= 1
+    return True
 
 
 def _renamed(words: List[Word], names: frozenset, kinds: Mapping[str, Tuple[List[Optional[str]], bool]]) -> bool:
     """Whether this tag looks the selector up in a mapping that leads from words to words: what comes out is another word than what went in.
 
-    A mapping from levels to numbers is the template's own measure of each level. A mapping from words to words can turn high into low.
+    By `m[x]` or `m.get(x`, in a mapping that the template defines by name or writes on the spot. A mapping from levels to numbers is the
+    template's own measure of each level. A mapping from words to words can turn high into low.
     """
-    for at in range(1, len(words) - 2):
+    for at in range(1, len(words) - 1):
         if words[at + 1][0] != "name" or words[at + 1][1] not in names:
             continue
-        before = words[at - 1]
-        if words[at] == ("op", "[") and words[at + 2] == ("op", "]"):
-            if before[0] == "name" and before[1] in kinds and kinds[str(before[1])][1]:
-                return True
-            if before == ("op", "}"):  # a mapping written on the spot
-                back, depth = at - 1, 0
-                while back >= 0 and at - back <= MOST_INLINE:
-                    depth += 1 if words[back] == ("op", "}") else -1 if words[back] == ("op", "{") else 0
-                    if back < at - 1 and words[back] == _COLON and words[back + 1][0] == "string" and depth == 1:
-                        return True
-                    if not depth:
-                        break
-                    back -= 1
-                if depth:
-                    return True  # too long to look through: not known to be harmless
-        elif words[at] == ("op", "(") and before == ("attr", "get") and at >= 3 and words[at - 3][0] == "name" and words[at - 3][1] in kinds and kinds[str(words[at - 3][1])][1]:
+        if words[at] == ("op", "[") and at + 2 < len(words) and words[at + 2] == ("op", "]"):
+            held = at - 1
+        elif words[at] == ("op", "(") and words[at - 1] == ("attr", "get") and at >= 3 and words[at - 2] == ("op", "."):
+            held = at - 3
+        else:
+            continue
+        if words[held][0] == "name" and words[held][1] in kinds and kinds[str(words[held][1])][1] or words[held] == ("op", "}") and _to_words(words, held):
             return True
     return False
 
@@ -720,8 +758,9 @@ def _walk(tags: List[Tuple[bool, List[Word]]], names: frozenset, kinds: Mapping[
     compared  each quoted word that the selector is compared with by `==`
     others    whether the selector is tested for membership anywhere in a way that is no guard
     rebound   whether the selector gets another value anywhere in the template, before a guard or behind it: a name that is the selector is
-              set, by anything but a guard's own reset or a default for input that was not sent; or it is looked up in a mapping from words to
-              words; or, in a branch that compares it with one level, some name is set to another
+              set, by anything but a guard's own reset, a default for input that was not sent, or `off` in a branch for thinking switched
+              off; or it is looked up in a mapping from words to words; or a level is given out that is not the one it was compared with or
+              tested for, in a branch or in one expression; or a name that is made from it is also set to a level outright
     bypassed  whether the selector is used at a place that a guard need not have stood before. A guard counts for the part of the template
               that it stands in and for nothing outside it; one that only resets counts from itself on; and one in an `elif` counts for
               nothing unless every branch before it is for input that was not sent
@@ -729,6 +768,9 @@ def _walk(tags: List[Tuple[bool, List[Word]]], names: frozenset, kinds: Mapping[
     """
     maps = {name: held[0] for name, held in kinds.items()}
     switch = frozenset((SWITCH,))
+    # Names that the template makes from the selector in some other way than as the selector: `set x = <something with the selector in it>`.
+    made = frozenset(str(words[1][1]) for statement, words in tags if statement and len(words) > 3 and words[0] == _SET and words[1][0] == "name" and words[2] == _EQUALS
+                     and words[1][1] not in names and any(one[0] == "name" and one[1] in names for one in words[3:]))
     compared: List[Optional[str]] = []
     others = renamed = switch_rebound = False
     guards: List[Dict[str, Any]] = []
@@ -741,7 +783,8 @@ def _walk(tags: List[Tuple[bool, List[Word]]], names: frozenset, kinds: Mapping[
     def part(at: int, condition: Optional[List[Word]] = None, within: Optional[Dict[str, Any]] = None, skippable: bool = False) -> Dict[str, Any]:
         equal = _tests(condition, names, maps)[1] if condition is not None else []
         return {"guard": _guard(condition, names, maps) if condition is not None else None, "raises": False, "resets": [], "begin": at, "end": len(tags), "within": within, "skippable": skippable,
-                "absent": condition is not None and _absent(condition, names), "switch_absent": condition is not None and _absent(condition, switch), "equal": equal}
+                "absent": condition is not None and _absent(condition, names), "switch_absent": condition is not None and _absent(condition, switch), "equal": equal,
+                "thinking": _thinking(condition) if condition is not None else None}
 
     def words_of(held: List[Optional[str]]) -> frozenset:
         if id(held) not in sets_of:
@@ -776,17 +819,22 @@ def _walk(tags: List[Tuple[bool, List[Word]]], names: frozenset, kinds: Mapping[
                 uses.append(at)
             continue
         others = others or tested
-        straight = _straight(words) if word == "set" else None
+        straight = _set_from(words) if word == "set" else None
         if named and not (straight and straight[1] in names):  # `set a = reasoning_effort` uses nothing: it makes a the selector
             uses.append(at)
         targets = [one[1] for one in _targets(word, words) if one[0] == "name"]
-        kept = _keeps(words) if word == "set" else None
-        if any(name in names for name in targets) and not (straight and straight[1] in names) and kept not in names and not (inside and top[2]["absent"] and word == "set"):
+        off = inside and word == "set" and top[2]["thinking"] is False and len(words) == 4 and words[3] in (("string", "off"), ("string", "none"), ("name", "none"))  # no level, where thinking is switched off
+        if any(name in names for name in targets) and not (straight and straight[1] in names) and not (inside and top[2]["absent"] and word == "set") and not off:
             sets.append(at)
-        if SWITCH in targets and not (straight and straight[1] == SWITCH) and kept != SWITCH and not (inside and top[2]["switch_absent"] and word == "set"):
+        if SWITCH in targets and straight != (SWITCH, SWITCH) and not (inside and top[2]["switch_absent"] and word == "set"):
             switch_rebound = True
         if inside and word == "set" and len(words) == 4 and words[3][0] == "string" and words[3][1] in EFFORT_WORDS and any(other != words[3][1] for other in top[2]["equal"]):
             renamed = True  # under `x == 'high'` a name is set to `low`: another word than the one that was sent, under whatever name
+        if (tested or equal) and any(one[0] == "string" and one[1] in EFFORT_WORDS and (tested or any(other != one[1] for other in equal))
+                                     and (words[place + 1:place + 2] == [("name", "if")] or place and words[place - 1] == ("name", "else")) for place, one in enumerate(words)):
+            renamed = True  # the same in one expression: `'low' if x == 'high' else 'high'`, or `x if x in [...] else 'low'`
+        if word == "set" and len(words) == 4 and words[1][0] == "name" and words[1][1] in made and words[3][0] == "string" and words[3][1] in LEVELS and not (inside and top[2]["absent"]):
+            renamed = True  # a name that the template makes from the selector is also set to a level outright
         if not statement:
             if inside and words[:2] == [("name", "raise_exception"), ("op", "(")]:
                 top[2]["raises"] = True
@@ -795,6 +843,7 @@ def _walk(tags: List[Tuple[bool, List[Word]]], names: frozenset, kinds: Mapping[
                 top[2]["end"] = at
                 top[1].append(top[2])
                 top[2], top[3] = part(at, None, top[2]["within"]), True
+                top[2]["thinking"] = False if any(one["thinking"] for one in top[1]) else None  # the `else` of `if enable_thinking`: thinking is not on there
         elif word == "endif":
             if inside:
                 stack.pop()
@@ -849,13 +898,14 @@ def read_template(text: str) -> Dict[str, Any]:
       guard_bypassed            the selector is used where its guard need not have run
 
     The selector is straight from the input to its uses, or the template declares nothing. Straight is: `reasoning_effort` itself, and a name
-    set from a straight name and nothing else (`set x = reasoning_effort`), also through `default`, which acts only where nothing was sent, and
-    through `string`, `lower` and `trim`, which leave every word that a run sends as it is. A straight name stays straight where it gets a
-    default for input that was not sent: `set x = x if x is defined else ...` (`_keeps`), or a `set` in a branch whose condition holds only
-    where nothing was sent (`_absent`). A guard's own reset to a word of its set is the guard. Anything else that gives a straight name a value
-    is not straight (`_walk`), wherever it stands. A name made from the selector in any other way is not followed: the reader does not know
-    what such a name holds. `levels_by` says whether the set is written as a `list` or is a `mapping` that the template defines. Where the
-    reader is not sure, the template declares nothing.
+    set from a straight name and nothing else: `set x = y`, also through `default`, which acts only where nothing was sent, and through
+    `string`, `lower` and `trim`, which leave every word that a run sends as it is; or as a copy with a default, `set x = y if y is not none
+    else ...` (`_copy`). Every such name is the selector from then on, and is held to all of this. A straight name stays straight where it
+    gets a default for input that was not sent, by a `set` in a branch whose condition holds only where nothing was sent (`_absent`); and
+    where it is set to `off` or `none` in a branch that holds only with thinking switched off (`_thinking`), which no run that asks at a
+    level reaches. A guard's own reset to a word of its set is the guard. Anything else that gives a straight name a value is not straight
+    (`_walk`), wherever it stands. A name made from the selector in any other way is not followed. `levels_by` says whether the set is
+    written as a `list` or is a `mapping` that the template defines. Where the reader is not sure, the template declares nothing.
     """
     text = _without_comments(text)
     tags = _tags(text)

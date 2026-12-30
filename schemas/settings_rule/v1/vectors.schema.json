@@ -157,7 +157,7 @@
       ]
     },
     "storedDocument": {
-      "description": "A document with where it is from. `verbatim`: the repository's own document, unchanged, with its SHA-256; only from repositories whose licence allows it. `stand_in`: written for these tests in place of the named document, keeping only what the rule reads of it. `written`: written for these tests, and standing for no document of any repository.",
+      "description": "A document with where it is from. `verbatim`: the repository's own document, unchanged, with its SHA-256; only from repositories whose licence allows it. `changed`: such a document with one line put in, which is named, for a case that asks what the rule makes of that line; it is no document of any repository. `stand_in`: written for these tests in place of the named document, keeping only what the rule reads of it. `written`: written for these tests, and standing for no document of any repository.",
       "oneOf": [
         {
           "type": "object",
@@ -286,6 +286,71 @@
           "properties": {
             "origin": {
               "const": "written"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "of",
+            "inserted",
+            "before",
+            "text"
+          ],
+          "properties": {
+            "origin": {
+              "const": "changed"
+            },
+            "of": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "repository",
+                "revision",
+                "license",
+                "sha256"
+              ],
+              "properties": {
+                "repository": {
+                  "$ref": "#/$defs/repository"
+                },
+                "revision": {
+                  "$ref": "#/$defs/revision"
+                },
+                "license": {
+                  "enum": [
+                    "apache-2.0"
+                  ]
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "api_field": {
+                  "const": "gguf.chat_template"
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "Of the unchanged document."
+                }
+              },
+              "description": "The unchanged document, which this file also holds as `verbatim`."
+            },
+            "inserted": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The line that was put in."
+            },
+            "before": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The text that the line was put before, which the unchanged document holds once."
             },
             "text": {
               "type": "string"
