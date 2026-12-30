@@ -38,9 +38,14 @@ class KeptFolder:
         except OSError:
             pass  # not there: `check` says so
 
+    @property
+    def to_be_made(self) -> bool:
+        """Runner's own folder, and it was not there yet."""
+        return self.own and self._seen is None
+
     def make(self) -> None:
         """Before the first write. Runner's own folder is made if this run has not seen it yet. Any other one has to be there as it was."""
-        if self.own and self._seen is None:
+        if self.to_be_made:
             self.path.mkdir(parents=True, exist_ok=True)
             self._take()
         self.check()

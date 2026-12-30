@@ -215,19 +215,29 @@ def _says_which() -> Iterator[None]:
 
 
 def _still_there(path: Path) -> bool:
-    """Asked right before anything is written at this path. Whether the path is in the folder that this call keeps."""
-    if _kept is None or not _kept.holds(path):
+    """Asked right before anything is written at this path. Whether a folder is kept. The path is in it then, or nothing is written at all."""
+    if _kept is None:
         return False
     with _says_which():
+        if not _kept.holds(path):
+            raise kept_folder.Gone(str(path))
         _kept.check()
     return True
 
 
 def _files_of(args: argparse.Namespace, beside: Path) -> kept_folder.KeptFolder:
-    """The folder for the model and the server: the one that --files names, which has to be there, or Runner's own beside the run's folder."""
-    path = (Path(args.files) if args.files else beside).resolve()
-    if _kept is not None and _kept.path == path:
+    """The folder for the model and the server: the one that --files names, which has to be there, or Runner's own beside the run's folder.
+
+    Whoever claimed a job keeps its folder already, and then there is no other one for the whole job. The name on the line is compared with the
+    kept one as it is written: to look where it leads now would follow a link that was put in the folder's place."""
+    if _kept is not None:
+        with _says_which():
+            if os.path.abspath(args.files or beside) != str(_kept.path):
+                raise kept_folder.Gone(str(args.files or beside))
+            if not _kept.to_be_made:
+                _kept.check()
         return _kept
+    path = (Path(args.files) if args.files else beside).resolve()
     folder = kept_folder.KeptFolder(path, own=not args.files)
     if args.files:
         try:

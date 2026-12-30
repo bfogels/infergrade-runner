@@ -828,6 +828,15 @@ def _run(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]
         return _run_here(job, folder, setup, say, machine, index, before)
 
 
+def _not_lost(machine: Machine, index: Any) -> None:
+    """The job goes back where the folder that it was claimed with is gone."""
+    if machine.kept is not None and not machine.kept.to_be_made:
+        try:
+            machine.kept.check()
+        except Gone as error:
+            raise OutOfRoom("%s: %s" % (getattr(index, "FOLDER_GONE", "the folder for models is gone"), error), False) from None
+
+
 def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]], say: Callable[[str], None], machine: Machine, index: Any,
               before: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     record, key = folder / "index" / "index-run.json", index.UNSETTLED
@@ -845,13 +854,13 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
     if "batch" in job and job["batch"] > most_batches(index):
         raise lane.HarnessError("this Runner's %s has batches 1 to %d and no other" % (index.INDEX, most_batches(index)))
     known: List[Tuple[str, str]] = []
-    if machine.kept is not None and not machine.kept.own:
-        try:
-            machine.kept.check()
-        except Gone as error:  # lost since the job was claimed
-            raise OutOfRoom("%s: %s" % (getattr(index, "FOLDER_GONE", "the folder for models is gone"), error), False) from None
+    _not_lost(machine, index)
     if setup is None:
-        setup = fetched_setup(job, index, files_folder(folder.parent, machine))
+        try:
+            setup = fetched_setup(job, index, files_folder(folder.parent, machine))
+        except lane.HarnessError:
+            _not_lost(machine, index)  # what was read of another folder, such as its free space, is no reason to fail the job
+            raise
         known = [_KNOWN[0], ("could not fetch %s:" % setup["model"]["file"], "the model file could not be fetched"),
                  ("%s is not the pinned file" % setup["model"]["file"], "the fetched model file is not the one its sha256 names")]
     words, model = arguments(job, setup, folder, cards(), machine)

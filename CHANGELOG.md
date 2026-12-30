@@ -16,6 +16,16 @@ incremental changes only — see the git history.
 - **The desktop app takes capability index runs while it listens.** Settings shows the folder for models with its free room, what runs and how far, a drive that is missing, and what to do when a program that a model wrote
   may still be running. Home says once what these runs do.
 
+- **LiveCodeBench is graded in Linux's own sandbox on Linux 5.13 to 5.18,** which is Ubuntu 22.04 with the kernel it ships. Those kernels have Landlock version 1, which lets a sandboxed
+  process move no file into another folder, and the benchmark tool moves its settings that way before each problem. So every problem ended there with `grading_failed`, after the
+  model had answered every LiveCodeBench question. On such a kernel Runner now starts the tool so that this one file, the tool's settings, is copied into its folder where the kernel
+  refuses to move it. Every other move that the kernel refuses stays refused. No file of the tool and no rule of the sandbox changes, and the report says
+  `"moves_between_folders": "copied_where_the_kernel_refuses"` beside the kind of sandbox. Tested on a newer kernel held to the rights of version 1, not yet on such a kernel
+  itself. See [how code written by a model is run](docs/sandbox.md).
+  **The trial before the first LiveCodeBench question now also saves settings exactly as the tool does,** in every sandbox, so a machine on which that fails is refused before any
+  LiveCodeBench question is asked, with the reason. In a run of several benchmarks that is when the run comes to LiveCodeBench, after the benchmarks before it. Each attempt of a run in
+  Linux's own sandbox records the Landlock version that the kernel reported. A run that ended with `grading_failed` this way cannot be graded afterwards: ask it again in a new folder.
+
 - **A worker offers only released definitions of the capability index to the Hub,** which is v0.2, and a draft where one is named with `--offer-draft`. A job that names an earlier candidate fails with that reason.
   By hand, `--index` still takes the last candidate, and its finished runs are read as before.
 

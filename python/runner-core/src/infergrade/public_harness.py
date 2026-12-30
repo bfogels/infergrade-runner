@@ -162,7 +162,9 @@ _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _LOOPBACK = {"127.0.0.1", "localhost"}
 _VLLM = "managed_vllm"  # the pinned container. Its code builds on this module, so it is imported where it is used
 # Matched against running programs, not against text that merely mentions them.
-_BENCHMARKS = {"llama-bench", "llama-batched-bench", "llama-perplexity", "harbor", "evalscope", "inspect", "inspect_ai", "aiperf"}
+# `replay_and_grade` starts the harness for LiveCodeBench's programs. Where Linux's own sandbox copies the harness's settings because the kernel
+# will not move them, the harness under it is started by `python -c`, which names no module (public_harness_sandbox._start_copying).
+_BENCHMARKS = {"llama-bench", "llama-batched-bench", "llama-perplexity", "harbor", "evalscope", "inspect", "inspect_ai", "aiperf", "replay_and_grade"}
 _SERVERS = {"llama", "llama-server", "llama-cli", "llama-completion", "vllm", "sglang", "mlx_lm"}
 _ANSWERED = ("stop", "max_tokens")  # any other stop reason is not a model's finished reply
 _HEARTBEAT_SECONDS = 2.0
@@ -2268,8 +2270,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     (private / ".env").write_text("")  # Inspect loads the nearest .env above it, which could change the prompts
     if lent:
         lent.joins()
-    if confined:  # before anything is asked: a machine whose sandbox cannot run the harness would only find out after every reply
-        sandbox.ready(home, private)
+    tried = None
+    if confined:  # before anything of this benchmark is asked: a machine whose sandbox cannot run the harness would only find out after every reply
+        tried = sandbox.ready(home, private)
     if panel["harness"] == "evalscope":
         _write_dataset(home, private / "dataset", panel, rows)
     work, label = private / "harness", request["model"]["label"]
@@ -2295,6 +2298,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                                "outcome": "running", "items_already_answered": done_before, "machine_before": before}
     if managed or container:
         attempt["server_log_start"] = log_start
+    if tried:  # Linux's own sandbox: what the kernel offered it at this attempt. Only there, so that every other run keeps its exact fields
+        attempt["sandbox"] = tried
     on_card = managed and card_sampling.asked(request)  # a wish: the server goes on without it where it cannot
     if on_card:
         left_off = card_sampling.left_off(attempts)

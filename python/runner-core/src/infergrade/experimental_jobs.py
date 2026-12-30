@@ -513,7 +513,8 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
                     break
             raise OnHold(held.words())
         # The folder for models is known by what it is from before the claim until the job has ended.
-        kept = folders.enter_context(KeptFolder(index_job.files_folder(state, machine).resolve(), own=machine.own_files or machine.files is None))
+        # A folder that was named was resolved when the worker was started. A link that is in its place by now is not followed.
+        kept = folders.enter_context(KeptFolder(machine.files or index_job.files_folder(state, machine).resolve(), own=machine.own_files or machine.files is None))
         machine = machine._replace(files=kept.path, kept=kept)
         types, offered, missing = offer_now(setups, usable, machine)
         # A job that names its model needs what a managed setup needs of this moment. "" is no setup's name, and stands for such jobs here.
