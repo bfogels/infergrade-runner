@@ -25,7 +25,7 @@ infergrade capability-index run --model /models/my-model-Q4_K_M.gguf \
 
 From a checkout, `python3 scripts/capability_index.py` takes the same commands.
 
-To let a Hub queue runs for this machine, start the listener with [`infergrade start --capability-index`](hub-jobs.md#take-jobs).
+A paired machine that listens with `infergrade start` also takes [the index runs that you queue for it on the Hub](hub-jobs.md#capability-index-jobs).
 
 **The first run downloads** about 1.2 GB of benchmark tools, the questions, the pinned llama-server, the model if it is a
 listed one, and for the Complete tier a second model that plays a customer (2.6 GB). `plan` names what this machine still lacks. The

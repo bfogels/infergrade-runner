@@ -29,7 +29,7 @@ The token of this machine goes to the Hub that it was paired with and nowhere el
 ## Take jobs
 
 ```bash
-infergrade start --execution-mode local_native   # listen until you stop it
+infergrade start                                 # listen until you stop it
 infergrade run-job --run-id <run id>             # one job, then stop
 ```
 
@@ -44,15 +44,25 @@ infergrade start --autopilot --execution-mode local_native
 It works through the list and ends. The grant decides the models, tasks, downloads, number of jobs and expiry.
 `--max-jobs` can narrow it and never widen it.
 
-**Capability index jobs in the same process.** Experimental, and off unless you ask for it:
+## Capability index jobs
 
-```bash
-infergrade start --execution-mode local_native --capability-index --files /path/for/models
-```
+Experimental. `infergrade start` takes ordinary jobs and [capability index](capability-index.md) jobs in turn, one job at a time. No option is
+needed. What to know first, which it also prints each time it starts:
 
-The listener then takes ordinary jobs and [capability index](capability-index.md) jobs in turn, one job at a time. For an index
-job it **downloads the model, the pinned server and the benchmark tools**, runs programs that the model wrote
-[in a sandbox](sandbox.md), and sends the finished run to the Hub.
+- **Results are public** on the Hub once its public index is open. Until then only your account sees them. Every index run that
+  finishes here is [sent](capability-index.md#send-a-run-to-the-hub).
+- **Each job's model is downloaded and kept.** The models that Runner lists take 1 to 37 GB each. The benchmark tools take about 1.2 GB more, once.
+  A first Standard run of a 4B model needs about 5 GB of room. On NVIDIA cards the pinned server is
+  another 0.8 GB to download, and takes more once it is unpacked.
+- **Programs that the model wrote are run** to test them, [in a sandbox](sandbox.md) and nowhere else.
+
+| Option | Use |
+|---|---|
+| `--no-capability-index` | Take ordinary jobs only |
+| `--files <folder>` | Another folder for the models and servers. Default: `~/.cache/infergrade/capability-index` |
+| `--state <folder>` | Another folder for the jobs and their results. Default: `~/.infergrade/experimental-jobs` |
+
+`--once`, `--autopilot` and `--simulate` take no index job.
 
 - What holds for the [separate worker](#experimental-jobs) holds here too: Ctrl-C gives the job back, a killed job continues from
   the same `--state` folder, and a finished result is kept until the Hub has it. Use one of the two, not both, on one `--state` folder.
@@ -60,6 +70,7 @@ job it **downloads the model, the pinned server and the benchmark tools**, runs 
   have checked and ended the hold.
 - If the Hub does not give index jobs to your account, if there is no pinned server for this machine, or if there is no Python that
   the benchmark tools can use, the listener says so once, goes on with ordinary jobs, and looks again every 30 minutes.
+- If the folder for models goes away, as with a drive that you take out, no index job is taken and nothing is written in its place.
 - It takes only jobs that name their own model. For your own `--setups`, use the separate worker.
 
 ## Pause
@@ -70,8 +81,8 @@ infergrade admission resume
 infergrade admission status --json
 ```
 
-The current job goes on to its upload. Queued jobs keep their place. This also holds the capability index jobs of `infergrade start
---capability-index`: none is started, and one that was cut off is not continued before you resume. The separate experimental worker does
+The current job goes on to its upload. Queued jobs keep their place. This also holds the capability index jobs of `infergrade start`:
+none is started, and one that was cut off is not continued before you resume. The separate experimental worker does
 not read this setting.
 
 **Your own runs take part.** While a job or an experimental measurement runs, a benchmark that you start by hand does not
@@ -102,7 +113,7 @@ The run's folder is kept. Restart `infergrade start`, and it retries the upload 
 
 ## Experimental jobs
 
-A separate worker, or for the index alone [the listener](#take-jobs), runs the [capability index](capability-index.md), [public benchmarks](benchmarks.md) and
+A separate worker, or for the index alone [the listener](#capability-index-jobs), runs the [capability index](capability-index.md), [public benchmarks](benchmarks.md) and
 [timed loads](speed-and-capacity.md) that a Hub queues. It exists only where the Hub's operator has switched it on. Its
 results never enter normal rankings.
 

@@ -11,7 +11,7 @@ import sys
 import subprocess
 import warnings
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 from urllib.error import URLError
 
 from infergrade import __version__, agent_tasks, capability_index_job, endpoint_performance, endpoint_tuner, engine_qualification, experimental_jobs, index_components, one_benchmark, public_harness, public_harness_helmet
@@ -453,26 +453,28 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     start_parser.add_argument("--hostname")
     start_parser.add_argument("--poll-interval-seconds", type=float, default=10.0)
     start_parser.add_argument("--max-jobs", type=int)
-    start_parser.add_argument("--once", action="store_true")
+    start_parser.add_argument("--once", action="store_true", help="Take at most one ordinary job, then stop. Takes no capability index job.")
     start_parser.add_argument(
         "--autopilot",
         action="store_true",
-        help="Materialize and execute the paired benchmark agent's bounded Hub work plan, then exit.",
+        help="Materialize and execute the paired benchmark agent's bounded Hub work plan, then exit. Takes no capability index job.",
     )
     start_parser.add_argument(
         "--simulate",
         action="store_true",
-        help="Use simulated execution when the local runner claims jobs.",
+        help="Use simulated execution when the local runner claims jobs. Takes no capability index job.",
     )
-    start_parser.add_argument(
+    index_choice = start_parser.add_mutually_exclusive_group()
+    index_choice.add_argument(
         "--capability-index",
         action="store_true",
-        help="Also take capability index jobs that name their own model. This machine downloads the model, a pinned server and the benchmark tools, "
-             "and sends each finished run to the Hub.",
+        default=True,
+        help="The default: also take capability index jobs, one job of either kind at a time. This machine downloads the model that a job names, a pinned server "
+             "and the benchmark tools, and sends each finished run to the Hub.",
     )
-    start_parser.add_argument("--files", metavar="DIR", help="With --capability-index: folder for the models and servers that it downloads. "
-                                                             "Default: capability_index_files in the --state folder.")
-    start_parser.add_argument("--state", metavar="DIR", help="With --capability-index: folder for its jobs and results. Default: ~/.infergrade/experimental-jobs")
+    index_choice.add_argument("--no-capability-index", dest="capability_index", action="store_false", help="Take ordinary jobs only.")
+    start_parser.add_argument("--files", metavar="DIR", help="Folder for the models and servers that capability index jobs download. Default: ~/.cache/infergrade/capability-index")
+    start_parser.add_argument("--state", metavar="DIR", help="Folder for capability index jobs and their results. Default: ~/.infergrade/experimental-jobs")
     start_parser.add_argument("--json", action="store_true", help="Print the final machine-readable worker summary.")
     _add_api_token_argument(start_parser)
 
@@ -1465,7 +1467,6 @@ def main(argv: Optional[list] = None) -> int:
         return 0
 
     if args.command == "start":
-        _check_index_options(args)
         api_url = _require_runner_api_url(args.api_url, args.api_token)
         execution_mode = _resolve_local_execution_mode(args.execution_mode)
         worker_id = _resolve_runner_worker_id(args.worker_id, execution_mode)
@@ -1518,12 +1519,11 @@ def main(argv: Optional[list] = None) -> int:
                     worker_id=worker_id,
                     hostname=args.hostname,
                     api_token=api_token,
-                    run_token=None,
                     simulate=bool(args.simulate),
                     poll_interval_seconds=args.poll_interval_seconds,
                     max_jobs=args.max_jobs,
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
-                    **({"index_jobs": _index_jobs(args, api_url, api_token)} if args.capability_index else {}),
+                    **(_index_jobs(args, api_url, api_token) if args.capability_index and not args.simulate else {"run_token": None}),
                 )
             except RunnerTokenInvalidError as exc:
                 _exit_for_invalid_runner_token(exc, api_token)
@@ -1606,28 +1606,17 @@ def main(argv: Optional[list] = None) -> int:
     return _run_local_request(request)
 
 
-def _check_index_options(args: argparse.Namespace) -> None:
-    """What `start` cannot do together with --capability-index, said before anything is set up."""
-    if not args.capability_index:
-        if args.files or args.state:
-            raise SystemExit("--files and --state go with --capability-index.")
-        return
-    for given, option in ((args.once, "--once"), (args.autopilot, "--autopilot"), (args.simulate, "--simulate")):
-        if given:
-            raise SystemExit("--capability-index does not go with %s. For one capability index job use `infergrade experimental-worker --capability-index --once`." % option)
-
-
-def _index_jobs(args: argparse.Namespace, api_url: str, api_token: Optional[str]):
-    """The listener's side of the capability index queue. Loaded only when it is asked for."""
-    from infergrade.worker.index_queue import IndexJobs
+def _index_jobs(args: argparse.Namespace, api_url: str, api_token: Optional[str]) -> Dict[str, Any]:
+    """What the listener's loop needs to take capability index jobs too. The other side is loaded only then."""
+    from infergrade.worker.index_queue import IndexJobs, default_files
 
     # Programs that a benchmark starts must not find a token in their environment. The listener has the same ones as arguments.
-    run_token = os.environ.pop("INFERGRADE_RUN_TOKEN", "").strip()
+    run_token = os.environ.pop("INFERGRADE_RUN_TOKEN", "").strip() or None
     for name in ("INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN"):
         os.environ.pop(name, None)
     state = Path(args.state).expanduser() if args.state else Path.home() / ".infergrade" / "experimental-jobs"
-    return IndexJobs(api_url, run_token or api_token, state, Path(args.files).expanduser().resolve() if args.files else None,
-                     lambda message: print(message, file=sys.stderr, flush=True))
+    files = Path(args.files).expanduser() if args.files else default_files()
+    return {"run_token": run_token, "index_jobs": IndexJobs(api_url, run_token or api_token, state, files.resolve(), lambda message: print(message, file=sys.stderr, flush=True))}
 
 
 def _not_now(reason: Exception) -> int:
