@@ -1,4 +1,4 @@
-"""The files of the shortlist of 29 December 2026 as built-in models: what each entry has to be, without a network and without a model file."""
+"""The files of the shortlist of 29 December 2026, and those listed a day later, as built-in models: what each entry has to be, without a network and without a model file."""
 import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import hashlib
@@ -28,6 +28,15 @@ SHORTLIST = {
     "flint-1.1-ud-q3_k_xl": (18544260864, "33a03fc567d6eacfa94445c7f2b6cdd6f08c982e5a653b494b9f72b0647381a3", None, batches.TEMPLATES_OWN),
     "ternary-bonsai-2.5-27b": (7673194848, "84496171ca79d4d33fb45612a2afd8303ec494baf916281023b7dc9cb3b3b9fa", ["medium", "xhigh"], "xhigh"),
     "nemotron-3.5-bolt-e2b": (4094252352, "ca72b685d193c997f7a118aa00d95bf82b6ca69de7b91e540b4b602ac570c014", [], batches.ON),
+    # Listed on 30 December 2026.
+    "agent-venus-35b-a3b": (36129599648, "51d618c055229bc676eeb3c4f5837daa48d8acd452f167988a327bdc9dd8d3a3", ["low", "high", "xhigh"], "xhigh"),
+    "nemochonk-nano-95b-a7b-ud-q2_k_xl": (38325811744, "fd09188dc98e3e33729367362be9d7287440c0c5a727de7b8f621d54efbad329", ["low", "high", "max"], "max"),
+    "muse-glimmer-1.5-30b-q3_k_m": (13962543488, "470939b115ebd3f2da574d9af60a678abeea1a20ca9361d55efc34621d51d190", ["low", "medium", "high", "xhigh"], "xhigh"),
+    "openfrognano-4b": (2736583328, "f7768dcff3b1ae2db82f111a6d3495a63f0b06811c902ddd1e3f2d3f52717745", [], batches.ON),
+    "medgemma-2-26b-a4b": (16392451136, "b2fcdd1cb5c8f7d78b6996969840f0a189575258ebf9c7a27962391a37b722b9", [], batches.ON),
+    "medgemma-2-e4b": (5648984352, "dd1faa93f7ad4c163101340870d38a33d16d1006701290d96fc515fe5341da6f", [], batches.ON),
+    "apriel-agent-26b-a4b": (17724680544, "39ea0522e219a87daec8baaa0bc93fdf0ea85ec087449459cb6cde83747e0984", [], batches.ON),
+    "s5-nano": (2783446688, "c7040c0770c427d06eb22643e41f061a1bc30e267f07dbcad5a9861b4564003b", [], batches.ON),
 }
 
 
@@ -58,7 +67,7 @@ class Shortlist(unittest.TestCase):
                     off = index.asked_to_think(model, "off")["sampler"]
                     lane._check_sampler(off)
                     self.assertNotEqual(off["settings"], model["sampler"]["settings"])
-        self.assertEqual({name for name in SHORTLIST if "off_settings" in index.MODELS[name].get("reasoning", {})}, {"qwen4-35b-a3b", "qwen4-35b-a3b-q3_k_m", "ternary-bonsai-2.5-27b"})
+        self.assertEqual({name for name in SHORTLIST if "off_settings" in index.MODELS[name].get("reasoning", {})}, {"qwen4-35b-a3b", "qwen4-35b-a3b-q3_k_m", "ternary-bonsai-2.5-27b", "s5-nano"})
 
     def test_the_proof_that_each_is_expected_to_give(self):
         """By the entry alone: two levels or more, or a switch. Flint has neither, and is not said to be a model that does not think."""
@@ -70,8 +79,8 @@ class Shortlist(unittest.TestCase):
         self.assertEqual([name for name, kind in kinds.items() if kind is None], ["flint-1.1", "flint-1.1-ud-q3_k_xl"])
         self.assertIn("its levels not declared", index.level_words(index.asked_to_think(index.load_model("flint-1.1"), None)["thinking"]["level"]))
 
-    # What the templates of these three make of thinking off: the level whose prompt it is. The other templates render another prompt than any level.
-    NO_OFF = {"minico-m2.1-1.7b": "low", "llm-jp-4.2-8b-thinking": "medium", "muse-glimmer-1.5-30b": "xhigh"}
+    # What the templates of these make of thinking off: the level whose prompt it is. The other templates render another prompt than any level.
+    NO_OFF = {"minico-m2.1-1.7b": "low", "llm-jp-4.2-8b-thinking": "medium", "muse-glimmer-1.5-30b": "xhigh", "muse-glimmer-1.5-30b-q3_k_m": "xhigh", "nemochonk-nano-95b-a7b-ud-q2_k_xl": "high"}
     ONE_PROMPT = ("flint-1.1", "flint-1.1-ud-q3_k_xl")
 
     def test_a_model_without_an_off_is_refused_before_anything_is_prepared(self):
@@ -109,8 +118,8 @@ class Shortlist(unittest.TestCase):
                             self.assertEqual(index.main([command, "--model", name, "--thinking", "off", "--output", str(place), *more]), 2)
                         self.assertIn("this model's template has no off: it asks at %s. --thinking takes %s\n" % (level, takes), out.getvalue())
                         self.assertFalse(place.exists())
-                with self.assertRaisesRegex(index.IndexError_, r"has no level max. --thinking takes %s$" % takes):
-                    index.asked_to_think(index.load_model(name), "max")
+                with self.assertRaisesRegex(index.IndexError_, r"has no level ultra. --thinking takes %s$" % takes):
+                    index.asked_to_think(index.load_model(name), "ultra")  # no listed model has this one
 
     def test_the_others_keep_their_off_with_the_makers_sampler_for_it(self):
         for name, one in index.MODELS.items():
@@ -193,6 +202,12 @@ class Shortlist(unittest.TestCase):
                 self.assertIn("%s, tier Standard, on %s" % (index.MODELS[name]["label"], kind), said)
                 self.assertIn("the model (%.1f GB)" % (size / 1e9), said)
                 self.assertIn("Reasoning ", said)
+
+    def test_a_second_file_of_a_model_differs_in_the_file_alone(self):
+        for one, other in (("muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-q3_k_m"), ("qwen4-35b-a3b", "qwen4-35b-a3b-q3_k_m"), ("cascade-3-30b-a3b", "cascade-3-30b-a3b-q4_0")):
+            with self.subTest(other):
+                self.assertEqual({key for key in index.MODELS[one] if index.MODELS[one][key] != index.MODELS[other][key]}, {"label", "file", "bytes", "sha256", "url"})
+                self.assertEqual(*(index.MODELS[name]["url"].rpartition("/")[0] for name in (one, other)))  # of one revision of one repository
 
     def test_the_definition_is_the_frozen_one_and_knows_nothing_of_the_list(self):
         self.assertEqual(definition.load()["sha256"], "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5")
