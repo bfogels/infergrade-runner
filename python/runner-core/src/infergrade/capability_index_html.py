@@ -23,6 +23,7 @@ from . import capability_index_batches as batches
 from . import capability_index_definition as definition
 from . import capability_index_evidence as evidence
 from . import public_harness_card_sampling as card_sampling
+from . import split_model
 from .paths import runner_root
 
 # The same names and reasons as the text report. The index run puts its own definition's here when it works with another one.
@@ -359,8 +360,10 @@ def _setup(summary: Mapping[str, Any]) -> str:
     """How the run was set up, as a table: what a reader needs to repeat it, and nothing that the first line has to carry."""
     setup, index, components = summary["setup"], summary["index"], summary["components"]
     model, sampler = setup["model"], setup["model"].get("sampler") or {}
-    rows = [("Model file", "%s%s" % (escape(model["label"]), " (%s)" % escape(model["file"]) if model.get("file") else "")),
-            ("Its sha256", '<span class="mono">%s</span>' % escape(model["sha256"])),
+    held = model.get(split_model.FIELD)
+    parts = len(held["parts"]) if held else 0
+    rows = [("Model file", "%s%s" % (escape(model["label"]), " (%s%s)" % (escape(model["file"]), ", the first of %d files" % parts if parts else "") if model.get("file") else "")),
+            ("Its split manifest digest" if held else "Its sha256", '<span class="mono">%s</span>' % escape(held["sha256"] if held else model["sha256"])),
             *([("Quant by", "%s <span class=\"meta\">%s at %s</span>" % (escape(maker_words(model)), escape(model["source"].get("repository") or ""),
                                                                       escape(str(model["source"].get("revision") or "")[:12])))] if provider_of(model) else []),
             ("Machines", escape("; ".join(machine_words(seen, setup["machines"]) for seen in setup["machines"]))) if setup.get("machines") else

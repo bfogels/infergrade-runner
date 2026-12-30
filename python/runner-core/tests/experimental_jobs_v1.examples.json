@@ -1,6 +1,26 @@
 {
  "job_version": 1,
  "about": "Both Runner and Hub must accept every valid job and refuse every invalid one. Runner owns this file.",
+ "split_manifest": {
+  "format": "infergrade.split_manifest.v1",
+  "definition": "The split manifest digest of `infergrade.split_manifest.v1` is the SHA-256 of one line per part, in order: the part's SHA-256 as 64 lowercase hexadecimal digits, one ASCII space, its size in bytes as a positive decimal number without padding, and a line feed. A line feed ends every line, the last one too, and there are no other bytes.",
+  "vector": {
+   "parts": [
+    {
+     "content": "a",
+     "sha256": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+     "size_bytes": 1
+    },
+    {
+     "content": "bc",
+     "sha256": "1e0bbd6c686ba050b8eb03ffeedc64fdc9d80947fce821abbe5d6dc8d252c5ac",
+     "size_bytes": 2
+    }
+   ],
+   "size_bytes": 3,
+   "sha256": "524019990153ea78f5fb034a8ab68ffe88d4bafb70dd0d68dc951ee1653229ad"
+  }
+ },
  "valid": [
   {
    "job_version": 1,
@@ -236,6 +256,283 @@
     "component_wall_seconds": 43200
    },
    "index_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  {
+   "job_version": 1,
+   "type": "capability-index",
+   "model": {
+    "label": "example-model-q4_k_m",
+    "split_manifest": {
+     "format": "infergrade.split_manifest.v1",
+     "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+     "size_bytes": 3006,
+     "parts": [
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+       "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+       "size_bytes": 1001
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+       "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+       "size_bytes": 1002
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+       "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+       "size_bytes": 1003
+      }
+     ]
+    }
+   },
+   "index": "capability-index-v1.0-candidate.16",
+   "tier": "quick",
+   "protocol": "reference_v1",
+   "sampler": {
+    "settings": {
+     "temperature": 0.6,
+     "top_p": 0.95,
+     "top_k": 20
+    },
+    "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+   },
+   "limits": {
+    "component_wall_seconds": 43200
+   }
+  },
+  {
+   "job_version": 1,
+   "type": "capability-index",
+   "model": {
+    "label": "example-model-q4_k_m",
+    "split_manifest": {
+     "format": "infergrade.split_manifest.v1",
+     "sha256": "0c03857fd3ae7b036f6839b02f17e53ad0707c537cd4d9c49c20f10e656b13c4",
+     "size_bytes": 2003,
+     "parts": [
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Q4_K_M/Example-Model-Q4_K_M-00001-of-00002.gguf",
+       "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+       "size_bytes": 1001
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Q4_K_M/Example-Model-Q4_K_M-00002-of-00002.gguf",
+       "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+       "size_bytes": 1002
+      }
+     ]
+    },
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    }
+   },
+   "index": "capability-index-v1.0-candidate.16",
+   "tier": "quick",
+   "protocol": "reference_v1",
+   "sampler": {
+    "settings": {
+     "temperature": 0.6,
+     "top_p": 0.95,
+     "top_k": 20
+    },
+    "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+   },
+   "limits": {
+    "component_wall_seconds": 43200
+   }
+  },
+  {
+   "job_version": 1,
+   "type": "capability-index",
+   "model": {
+    "label": "example-model-q4_k_m",
+    "split_manifest": {
+     "format": "infergrade.split_manifest.v1",
+     "sha256": "1b7c193f77476e66f07d9de63a7cd9b35f3c4854d86787c1a08ad1d2fdc420b8",
+     "size_bytes": 32528,
+     "parts": [
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00032.gguf",
+       "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+       "size_bytes": 1001
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00032.gguf",
+       "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+       "size_bytes": 1002
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00032.gguf",
+       "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+       "size_bytes": 1003
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00004-of-00032.gguf",
+       "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+       "size_bytes": 1004
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00005-of-00032.gguf",
+       "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+       "size_bytes": 1005
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00006-of-00032.gguf",
+       "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+       "size_bytes": 1006
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00007-of-00032.gguf",
+       "sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+       "size_bytes": 1007
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00008-of-00032.gguf",
+       "sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+       "size_bytes": 1008
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00009-of-00032.gguf",
+       "sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+       "size_bytes": 1009
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00010-of-00032.gguf",
+       "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "size_bytes": 1010
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00011-of-00032.gguf",
+       "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       "size_bytes": 1011
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00012-of-00032.gguf",
+       "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+       "size_bytes": 1012
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00013-of-00032.gguf",
+       "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+       "size_bytes": 1013
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00014-of-00032.gguf",
+       "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "size_bytes": 1014
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00015-of-00032.gguf",
+       "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+       "size_bytes": 1015
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00016-of-00032.gguf",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "size_bytes": 1016
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00017-of-00032.gguf",
+       "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+       "size_bytes": 1017
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00018-of-00032.gguf",
+       "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+       "size_bytes": 1018
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00019-of-00032.gguf",
+       "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+       "size_bytes": 1019
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00020-of-00032.gguf",
+       "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+       "size_bytes": 1020
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00021-of-00032.gguf",
+       "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+       "size_bytes": 1021
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00022-of-00032.gguf",
+       "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+       "size_bytes": 1022
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00023-of-00032.gguf",
+       "sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+       "size_bytes": 1023
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00024-of-00032.gguf",
+       "sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+       "size_bytes": 1024
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00025-of-00032.gguf",
+       "sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+       "size_bytes": 1025
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00026-of-00032.gguf",
+       "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "size_bytes": 1026
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00027-of-00032.gguf",
+       "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       "size_bytes": 1027
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00028-of-00032.gguf",
+       "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+       "size_bytes": 1028
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00029-of-00032.gguf",
+       "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+       "size_bytes": 1029
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00030-of-00032.gguf",
+       "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "size_bytes": 1030
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00031-of-00032.gguf",
+       "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+       "size_bytes": 1031
+      },
+      {
+       "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00032-of-00032.gguf",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "size_bytes": 1032
+      }
+     ]
+    }
+   },
+   "index": "capability-index-v1.0-candidate.16",
+   "tier": "quick",
+   "protocol": "reference_v1",
+   "sampler": {
+    "settings": {
+     "temperature": 0.6,
+     "top_p": 0.95,
+     "top_k": 20
+    },
+    "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+   },
+   "limits": {
+    "component_wall_seconds": 43200
+   }
   }
  ],
  "invalid": [
@@ -1970,6 +2267,1039 @@
     },
     "index_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "batch": 2
+   }
+  },
+  {
+   "why": "a split model whose parts are in another order",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "18eb77bdefe7c6d72d0fc5e60e9120525ceb0dfe5ca3b2786aa997228229d414",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model without one of its parts",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "767821536ddb9f15a8340eaf707115c6ec3e92171eda825cf9c070f59a1bc5a5",
+      "size_bytes": 2004,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model without its last part",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "0c03857fd3ae7b036f6839b02f17e53ad0707c537cd4d9c49c20f10e656b13c4",
+      "size_bytes": 2003,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model with one part twice",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "f468c9b86662313a23f5369324d6463d88ce2215fb846968d690aa74ad69eef9",
+      "size_bytes": 3005,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model with a part of another repository",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/other-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model with a part of another revision",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/76543210fedcba9876543210fedcba9876543210/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model with a part in another folder",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/other/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model with a part of another name",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q5_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model of one part",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "37782f75611c20ba597931f382460688458b9e5219bc0b8f8e28a8196f703198",
+      "size_bytes": 1001,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00001.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model of more than 32 parts",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "b6e1903e7e9f468dd202c3ccab53667f6c9ce66d6cfbc7d602bbbcd574aeb9a0",
+      "size_bytes": 33561,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00033.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00033.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00033.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00004-of-00033.gguf",
+        "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "size_bytes": 1004
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00005-of-00033.gguf",
+        "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "size_bytes": 1005
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00006-of-00033.gguf",
+        "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "size_bytes": 1006
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00007-of-00033.gguf",
+        "sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+        "size_bytes": 1007
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00008-of-00033.gguf",
+        "sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+        "size_bytes": 1008
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00009-of-00033.gguf",
+        "sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+        "size_bytes": 1009
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00010-of-00033.gguf",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size_bytes": 1010
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00011-of-00033.gguf",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "size_bytes": 1011
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00012-of-00033.gguf",
+        "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "size_bytes": 1012
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00013-of-00033.gguf",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "size_bytes": 1013
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00014-of-00033.gguf",
+        "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "size_bytes": 1014
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00015-of-00033.gguf",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "size_bytes": 1015
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00016-of-00033.gguf",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "size_bytes": 1016
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00017-of-00033.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1017
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00018-of-00033.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1018
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00019-of-00033.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1019
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00020-of-00033.gguf",
+        "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "size_bytes": 1020
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00021-of-00033.gguf",
+        "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "size_bytes": 1021
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00022-of-00033.gguf",
+        "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "size_bytes": 1022
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00023-of-00033.gguf",
+        "sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+        "size_bytes": 1023
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00024-of-00033.gguf",
+        "sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+        "size_bytes": 1024
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00025-of-00033.gguf",
+        "sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+        "size_bytes": 1025
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00026-of-00033.gguf",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size_bytes": 1026
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00027-of-00033.gguf",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "size_bytes": 1027
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00028-of-00033.gguf",
+        "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "size_bytes": 1028
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00029-of-00033.gguf",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "size_bytes": 1029
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00030-of-00033.gguf",
+        "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "size_bytes": 1030
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00031-of-00033.gguf",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "size_bytes": 1031
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00032-of-00033.gguf",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "size_bytes": 1032
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00033-of-00033.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1033
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model whose digest is not that of its parts",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model with its first part's sha256 as its digest",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model whose size is not the sum of its parts",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+      "size_bytes": 3007,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model of more than 1 TB",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "4d0fa89a0b127feef8b0dab0a72be3abe4b1ccb90381f1169ff9c3f7ac8e5b63",
+      "size_bytes": 1000000002005,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1000000000000
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split manifest of another format",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v2",
+      "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split manifest without its format",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model with a url beside its manifest",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     },
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf"
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model with a file's sha256 beside its manifest",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     },
+     "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525"
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split manifest digest as the sha256 of the first part alone",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+     "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+     "size_bytes": 3006
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a split model whose part says more than url, sha256 and size_bytes",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001,
+        "label": "x"
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
+    },
+    "index": "capability-index-v1.0-candidate.16",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
    }
   }
  ]

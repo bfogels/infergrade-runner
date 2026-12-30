@@ -58,6 +58,7 @@ from infergrade import paired_difference  # noqa: E402
 from infergrade import kept_folder  # noqa: E402 - the folder for models, known by what it is
 from infergrade import place_file  # noqa: E402
 from infergrade import pinned_files  # noqa: E402 - where a fetched file goes beside other people's
+from infergrade import split_model  # noqa: E402 - a model in several files
 from infergrade import capability_index_at_once as at_once_measured  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_automation as automation  # noqa: E402
@@ -164,6 +165,7 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # `at_once`, `customer`, `reasoning`, `terminal_bench_turns` and `model.source` null where there is none, and a run of a batch has its `round` also when that is 1. A report without one of these
 # is of a folder that an earlier version began: there it is not known, and it does not mean false. New too: `time_per_task`, on each row and for the run. Nothing of candidate_7 is gone or means something else.
 # `passed_by_question` on a row with a score: which of its questions passed, one character each in the order of the panel, see `by_question`.
+# New where the model is split into several files, and nowhere else: `setup.model.split_manifest` in the place of its `sha256`, and `model_split_manifest_sha256` in the place of `model_sha256`.
 # `publishable` is gone, which was false in every report before: it was written when no index report left the machine, and read as a promise that a run stays private.
 # Nothing here read it. `experimental` stays: the index is, and its method can still change. Whether a run is public no field says (capability_index_job.for_the_hub).
 VERSION = "infergrade.capability_index_run.candidate_8"
@@ -281,13 +283,17 @@ def _which_file(file: Path) -> Dict[str, Any]:
     return {"file": file.name, "size_bytes": seen.st_size, "inode": seen.st_ino, "modified_ns": seen.st_mtime_ns}
 
 
-def source_of(model: Mapping[str, Any], file: Path, sha256: str) -> Optional[Dict[str, str]]:
+def source_of(model: Mapping[str, Any], file: Path, sha256: Optional[str], receipts: Optional[Path] = None) -> Optional[Dict[str, str]]:
     """The setup's `model.source`: where the file is from by its address, and in `known_from` how that is known.
 
     `stated`: a person said it of a file on this machine. `fetched`: this Runner downloaded this very file from that Hugging Face repository at that commit, by the receipt
     that it wrote when it had received and checked it. Without either there is no `known_from`: a file that was found may have come from anywhere, also where its bytes are
     the same. Runner's downloads never use a token. Nothing here checks a statement: a Hub can, by the file's digest and size. An address that is no public locator is not
     recorded, only that it is none (`NOT_PUBLIC`)."""
+    if model.get(split_model.FIELD):  # fetched only where every part was. The receipts lie beside the set's own folder
+        parts = model[split_model.FIELD]["parts"]
+        each = [source_of({"url": part["url"]}, path, part["sha256"], file.parent.parent) for path, part in zip(split_model.beside(file, len(parts)), parts)]
+        return next((one for one in each if one and "known_from" not in one), each[0])
     if not model.get("url"):
         return None
     found = model_source(model["url"])
@@ -296,7 +302,7 @@ def source_of(model: Mapping[str, Any], file: Path, sha256: str) -> Optional[Dic
     if model.get("path"):
         return {**found, "known_from": "stated"}
     whole = {"state": "fetched", "url": model["url"], **_which_file(file)}
-    receipt = _receipt(file.parent, sha256) or {}
+    receipt = _receipt(receipts or file.parent, str(sha256)) or {}
     return {**found, **({"known_from": "fetched"} if {key: receipt.get(key) for key in whole} == whole else {})}
 
 
@@ -1037,24 +1043,29 @@ def fetched(url: str, wished: Path, sha256: str, size: int, say: Callable[[str],
     else:
         if target.name != wished.name and os.path.lexists(wished):
             say("%s holds other data and is left as it is, so the file gets the name %s. Remove it only if you have made sure that it is left from a copy that broke off" % (wished, target.name))
-        listener = watching or (lambda stage, there, whole: None)
-        # A public address is noted before the first byte, so that a download that goes on later is known to be of one address too. No other address is written down.
-        public, partial = stage == MODEL and model_source(url) is not None, pinned_files.partial_of(target, sha256)
-        earlier = _receipt(target.parent, sha256) or {}
-        one_address = public and (not os.path.lexists(partial) or (earlier.get("state"), earlier.get("url")) == ("begun", url))
-        if one_address:
-            _write_receipt(target.parent, sha256, state="begun", url=url)
-        received = False
-        try:
-            received = fetch(url, target, sha256, size, say, lambda there: listener(stage, there, size))
-        finally:
-            listener(None, 0, 0)
-            if one_address and not received and not os.path.lexists(partial) and (_receipt(target.parent, sha256) or {}).get("state") == "begun":  # nothing of a download is left
-                _still_there(target)
-                _receipt_at(target.parent, sha256).unlink(missing_ok=True)
-        if one_address and received:
-            _write_receipt(target.parent, sha256, state="fetched", url=url, **_which_file(target))
+        _received(url, target, sha256, size, say, stage, target.parent)
     return target
+
+
+def _received(url: str, target: Path, sha256: str, size: int, say: Callable[[str], None], stage: str, receipts: Path) -> None:
+    """Fetch the pinned file to this very path, with its receipt in that folder."""
+    listener = watching or (lambda stage, there, whole: None)
+    # A public address is noted before the first byte, so that a download that goes on later is known to be of one address too. No other address is written down.
+    public, partial = stage == MODEL and model_source(url) is not None, pinned_files.partial_of(target, sha256)
+    earlier = _receipt(receipts, sha256) or {}
+    one_address = public and (not os.path.lexists(partial) or (earlier.get("state"), earlier.get("url")) == ("begun", url))
+    if one_address:
+        _write_receipt(receipts, sha256, state="begun", url=url)
+    received = False
+    try:
+        received = fetch(url, target, sha256, size, say, lambda there: listener(stage, there, size))
+    finally:
+        listener(None, 0, 0)
+        if one_address and not received and not os.path.lexists(partial) and (_receipt(receipts, sha256) or {}).get("state") == "begun":  # nothing of a download is left
+            _still_there(target)
+            _receipt_at(receipts, sha256).unlink(missing_ok=True)
+    if one_address and received:
+        _write_receipt(receipts, sha256, state="fetched", url=url, **_which_file(target))
 
 
 @contextlib.contextmanager
@@ -1273,7 +1284,7 @@ def known_by_digest(model: Dict[str, Any]) -> Dict[str, Any]:
 
 def _load_model(name: str, sampler: Optional[str] = None, source: Optional[str] = None, label: Optional[str] = None) -> Dict[str, Any]:
     """A listed model, a GGUF file with its sampler given on the command line, or a JSON file:
-    label, sampler {settings, source}, and either url + sha256 + bytes or path."""
+    label, sampler {settings, source}, and either url + sha256 + bytes or path. A model in several files has `split_manifest` in their place, as in a job."""
     if name in MODELS:
         return dict(MODELS[name])
     path = Path(name).expanduser()
@@ -1288,6 +1299,12 @@ def _load_model(name: str, sampler: Optional[str] = None, source: Optional[str] 
                 "sampler": sampler_from(sampler, source)}
     model = json.loads(path.read_text(encoding="utf-8"))
     missing = [key for key in ("label", "sampler") if key not in model]
+    if split_model.FIELD in model:
+        manifest = model[split_model.FIELD]
+        wrong = "the model file of a split model needs label, sampler and split_manifest, and no path, url or sha256" if missing or {"path", "url", "sha256"} & set(model) else split_model.problem(manifest, _PUBLIC_FILE, 10**12)
+        if wrong or model.get("bytes") not in (None, manifest["size_bytes"]):
+            raise IndexError_(wrong or "the model file's bytes are not those of its split_manifest")
+        return {"cards": "0", **model, "bytes": manifest["size_bytes"], "file": split_model.first_file(manifest)}
     if missing or not ("path" in model or all(key in model for key in ("url", "sha256", "bytes"))):
         raise IndexError_("the model file needs label, sampler, and either path or url with sha256 and bytes")
     model.setdefault("cards", "0")
@@ -1299,7 +1316,47 @@ def _load_model(name: str, sampler: Optional[str] = None, source: Optional[str] 
     return model
 
 
-def model_file(model: Dict[str, Any], files: Path, say: Callable[[str], None]) -> Tuple[str, str]:
+def fetched_parts(model: Mapping[str, Any], files: Path, say: Callable[[str], None]) -> Path:
+    """The first file of a split model, once every part is there under its own name and was checked. Called under the lock for fetching.
+
+    Each part is fetched and continued as a single file is, but to its very name: llama.cpp finds the parts by their names. So a name that holds anything else is
+    refused and left as it is, and a copy of a part under another name is not looked for. What is there stays where a later part fails, and the same command goes on."""
+    first, parts = files / model["file"], model[split_model.FIELD]["parts"]
+    folder, paths = first.parent, split_model.beside(first, len(parts))
+    if os.path.lexists(folder) and (folder.is_symlink() or not folder.is_dir()):
+        raise IndexError_("%s is no folder of Runner's own for the parts of a model. It was left as it is; move it away" % folder)
+    folder.mkdir(parents=not _still_there(folder), exist_ok=True)
+    listener, whole, before, new = watching or (lambda stage, there, whole: None), split_model.total_bytes(parts), 0, False
+    try:
+        for path, part in zip(paths, parts):
+            if os.path.lexists(path):
+                if not lane.is_this_part(path, part):
+                    _still_there(path)
+                    raise IndexError_("there is another file named %s in %s, where a part of the model should go. It was left as it is; move it away" % (path.name, folder))
+            else:
+                new = True
+                with watched(lambda stage, there, _size: listener(stage, before + there, whole) if stage else None):  # noqa: B023 - called here and now
+                    _received(part["url"], path, part["sha256"], part["size_bytes"], say, MODEL, files)
+            before += part["size_bytes"]
+    finally:
+        listener(None, 0, 0)
+    _still_there(first)
+    lane.check_parts(first, model[split_model.FIELD])  # all of them, as they lie there now
+    if not new:
+        say("using the %d files of the model already in %s" % (len(parts), folder))
+    return first
+
+
+def _asked_model(model: Mapping[str, Any], found: Mapping[str, Any]) -> Dict[str, Any]:
+    """The model in the lane's words. Of a split one the path is its first file, and the lane checks every part."""
+    held = model.get(split_model.FIELD)
+    return {"label": model["label"], "path": found["model"], **({split_model.FIELD: split_model.without_links(held)} if held else {"sha256": found["model_sha256"]})}
+
+
+def model_file(model: Dict[str, Any], files: Path, say: Callable[[str], None]) -> Tuple[str, Optional[str]]:
+    """The path that the server is given, and the file's SHA-256. A split model has none, and the path is its first part's."""
+    if model.get(split_model.FIELD):
+        return str(fetched_parts(model, files, say)), None
     if model.get("path"):
         path = Path(model["path"]).expanduser().resolve()
         if not path.is_file():
@@ -1407,7 +1464,7 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
             free_disk = max(free_disk, spec.get("free_disk_gb") or 0)
         named = {} if agent_benchmark(component) == agent_tasks.BENCHMARKS[0] else {"benchmark": agent_benchmark(component)}  # without a name the lane runs 2.1, as it always did
         return {"request_version": agent_tasks.REQUEST_VERSION, **named, "tasks": panel[len(agent_prefix(component)):], "trials": 1, "protocol": PROTOCOL,
-                "model": {"label": model["label"], "path": found["model"], "sha256": found["model_sha256"]},
+                "model": _asked_model(model, found),
                 "server": {"mode": "managed", "binary": found["server"], "binary_sha256": found["server_sha256"],
                            "context_tokens": spec["context"], "gpu_layers": 0 if kind == "cpu" else 99},
                 # The agent asks more often than it takes turns: it also summarizes, and asks again after a reply it cannot read.
@@ -1420,7 +1477,7 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
     count *= COMPONENTS[component].get("replies_per_item", 1)  # for the limit on all tokens: a conversation is many replies
     request: Dict[str, Any] = {
         "request_version": lane.REQUEST_VERSION, "panel": panel, "protocol": PROTOCOL,
-        "model": {"label": model["label"], "path": found["model"], "sha256": found["model_sha256"]},
+        "model": _asked_model(model, found),
         "server": {"mode": "managed", "binary": found["server"], "binary_sha256": found["server_sha256"],
                    "context_tokens": place_context(component, reply, pinned), "gpu_layers": 0 if kind == "cpu" else 99},
         "limits": {"output_tokens_per_item": reply, "total_output_tokens": min(50_000_000, (count + 8) * reply),
@@ -2003,7 +2060,7 @@ def over_budget_before(model: Mapping[str, Any], kind: str, needs: Sequence[Tupl
         return lane.NoReading("the free memory of this machine could not be learned")
     seen: Dict[str, Any] = {}
     with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
-        kept = lane._load(lane.default_cache() / at_once_measured.KEPT / (TAKES % str(model.get("sha256"))[:32]))
+        kept = lane._load(lane.default_cache() / at_once_measured.KEPT / (TAKES % split_model.kept_name(model)))
         seen = {name: float(kept[name]) for name in ("cache_mib_per_token", "other_mib", "working_set_mib", "processor_mib")}
     if seen:
         free = max(0.0, min(seen["working_set_mib"], free - seen["processor_mib"]))
@@ -2090,7 +2147,7 @@ def look_at_memory(memory: List[Optional[Dict[str, float]]], request: Dict[str, 
     if seen and "settled_mib" in seen:
         with contextlib.suppress(OSError):
             (cache / at_once_measured.KEPT).mkdir(exist_ok=True, mode=0o700)
-            write_json_atomic(str(cache / at_once_measured.KEPT / (TAKES % request["model"]["sha256"][:32])), {name: seen[name] for name in ("cache_mib_per_token", "other_mib", "working_set_mib", "processor_mib")})
+            write_json_atomic(str(cache / at_once_measured.KEPT / (TAKES % split_model.kept_name(request["model"]))), {name: seen[name] for name in ("cache_mib_per_token", "other_mib", "working_set_mib", "processor_mib")})
     return None
 
 
@@ -2887,10 +2944,10 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         return result
     if setup is not None:
         recorded = (identity.get("request") or {}) if spec.get("agent") else identity
-        result["model_sha256"] = (recorded.get("model") or {}).get("sha256")
-        for what, theirs, ours in (("the model file", result["model_sha256"], setup["model"].get("sha256")), ("the mode", recorded.get("protocol"), setup.get("protocol"))):
+        result.update(split_model.digest_field(recorded.get("model"), "model_"))
+        for what, theirs, ours in (("the model file", split_model.identity_of(recorded.get("model")), split_model.identity_of(setup["model"])), ("the mode", recorded.get("protocol"), setup.get("protocol"))):
             if theirs and theirs != ours:
-                result["problem"] = "its saved run asked %s %s, and this run's setup names %s. It is not this run's score" % (what, str(theirs)[:16], str(ours)[:16])
+                result["problem"] = "its saved run asked %s %s, and this run's setup names %s. It is not this run's score" % (what, split_model.shown(theirs), split_model.shown(ours))
                 return result
     seen = machines_of(folder, report)
     result.update(machine=seen[0] if seen else None, **({"other_machines": seen[1:]} if len(seen) > 1 else {}))
@@ -3535,7 +3592,7 @@ def extension_lines(summary: Mapping[str, Any]) -> List[str]:
 def text_report(summary: Mapping[str, Any]) -> str:
     index, setup = summary["index"], summary["setup"]
     lines = ["InferGrade %s, %s (%s): %s" % (definition.index_words(DEFINITION), definition.state_words(DEFINITION), index["index"], (summary.get("measured_on") or {}).get("words") or "measured on this model file, on this machine"), "",
-             "Model     %s  (sha256 %s...)%s" % (setup["model"]["label"], setup["model"]["sha256"][:16], " · quant by %s (%s)" % (
+             "Model     %s  (%s...)%s" % (setup["model"]["label"], split_model.shown(split_model.identity_of(setup["model"])) if split_model.FIELD in setup["model"] else "sha256 %s" % setup["model"]["sha256"][:16], " · quant by %s (%s)" % (
                  capability_index_html.maker_words(setup["model"]), setup["model"]["source"]["repository"]) if (setup["model"].get("source") or {}).get("provider") else ""),
              "Machine%s" % ("s  %d: see each row" % len(setup["machines"]) if setup.get("machines") else "   %s" % (
                  ", ".join("%s" % gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"])),
@@ -3820,7 +3877,7 @@ def first_things(summary: Dict[str, Any]) -> None:
     where = ", ".join(gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"]
     if setup.get("machines"):
         where = "; ".join(capability_index_html.machine_words(seen, setup["machines"]) for seen in setup["machines"])
-    summary["measured_on"] = {"model_file": setup["model"].get("file"), "model_sha256": setup["model"]["sha256"], "machine": where,
+    summary["measured_on"] = {"model_file": setup["model"].get("file"), **split_model.digest_field(setup["model"], "model_"), "machine": where,
                               "words": "measured on this model file, on %s" % ("%d machines" % len(setup["machines"]) if setup.get("machines") else "this machine")}
     index["questions"] = sum(one["questions"] for one in results if one["counted"])
     # A reply that holds no answer is graded as wrong, whatever the model would have said. One that was cut off in its answer is graded as it stands, and is
@@ -4265,8 +4322,8 @@ def whole_runs_like_this(args: argparse.Namespace, model: Mapping[str, Any], lim
     mine, found = setup_to_ask(args, model, limits), []
     for name, summary in earlier:
         setup, rows = summary["setup"], [row for row in summary["components"] if row.get("state")]
-        sha256 = model.get("sha256")
-        same_file = setup["model"].get("sha256") == sha256 if sha256 else setup["model"].get("file") == model.get("file")
+        known = split_model.identity_of(model)
+        same_file = split_model.identity_of(setup["model"]) == known if known else setup["model"].get("file") == model.get("file")
         if not same_file or not batches.same_run_setup(mine, setup) or setup.get("runtime") != RUNTIMES[kind] \
                 or setup.get("machines") or not setup.get("machine") or another_machine(setup["machine"], here):
             continue
@@ -4407,13 +4464,13 @@ def kept_at_once(fits: int, panels: Mapping[str, str], model: Mapping[str, Any],
     """For `plan`: the number at once that `run` would take from its kept measurement for this model file, server build and machine, where memory holds `fits`. None where
     nothing is kept, or the server is not there yet by which it is kept."""
     several = [name for name in panels if not COMPONENTS[name].get("one_at_a_time") and not COMPONENTS[name].get("agent")]
-    if kind not in MEASURED_ON or not several or not model.get("sha256"):
+    if kind not in MEASURED_ON or not several or not split_model.identity_of(model):
         return None
     with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
         note, pin = lane._load(files / RUNTIMES[kind] / ".infergrade-unpacked.json"), llama_cpp_builds.archive(kind) or {}
         if note["archive_sha256"] != pin["sha256"]:  # another build was unpacked there, and `run` will not use it
             return None
-        found = {"server": str(files / RUNTIMES[kind] / note["server"]), "server_sha256": pin["server_sha256"], "model": str(model.get("path") or files / model["file"]), "model_sha256": model["sha256"]}
+        found = {"server": str(files / RUNTIMES[kind] / note["server"]), "server_sha256": pin["server_sha256"], "model": str(model.get("path") or files / model["file"]), "model_sha256": model.get("sha256")}
         return at_once_measured.kept(request_for(several[0], panels[several[0]], model, found, kind, 1, 1, (ladders.get(several[0]) or [limits[several[0]]])[-1], 1.0), fits, here, lane.default_cache())
     return None
 
@@ -4426,6 +4483,9 @@ def kept_number_words(kept: Mapping[str, Any]) -> str:
 def to_download(panels: Mapping[str, str], model: Mapping[str, Any], customer: Optional[Mapping[str, Any]], kind: str, files: Path, cache: Path) -> Tuple[List[str], List[str]]:
     """For `plan`: what `run` would still have to fetch, and the benchmark data among it, by what is on this machine now. The files are known by name and size. `run` checks their digests."""
     def there(one: Mapping[str, Any]) -> bool:
+        if one.get(split_model.FIELD):
+            parts = one[split_model.FIELD]["parts"]
+            return all(path.is_file() and path.stat().st_size == part["size_bytes"] for path, part in zip(split_model.beside(files / one["file"], len(parts)), parts))
         return any(path.is_file() and path.stat().st_size == one["bytes"] for path in (files / name for name in pinned_files._names(one["file"], one["sha256"])))
 
     missing = ["the model (%.1f GB)" % (model["bytes"] / 1e9)] if not model.get("path") and not there(model) else []
@@ -4460,7 +4520,7 @@ def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, 
         return [], None
     fits: Optional[int] = None
     with contextlib.suppress(OSError, ValueError, TypeError):
-        seen = lane._load(lane.default_cache() / at_once_measured.KEPT / (TAKES % str(model.get("sha256"))[:32]))
+        seen = lane._load(lane.default_cache() / at_once_measured.KEPT / (TAKES % split_model.kept_name(model)))
     known = isinstance(seen, dict) and all(type(seen.get(name)) in (int, float) for name in ("cache_mib_per_token", "other_mib", "working_set_mib", "processor_mib"))
     context = max(place_context(name, (ladders.get(name) or [limits[name]])[-1], lane.load_panel(panels[name])) for name in several)
     if not known:
@@ -4837,13 +4897,14 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         if with_customer:  # the same file for every model under test, named by the index's definition
             found["customer_label"] = MODELS[CUSTOMER["model"]]["label"]
             found["customer"], found["customer_sha256"] = model_file(MODELS[CUSTOMER["model"]], files, say)
+    manifest = model.get(split_model.FIELD)
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
              **libraries_in(found),
              "server_expected": {"runtime": RUNTIMES[kind], "archive_sha256": (llama_cpp_builds.archive(kind) or {}).get("sha256"), **{name: found[name] if found.get("server_archive_sha256") else None for name in ("server_sha256", "beside_binary_sha256")}}, "server_archive_sha256": found.get("server_archive_sha256"),
-             "model": {"label": model["label"], "sha256": found["model_sha256"], "file": without_a_query(Path(found["model"]).name), "sampler": model["sampler"],
+             "model": {"label": model["label"], **({split_model.FIELD: split_model.without_links(manifest)} if manifest else {"sha256": found["model_sha256"]}), "file": without_a_query(Path(found["model"]).name), "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
-                       "size_bytes": Path(found["model"]).stat().st_size,  # measured on the file that runs
+                       "size_bytes": sum(path.stat().st_size for path in (split_model.beside(Path(found["model"]), len(manifest["parts"])) if manifest else [Path(found["model"])])),  # measured on what runs
                        "source": source_of(model, Path(found["model"]), found["model_sha256"])},  # null for a local file of which nobody said it, or another address
              "machine": machine(kind), "commit": commit(), "definition": {"index": INDEX, "sha256": DEFINITION["sha256"]}, "shared_machine": shared, "hours": args.hours, "left_out": left,
              # From here on also the usual value is written (USUAL): a reader cannot tell a field that is missing because all was as usual from one that was not recorded.
@@ -4883,7 +4944,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         changed += ["index"] if tier_here(before) != before["tier"] else []
         # A draft changes under one name, and a frozen file could only by mistake. The folder keeps the definition it began under, so its later benchmarks would be another one's under that label.
         changed += ["version of %s" % INDEX] if DEFINITION.get("succeeds") and (before.get("definition") or {}).get("index") == INDEX and before["definition"].get("sha256") != DEFINITION["sha256"] else []
-        changed += [key for key in ("sha256", "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
+        changed += [key for key in ("sha256", split_model.FIELD, "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
         changed += ["reply limit of %s" % name for name, limit in setup["reply_limits"].items() if before["reply_limits"].get(name) not in (None, limit)]
         # One fixed limit and limits that escalate are two measurements. A benchmark that this folder has not asked yet may come with either.
         changed += ["escalating reply limits of %s" % name for name in panels if name in before["panels"] and (before.get("reply_ceilings") or {}).get(name) != rising.get(name)]
@@ -5536,7 +5597,7 @@ def compare(args: argparse.Namespace) -> int:
         both = (labels[a], labels[b])
         if one.get("protocol") != other.get("protocol"):
             raise IndexError_("%s and %s differ in their mode (%s and %s), so their scores cannot be set side by side." % (*both, one.get("protocol"), other.get("protocol")))
-        same_file = one["model"].get("sha256") is not None and one["model"].get("sha256") == other["model"].get("sha256")
+        same_file = split_model.identity_of(one["model"]) is not None and split_model.identity_of(one["model"]) == split_model.identity_of(other["model"])
         sampler = evidence.sampler_apart(one, other)
         numbers: Tuple[Dict[str, List[int]], Dict[str, List[int]]] = ({}, {})  # how many each run asked at once, by benchmark
         sampled: Tuple[Dict[str, str], Dict[str, str]] = ({}, {})  # and where each sampled, for benchmarks that count as sampled alike in two places
@@ -5594,7 +5655,7 @@ def compare(args: argparse.Namespace) -> int:
             # another measurement. The harness's own default counts as what it comes to.
             sent = [batches.history_sent(row.get("reasoning_history") or {}) for row in pair]
             if name == "tau2_retail" and sent[0] != sent[1]:
-                files = [side["model"].get("sha256") for side in (one, other)]
+                files = [split_model.identity_of(side["model"]) for side in (one, other)]
                 notes.append({**about, "what": "reasoning_history", "values": sent, "done": "left_out" if files[0] == files[1] else "noted", "shown": [batches.HISTORY_WORDS[value] for value in sent]})
             kinds = [row.get("sandbox") for row in pair]
             if spec.get("model_code") and (None in kinds or kinds[0] != kinds[1]):  # another sandbox is another Python and another clock
@@ -5780,7 +5841,7 @@ def compare(args: argparse.Namespace) -> int:
     if args.json:
         # Which report each run is, by the digest of its index-report.json as it lies in the folder: the one that a worker sends with a report, made
         # in the same way. None where the folder has none. The scores compared here are read from the run itself, whatever that file says.
-        described = [{"run": folder.name, "name": labels[at], "label": summary["setup"]["model"]["label"], "model_sha256": summary["setup"]["model"]["sha256"], "report_sha256": saved_report_digest(folder),
+        described = [{"run": folder.name, "name": labels[at], "label": summary["setup"]["model"]["label"], **split_model.digest_field(summary["setup"]["model"], "model_"), "report_sha256": saved_report_digest(folder),
                       "asked_under": summary["asked_under"], "many_empty_replies": hollow[at],
                       "index": {key: summary["index"].get(key) for key in ("value", "interval", "estimated", "components_counted")},  # as in the table, see `index_column`
                       "scores": {name: {key: row.get(key) for key in ("score", "interval", "questions", "counted", "reply_limits_asked", "reply_limits_count_as")}

@@ -7,6 +7,11 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **A capability index job can name a model that is split into several files.** Experimental. Such a job has a split manifest, `infergrade.split_manifest.v1`: each part by its link at one fixed revision, its SHA-256 and its
+  size, in order, up to 32 of them, with one split manifest digest over all. Runner fetches each part as it fetches a single file, goes on where a download stopped, and starts no server until every part lies under its own
+  name in the set's own folder and was checked there. A file with other data at a part's name is refused and left as it is. The report has the manifest without the links, in the place of a file's SHA-256. A claim says
+  `split_models`, so a Hub gives such a job only to a Runner that takes it. A split file given by its path is still refused.
+
 - **Eight more files are listed for the capability index,** seven recent models and a smaller file of Muse Glimmer 1.5 30B, so that the two show what the smaller quantization loses. The models are Agent-Venus 35B-A3B,
   NemoChonk Nano 95B-A7B at 2 bits for a machine with two 24 GB cards, OpenFrogNano 4B, MedGemma 2 26B-A4B and E4B, Apriel Agent 26B-A4B and S5-nano. Each has its digest, its maker's sampler and its levels of reasoning.
   `infergrade capability-index run --help` names them all.

@@ -52,7 +52,7 @@ def _open(definition: Mapping[str, Any], state: str, identity: Mapping[str, Any]
 def check(path: Path, definition: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """Would `run` take this request file for this plan? None if so. Starts nothing and opens no model."""
     request = lane.validate_request(lane._load(path))
-    if (request["panel"], request["protocol"], request["server"]["mode"]) != (definition["panel"], definition["protocol"], "managed"):
+    if (request["panel"], request["protocol"], request["server"]["mode"]) != (definition["panel"], definition["protocol"], "managed") or "sha256" not in request["model"]:
         raise lane.HarnessError("the request is not for this plan")
     reply = request["limits"]["output_tokens_per_item"]
     problem = mrcr.room_problem(lane.load_panel(definition["panel"]), reply, request["server"]["context_tokens"])
@@ -93,7 +93,7 @@ def result(folder: Path, definition: Mapping[str, Any]) -> Dict[str, Any]:
     if ((identity["protocol"], identity["panel_id"], identity["panel_sha256"], identity["server"]["mode"])
             != (definition["protocol"], definition["panel"], definition["panel_sha256"], "managed")
             or (ran["name"], ran["lock_sha256"], {p["name"]: p["version"] for p in ran["packages"]}) != (pins["name"], pins["lock_sha256"], definition["harness"])
-            or not lane._SHA256.fullmatch(identity["model"]["sha256"]) or lane.kv_cache.FIELD in identity["server"]):  # no field here would show its types
+            or not lane._SHA256.fullmatch(identity["model"].get("sha256") or "") or lane.kv_cache.FIELD in identity["server"]):  # no field here would show its types
         raise lane.HarnessError("not the requested reference panel")
     outcome = attempts[-1]["outcome"]
     answered = lane.progress(folder / "private/harness", identity["model"]["label"], lane.load_panel(definition["panel"]))[0]
