@@ -11,7 +11,16 @@ incremental changes only — see the git history.
   only. Models go to `~/.cache/infergrade/capability-index`, or the folder given with `--files`, and are kept. At each start it says that index results are public once the Hub's public index is open, that models are kept
   and that programs a model writes run in the sandbox. The `admission` pause holds both kinds, and so does a program of a model that may still be running. A Hub or an account without index jobs, a machine without a pinned
   server or without a Python for the benchmark tools, and a missing folder for models are each said once, and ordinary jobs go on. `--once`, `--autopilot` and `--simulate` take no index job.
-  `infergrade experimental-worker` stays as it is.
+  `infergrade experimental-worker` runs as before. A hold now has a name, `--clear-hold <name>` ends exactly that one, and a listener keeps to a hold that a full disk did not take.
+
+- **A worker offers only released definitions of the capability index to the Hub,** which is v0.2, and a draft where one is named with `--offer-draft`. A job that names an earlier candidate fails with that reason.
+  By hand, `--index` still takes the last candidate, and its finished runs are read as before.
+
+- **The versions of the index have a written history,** `runtime/capability_index/index_history.json`. The original benchmarks are version 0.1 and capability index v0.2 is version 0.2.
+  Candidates and drafts are listed as development versions that were never released. No definition and no stored result changes.
+
+- **The Linux server install brings its own Python.** `install.sh` now runs Runner on the pinned Python 3.12 that the archive already carried, and no longer on the distribution's. So a server with Ubuntu 22.04,
+  whose `python3` is 3.10, can prepare the capability index's benchmark tools with nothing else installed. Run the install command again to get it. The download is no larger.
 
 ## 0.4.4
 
