@@ -784,6 +784,72 @@ MODELS: Dict[str, Dict[str, Any]] = {
                     "source": HF + "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB/blob/2d9e14bfc11f514814d65fd3c1f7126ded6cc524/README.md"},
         # Its template does not think unless enable_thinking says so, which each request does. The sampler is the same both ways.
         "reasoning": {"switch": True, "levels": [], "source": HF + "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB/blob/2d9e14bfc11f514814d65fd3c1f7126ded6cc524/README.md"}},
+    # More files, listed on 30 December 2026. What was read of each template is the one in the header of the very file named here, at its pinned revision. The proof that each run asks of the
+    # pinned server counts here too.
+    # Its card names the levels low and xhigh. Its template has high as well. The card names no other settings for thinking turned off.
+    "agent-venus-35b-a3b": {
+        "label": "agent-venus-35b-a3b-q4_k_m", "file": "Agent-Venus-35BA3B-Q4_K_M.gguf", "bytes": 36129599648,
+        "sha256": "51d618c055229bc676eeb3c4f5837daa48d8acd452f167988a327bdc9dd8d3a3", "cards": "0,1",
+        "url": HF + "bartowski/Agent-Venus-35BA3B-GGUF/resolve/c851f85043b1b617f42638578c31ad9e7c210896/Agent-Venus-35BA3B-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+                    "source": HF + "inclusionAI/Agent-Venus-35BA3B/blob/f9604f120965577fa23fd3197cc1bd4ceaa011bd/README.md"},
+        "reasoning": {"switch": True, "levels": ["low", "high", "xhigh"], "source": HF + "inclusionAI/Agent-Venus-35BA3B/blob/f9604f120965577fa23fd3197cc1bd4ceaa011bd/tokenizer-compat/chat_template.jinja"}},
+    # At Q4 this model does not fit on two 24 GB cards. This file at 2 bits is one that leaves them room for a context.
+    "nemochonk-nano-95b-a7b-ud-q2_k_xl": {
+        "label": "nemochonk-nano-95b-a7b-ud-q2_k_xl", "file": "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf", "bytes": 38325811744,
+        "sha256": "fd09188dc98e3e33729367362be9d7287440c0c5a727de7b8f621d54efbad329", "cards": "0,1",
+        "url": HF + "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/230bd63684ec5070de38c6feecec8ce2767de429/NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005},
+                    "source": HF + "mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/001e8a39c5a0559a4da5683056bcc5547f0a2a18/README.md"},
+        # The template in the file ignores enable_thinking=false and asks at its default, high.
+        "reasoning": {"switch": True, "levels": ["low", "high", "max"], "no_off": "high", "source": HF + "mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/001e8a39c5a0559a4da5683056bcc5547f0a2a18/README.md"}},
+    # A smaller file of muse-glimmer-1.5-30b, from the same revision, with the same template and on the same cards, so that the two differ in the quantization alone.
+    "muse-glimmer-1.5-30b-q3_k_m": {
+        "label": "muse-glimmer-1.5-30b-q3_k_m", "file": "Muse-Glimmer-1.5-30B-Q3_K_M.gguf", "bytes": 13962543488,
+        "sha256": "470939b115ebd3f2da574d9af60a678abeea1a20ca9361d55efc34621d51d190", "cards": "0,1",
+        "url": HF + "bartowski/Muse-Glimmer-1.5-30B-GGUF/resolve/3c3ccdaf7ac7a143554f67852ad2979e7ceb3733/Muse-Glimmer-1.5-30B-Q3_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 64},
+                    "source": HF + "meta-models/Muse-Glimmer-1.5-30B/blob/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa/README.md"},
+        "reasoning": {"switch": True, "levels": ["low", "medium", "high", "xhigh"], "no_off": "xhigh", "source": HF + "meta-models/Muse-Glimmer-1.5-30B/blob/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa/README.md"}},
+    # The settings are those of its card's one example. The card says nothing of thinking. The switch is the one of its chat template, which thinks by default.
+    "openfrognano-4b": {
+        "label": "openfrognano-4b-q4_k_m", "file": "Tiiny_OpenFrogNano-4B-Q4_K_M.gguf", "bytes": 2736583328,
+        "sha256": "f7768dcff3b1ae2db82f111a6d3495a63f0b06811c902ddd1e3f2d3f52717745", "cards": "0",
+        "url": HF + "bartowski/Tiiny_OpenFrogNano-4B-GGUF/resolve/fda227e0ccd4001a834356b3fa1503e922532ed0/Tiiny_OpenFrogNano-4B-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 0.6, "top_p": 1.0},
+                    "source": HF + "Tiiny/OpenFrogNano-4B/blob/6d2660ad59487fbbef8dcf4d04ddcfb427e0f2af/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "Tiiny/OpenFrogNano-4B/blob/6d2660ad59487fbbef8dcf4d04ddcfb427e0f2af/chat_template.jinja"}},
+    # Both MedGemma 2 files were tuned for medicine. Their templates do not think unless enable_thinking says so, which each request does. The sampler is the same both ways.
+    "medgemma-2-26b-a4b": {
+        "label": "medgemma-2-26b-a4b-q4_k_m", "file": "medgemma-2-26B-A4B-it-Q4_K_M.gguf", "bytes": 16392451136,
+        "sha256": "b2fcdd1cb5c8f7d78b6996969840f0a189575258ebf9c7a27962391a37b722b9", "cards": "0",
+        "url": HF + "ggml-org/medgemma-2-26B-A4B-it-GGUF/resolve/81e8c820099d82ce84cdc907dcc9618f9749e976/medgemma-2-26B-A4B-it-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 64},
+                    "source": HF + "google/medgemma-2-26B-A4B-it/blob/7b3cfd24a9016d61812993108993b225c840f38e/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "google/medgemma-2-26B-A4B-it/blob/7b3cfd24a9016d61812993108993b225c840f38e/README.md"}},
+    "medgemma-2-e4b": {
+        "label": "medgemma-2-e4b-q4_k_m", "file": "medgemma-2-E4B-it-Q4_K_M.gguf", "bytes": 5648984352,
+        "sha256": "dd1faa93f7ad4c163101340870d38a33d16d1006701290d96fc515fe5341da6f", "cards": "0",
+        "url": HF + "ggml-org/medgemma-2-E4B-it-GGUF/resolve/4f44cb925ca052cb7152d759c0edfcfea68a6116/medgemma-2-E4B-it-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 64},
+                    "source": HF + "google/medgemma-2-E4B-it/blob/394ee9f08c07a240872abc64a7b63e0bb8cbc13b/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "google/medgemma-2-E4B-it/blob/394ee9f08c07a240872abc64a7b63e0bb8cbc13b/README.md"}},
+    # Its template does not think unless enable_thinking says so. The card wants it on.
+    "apriel-agent-26b-a4b": {
+        "label": "apriel-agent-26b-a4b-q4_k_m", "file": "Apriel-Agent-26B-A4B-Preview-Q4_K_M.gguf", "bytes": 17724680544,
+        "sha256": "39ea0522e219a87daec8baaa0bc93fdf0ea85ec087449459cb6cde83747e0984", "cards": "0",
+        "url": HF + "Xylolabs/Apriel-Agent-26B-A4B-Preview-GGUF/resolve/556845f2ee89d5136dde8919b3821d831a623a8b/Apriel-Agent-26B-A4B-Preview-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 64},
+                    "source": HF + "ServiceNow-AI/Apriel-Agent-26B-A4B-Preview/blob/744fa2d243bc242d217e595352ecb8040f4f8838/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "ServiceNow-AI/Apriel-Agent-26B-A4B-Preview/blob/744fa2d243bc242d217e595352ecb8040f4f8838/README.md"}},
+    "s5-nano": {
+        "label": "s5-nano-q4_k_m", "file": "S5-nano-Q4_K_M.gguf", "bytes": 2783446688,
+        "sha256": "c7040c0770c427d06eb22643e41f061a1bc30e267f07dbcad5a9861b4564003b", "cards": "0",
+        "url": HF + "maritaca-ai/S5-nano-GGUF/resolve/75b83a53e0e6d6e2617434ea0a31d153904c72ee/S5-nano-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0},
+                    "source": HF + "maritaca-ai/S5-nano/blob/fe3a3581c33cb22917770ef1987b7c6e30929425/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "maritaca-ai/S5-nano/blob/fe3a3581c33cb22917770ef1987b7c6e30929425/README.md",
+                      "off_settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0}}},
 }
 
 
