@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::async_runtime::Receiver;
 use tauri::{AppHandle, Emitter, Manager};
@@ -29,12 +29,23 @@ enum CloseAction {
 const ASK_AGAIN: Duration = Duration::from_secs(1);
 const QUITTING: &str = "Runner is quitting. Reopen it before starting work.";
 
+/// Tells a child to read its stdin as a request to stop (stop_latch.py). A signal that comes while Python still starts is lost. This pipe
+/// keeps the word, and the system closes it when this app is gone, which the listener takes for the same.
+const STOP_ON_STDIN: &str = "INFERGRADE_STOP_ON_STDIN";
+const STOP_WORD: &[u8] = b"stop\n";
+/// What a listener says when it has read that. From then on it takes no job.
+const STOP_HEARD: &str = "asked to stop: no new job is taken";
+type Latch = Box<dyn FnMut() + Send>;
+
 /// What became of the request to stop. A child gets one that is accepted, whoever comes first: a person or the end of the app.
 #[derive(Clone, Copy, PartialEq)]
 enum Request {
     None,
     Failed(Instant),
+    /// The word is in its pipe and the signal was sent. Whether it was ready to hear that one, nobody knows.
     Accepted,
+    /// It said that it stops.
+    Heard,
 }
 
 /// A child of this app, from its start until its end was seen.
@@ -42,12 +53,15 @@ struct Worker {
     id: u64,
     pid: u32,
     request: Request,
+    latch: Latch,
 }
 
 #[derive(Debug, PartialEq)]
 enum Asked {
     Now,
+    /// The word waits for it, so nothing is sent again.
     Before,
+    Stopping,
     Ended,
 }
 
@@ -159,14 +173,17 @@ impl Lifecycle {
         let Some(at) = self.workers.iter().position(|worker| worker.id == id) else {
             return Ok(Asked::Ended);
         };
-        if self.workers[at].request == Request::Accepted {
-            return Ok(Asked::Before);
+        match self.workers[at].request {
+            Request::Accepted => return Ok(Asked::Before),
+            Request::Heard => return Ok(Asked::Stopping),
+            Request::None | Request::Failed(_) => {}
         }
         let pid = self.workers[at].pid;
         if !system.ours(pid) {
             self.workers.remove(at);
             return Ok(Asked::Ended);
         }
+        (self.workers[at].latch)(); // before the signal, which can be lost
         let sent = system.ask(pid);
         self.workers[at].request = match sent {
             Ok(()) => Request::Accepted,
@@ -184,7 +201,7 @@ impl Lifecycle {
             .filter(|worker| match worker.request {
                 Request::None => true,
                 Request::Failed(at) => at.elapsed() >= ASK_AGAIN,
-                Request::Accepted => false,
+                Request::Accepted | Request::Heard => false,
             })
             .map(|worker| worker.id)
             .collect();
@@ -213,6 +230,12 @@ impl Registered {
     fn ask(&self, system: &impl System) -> Result<Asked, String> {
         hold(self.lifecycle).ask(self.id, system)
     }
+    fn set(&self, request: Request) {
+        let mut state = hold(self.lifecycle);
+        if let Some(worker) = state.workers.iter_mut().find(|worker| worker.id == self.id) {
+            worker.request = request;
+        }
+    }
     fn ended(self) {
         hold(self.lifecycle)
             .workers
@@ -224,7 +247,7 @@ impl Registered {
 fn start_in<C>(
     lifecycle: &'static Mutex<Lifecycle>,
     system: &impl System,
-    spawn: impl FnOnce() -> Result<(C, u32), String>,
+    spawn: impl FnOnce() -> Result<(C, u32, Latch), String>,
 ) -> Result<(C, u32, Registered), String> {
     {
         let mut state = hold(lifecycle);
@@ -236,13 +259,14 @@ fn start_in<C>(
     let started = spawn();
     let mut state = hold(lifecycle);
     state.starting -= 1;
-    let (child, pid) = started?;
+    let (child, pid, latch) = started?;
     state.last_id += 1;
     let id = state.last_id;
     state.workers.push(Worker {
         id,
         pid,
         request: Request::None,
+        latch,
     });
     if state.exiting {
         // Whoever waits may have given up already.
@@ -252,10 +276,13 @@ fn start_in<C>(
     Ok((child, pid, Registered { lifecycle, id }))
 }
 
-/// A child that this app started and still has to look after. Dropping it stops nothing.
+/// The shell plugin's side of a child, which has the only writing end of its stdin.
+type Handle = Arc<Mutex<Option<CommandChild>>>;
+
+/// A child that this app started and still has to look after. While it is not dropped, a listener knows that this app is there.
 pub(crate) struct Child {
     pid: u32,
-    handle: CommandChild,
+    handle: Handle,
     registered: Registered,
 }
 impl Child {
@@ -268,16 +295,14 @@ impl Child {
     }
     /// Ends it by force, after which nobody asks it any more.
     pub(crate) fn kill(self) -> Result<(), String> {
-        let request = |to| {
-            let mut state = hold(self.registered.lifecycle);
-            let id = self.registered.id;
-            if let Some(worker) = state.workers.iter_mut().find(|worker| worker.id == id) {
-                worker.request = to;
-            }
-        };
-        request(Request::Accepted);
-        self.handle.kill().map_err(|error| {
-            request(Request::Failed(Instant::now()));
+        self.registered.set(Request::Accepted);
+        let handle = self
+            .handle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        handle.map_or(Ok(()), CommandChild::kill).map_err(|error| {
+            self.registered.set(Request::Failed(Instant::now()));
             error.to_string()
         })
     }
@@ -291,10 +316,18 @@ pub(crate) struct Events {
 impl Events {
     pub(crate) async fn recv(&mut self) -> Option<CommandEvent> {
         let event = self.from.recv().await;
-        if matches!(event, Some(CommandEvent::Terminated(_))) {
-            if let Some(registered) = self.registered.take() {
-                registered.ended();
+        match &event {
+            Some(CommandEvent::Terminated(_)) => {
+                if let Some(registered) = self.registered.take() {
+                    registered.ended();
+                }
             }
+            Some(CommandEvent::Stderr(line)) if line.trim_ascii() == STOP_HEARD.as_bytes() => {
+                if let Some(registered) = &self.registered {
+                    registered.set(Request::Heard);
+                }
+            }
+            _ => {}
         }
         event
     }
@@ -312,9 +345,22 @@ impl From<Receiver<CommandEvent>> for Events {
 /// The only way in which this app starts Runner's own program.
 pub(crate) fn start(command: Command) -> Result<(Events, Child), String> {
     let ((from, handle), pid, registered) = start_in(lifecycle(), &Os, || {
-        let (events, child) = command.spawn().map_err(|error| error.to_string())?;
+        let (events, child) = command
+            .env(STOP_ON_STDIN, "1")
+            .spawn()
+            .map_err(|error| error.to_string())?;
         let pid = child.pid();
-        Ok(((events, child), pid))
+        let handle: Handle = Arc::new(Mutex::new(Some(child)));
+        let pipe = Arc::downgrade(&handle);
+        let latch = move || {
+            // Not where the child is given up already: then its pipe is closed, and that says the same.
+            let Some(handle) = pipe.upgrade() else { return };
+            let mut handle = handle.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(child) = handle.as_mut() {
+                let _ = child.write(STOP_WORD); // a child that has closed it does not listen for jobs
+            }
+        };
+        Ok(((events, handle), pid, Box::new(latch) as Latch))
     })?;
     let events = Events {
         from,
@@ -346,8 +392,14 @@ pub(crate) async fn output(command: Command) -> Result<Output, String> {
     while let Some(event) = events.recv().await {
         match event {
             CommandEvent::Terminated(ended) => output.code = ended.code,
-            CommandEvent::Stdout(line) => output.stdout.extend(line.into_iter().chain([b'\n'])),
-            CommandEvent::Stderr(line) => output.stderr.extend(line.into_iter().chain([b'\n'])),
+            CommandEvent::Stdout(line) => {
+                output.stdout.extend(line);
+                output.stdout.push(b'\n');
+            }
+            CommandEvent::Stderr(line) => {
+                output.stderr.extend(line);
+                output.stderr.push(b'\n');
+            }
             _ => {}
         }
     }
@@ -763,6 +815,10 @@ mod tests {
             self.busy.load(std::sync::atomic::Ordering::SeqCst)
         }
     }
+    /// A pipe that nobody reads.
+    fn deaf() -> Latch {
+        Box::new(|| {})
+    }
     const SHORT: Duration = Duration::from_millis(120);
     const LONG: Duration = Duration::from_secs(20);
 
@@ -774,7 +830,7 @@ mod tests {
         system: &Pretend,
         pid: u32,
     ) -> Result<Registered, String> {
-        start_in(life, system, || Ok(((), pid))).map(|(_, _, registered)| registered)
+        start_in(life, system, || Ok(((), pid, deaf()))).map(|(_, _, registered)| registered)
     }
     /// Waits until the end of the app has begun.
     fn until_exiting(life: &Mutex<Lifecycle>) {
@@ -793,7 +849,7 @@ mod tests {
                 start_in(life, system, || {
                     // It was let through before the end, and is a child only after the end has looked.
                     go.recv_timeout(LONG / 4).unwrap();
-                    Ok(((), 103))
+                    Ok(((), 103, deaf()))
                 })
             });
             while hold(life).starting == 0 {
@@ -817,7 +873,7 @@ mod tests {
         let (life, system) = (life(), Pretend::with(&[102]));
         let (_, _, late) = start_in(life, &system, || {
             assert!(!stop_workers(life, &system, Duration::ZERO));
-            Ok(((), 102))
+            Ok(((), 102, deaf()))
         })
         .unwrap();
         assert_eq!(system.sent(), [102]);
@@ -828,7 +884,7 @@ mod tests {
     fn nothing_starts_once_all_was_done() {
         let (life, system) = (life(), Pretend::with(&[102]));
         assert!(stop_workers(life, &system, Duration::ZERO));
-        let started = start_in(life, &system, || -> Result<((), u32), String> {
+        let started = start_in(life, &system, || -> Result<((), u32, Latch), String> {
             panic!("this must not be spawned")
         });
         assert!(started.is_err_and(|words| words == QUITTING));
@@ -862,7 +918,7 @@ mod tests {
             // The end begins and asks the first, while the second is on its way.
             assert!(!stop_workers(life, &system, Duration::ZERO));
             assert_eq!(system.sent(), [104]);
-            Ok(((), 105))
+            Ok(((), 105, deaf()))
         })
         .unwrap();
         assert!(!stop_workers(life, &system, SHORT));
@@ -984,10 +1040,60 @@ mod tests {
     #[test]
     fn a_start_that_fails_is_not_waited_for() {
         let (life, system) = (life(), Pretend::default());
-        let failed = start_in(life, &system, || -> Result<((), u32), String> {
+        let failed = start_in(life, &system, || -> Result<((), u32, Latch), String> {
             Err("no such program".into())
         });
         assert!(failed.is_err_and(|words| words == "no such program"));
+        assert!(stop_workers(life, &system, Duration::ZERO));
+    }
+    #[test]
+    fn the_word_is_there_before_the_signal_and_is_said_once() {
+        let life = life();
+        let said = Arc::new(Mutex::new(Vec::new()));
+        struct Order(Arc<Mutex<Vec<&'static str>>>);
+        impl System for Order {
+            fn ours(&self, _pid: u32) -> bool {
+                true
+            }
+            fn ask(&self, _pid: u32) -> Result<(), String> {
+                self.0.lock().unwrap().push("signal");
+                Ok(())
+            }
+            fn busy(&self) -> bool {
+                false
+            }
+        }
+        let system = Order(said.clone());
+        let pipe = said.clone();
+        let latch = Box::new(move || pipe.lock().unwrap().push("word"));
+        let (_, _, child) = start_in(life, &system, || Ok(((), 7, latch as Latch))).unwrap();
+        assert!(!stop_workers(life, &system, SHORT));
+        assert_eq!(child.ask(&system), Ok(Asked::Before));
+        assert_eq!(*said.lock().unwrap(), ["word", "signal"]);
+    }
+    #[test]
+    fn a_child_that_was_asked_is_not_yet_one_that_said_that_it_stops() {
+        let (life, system) = (life(), Pretend::with(&[7]));
+        let registered = begin(life, &system, 7).unwrap();
+        let (tell, from) = tauri::async_runtime::channel(4);
+        let mut events = Events {
+            from,
+            registered: Some(registered),
+        };
+        assert_eq!(registered.ask(&system), Ok(Asked::Now));
+        assert_eq!(registered.ask(&system), Ok(Asked::Before));
+        tauri::async_runtime::block_on(async {
+            for line in ["another line", STOP_HEARD] {
+                tell.send(CommandEvent::Stderr(line.into())).await.unwrap();
+            }
+            events.recv().await;
+            assert_eq!(registered.ask(&system), Ok(Asked::Before));
+            events.recv().await;
+        });
+        assert_eq!(registered.ask(&system), Ok(Asked::Stopping));
+        assert!(!stop_workers(life, &system, ASK_AGAIN + SHORT)); // its cleaning up takes a while
+        assert_eq!(system.sent(), [7]);
+        system.end(7);
         assert!(stop_workers(life, &system, Duration::ZERO));
     }
     #[cfg(unix)]
@@ -1000,7 +1106,7 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id();
-        let (_, _, registered) = start_in(life, &Os, || Ok(((), pid))).unwrap();
+        let (_, _, registered) = start_in(life, &Os, || Ok(((), pid, deaf()))).unwrap();
         assert!(Os.ours(pid));
         assert!(!Os.ours(std::process::id())); // this program is not a child of itself
         assert!(!stop_workers(life, &Os, Duration::ZERO));

@@ -69,6 +69,7 @@ from infergrade.transport import (
     require_token_for,
     upload_bundle,
 )
+from infergrade.stop_latch import LATCH
 from infergrade.utils import write_text
 from infergrade.validators import validate_bundle
 from infergrade.worker import run_worker_loop, run_worker_once
@@ -869,6 +870,7 @@ LISTENS = ("start", "worker")  # these go on until somebody stops them
 
 def main(argv: Optional[list] = None) -> int:
     """Run the InferGrade CLI."""
+    LATCH.take_from_environment()
     try:
         return _main(argv)
     except KeyboardInterrupt:
@@ -1484,6 +1486,9 @@ def _main(argv: Optional[list] = None) -> int:
             _exit_for_invalid_runner_token(exc, api_token)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
+
+    if args.command in LISTENS and not args.once:
+        LATCH.begin()
 
     if args.command == "start":
         execution_mode = _resolve_local_execution_mode(args.execution_mode)

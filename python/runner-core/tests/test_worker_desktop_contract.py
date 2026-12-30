@@ -54,7 +54,7 @@ class DesktopWorkerContractTests(unittest.TestCase):
             }
             stack.enter_context(mock.patch.dict(os.environ, env))
             stack.enter_context(mock.patch("infergrade.worker.listener.collect_runner_diagnostics", return_value=snapshot))
-            stack.enter_context(mock.patch("infergrade.worker.listener.time.sleep", side_effect=[None]))
+            stack.enter_context(mock.patch("infergrade.stop_latch.time.sleep", side_effect=[None]))
             stack.enter_context(mock.patch("infergrade.worker.job.run_doctor", return_value={"ok": True}))
             stack.enter_context(mock.patch("infergrade.worker.job.run_infergrade", side_effect=run_benchmark))
             register = stack.enter_context(mock.patch.object(transport, "register_runner"))

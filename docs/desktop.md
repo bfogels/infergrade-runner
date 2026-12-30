@@ -47,10 +47,10 @@ Both options are in Settings and off by default.
 - **Open at login** opens the app. It does not start a benchmark by itself. If you move the app, remove the old login
   entry in the system's settings first.
 
-While Runner listens or works, Quit is refused, and so is closing the window unless that only hides it. Quit from the macOS Dock, logging out and shutting
-down cannot be refused. The app then starts nothing more, asks its work to stop and waits up to 20 seconds. That is a best effort: a listener that needs
-longer has been asked and gives its run back by itself, if the computer stays on. A run that was not given back goes on when Runner listens again. On Windows
-the work is ended by force.
+While Runner listens or works, Quit is refused, and so is closing the window unless that only hides it. Quit from the macOS Dock, logging out and
+shutting down cannot be refused. The app then starts nothing more, asks its work to stop and waits up to 20 seconds. That is a best effort: a listener
+that needs longer has been asked and gives its run back by itself, if the computer stays on. A listener whose app is gone, also after a crash, takes
+no more jobs. A run that was not given back goes on when Runner listens again. On Windows the work is ended by force.
 
 ## Models
 

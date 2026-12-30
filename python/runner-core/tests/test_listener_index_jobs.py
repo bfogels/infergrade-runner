@@ -125,7 +125,7 @@ class ListenerTests(RealRunHere):
         for target, name, value in (
                 (listener, "collect_runner_diagnostics", lambda modes: {}), (listener, "load_runner_profile", lambda: {}), (transport, "register_runner", mock.Mock()),
                 (transport, "heartbeat_runner", self.heartbeat), (transport, "claim_run_job", self.claim), (listener, "execute_run_job", self.execute),
-                (listener, "time", SimpleNamespace(sleep=self.sleep)), (listener.one_benchmark, "obstacle", lambda: None),
+                (listener.LATCH, "pause", self.sleep), (listener.one_benchmark, "obstacle", lambda: None),
                 (index_queue, "IDLE_SECONDS", 0.0), (index_queue, "WAIT_SECONDS", 0.0)):
             patch = mock.patch.object(target, name, value)
             patch.start()
