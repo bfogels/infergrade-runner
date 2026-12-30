@@ -1,5 +1,5 @@
 // Pages own their markup; command controllers hydrate stable controls in named slots.
-import { assignmentProgressStage, formatBytes } from "./desktopHelpers.js";
+import { assignmentProgressStage, formatBytes, stopTakes } from "./desktopHelpers.js";
 // Strings from the machine or Hub must pass through escapeHtml.
 export const escapeHtml = (value) =>
   String(value ?? "").replace(
@@ -18,7 +18,7 @@ export function homePresentation(state = {}) {
   if (state.stopping)
     return {
       title: "Stopping",
-      sentence: "Listening is being stopped. This can take up to half a minute.",
+      sentence: `Listening is being stopped. ${stopTakes(state.indexTaken)}`,
       action: "Stopping…",
       target: "wait",
     };
@@ -42,6 +42,21 @@ export function homePresentation(state = {}) {
       sentence: "This machine is working on your benchmark.",
       action: "View current run",
       target: "run",
+    };
+  if (state.indexRunning)
+    return {
+      title: "Running",
+      sentence: "This machine is working on a capability index run.",
+      action: "View current run",
+      target: "index",
+    };
+  // Runner takes nothing until a person has looked, so this machine is not ready.
+  if (state.indexHold)
+    return {
+      title: "Needs attention",
+      sentence: "Runner starts no benchmark until you have checked that a program which a model wrote is no longer running.",
+      action: "See what to check",
+      target: "index",
     };
   // Settings shows how far it is. Here it must not look as if nothing had been pressed.
   if (state.connecting)
@@ -272,7 +287,7 @@ export const showsSteps = (state = {}) => isUnpaired(state) && !state.authFailur
 export function renderHome(state = {}) {
   const hero = homePresentation(state);
   return `<header class="hero"><div class="mark" data-ready-mark data-state="${hero.title.toLowerCase().replaceAll(" ", "-")}" aria-hidden="true">${statusIcon(hero)}</div><div><p class="eyebrow">This machine</p><h1 tabindex="-1" data-primary-state-title>${hero.title}</h1><p class="sub" data-primary-state-message role="status">${hero.sentence}</p><div class="actions">${button("data-home-primary", hero.action, 'class="primary" data-action="' + hero.target + '"' + (hero.target === "wait" ? ' aria-disabled="true"' : ""))}${button("data-open-check", "Check a model offline", 'class="ghost"')}</div><div data-home-runtime-update ${state.runtimeUpdate ? "" : "hidden"}><p class="hint" role="status">${escapeHtml(state.runtimeUpdate)}</p>${button("data-install-runtime-update", "Update llama.cpp", state.running || state.privateRunning || state.runtimeInstalling ? 'class="ghost" disabled' : 'class="ghost"')}</div></div></header>
- <section class="assignment-panel card" data-assignment-panel data-state="${escapeHtml(state.assignment?.state || "idle")}" aria-label="Current run" ${!state.assignment || state.assignment.state === "idle" ? "hidden" : ""}>
+ <div data-slot="index-card">${slot(state, "index-card")}</div><section class="assignment-panel card" data-assignment-panel data-state="${escapeHtml(state.assignment?.state || "idle")}" aria-label="Current run" ${!state.assignment || state.assignment.state === "idle" ? "hidden" : ""}>
  <p class="eyebrow" data-assignment-kicker>Current run</p><h2 tabindex="-1" data-assignment-title>${escapeHtml(state.assignment?.title || "No current run")}</h2><p class="sub" data-assignment-description>${escapeHtml(state.assignment?.description)}</p>
  <div data-assignment-progress-wrap ${state.assignment ? "" : "hidden"}><div class="progress-meta"><span data-assignment-phase role="status">${escapeHtml(state.assignment?.phase)}</span><span data-assignment-time>${escapeHtml(state.assignment?.time)}</span></div><div class="progress-bar" aria-hidden="true"><span data-assignment-progress-bar style="width:${Math.max(0, Math.min(100, Number(state.assignment?.progress) || 0))}%"></span></div><ol class="assignment-stages" aria-label="Benchmark stages">${[
    ["download", "Download"],
@@ -324,7 +339,7 @@ export function renderActivity(state = {}) {
 export function renderSettings(state = {}) {
   return `<h1 tabindex="-1">Settings</h1><p class="sub">Changes save automatically.</p>
  <section class="settings-group"><h2>General</h2><div class="settings-list"><div data-slot="startup">${slot(state, "startup")}</div><div data-slot="background">${slot(state, "background")}</div><div data-slot="notifications">${slot(state, "notifications")}</div><div class="setting-row"><strong>Theme</strong><div class="seg" role="group" aria-label="Color theme">${["system", "light", "dark"].map((id) => button('data-theme-choice="' + id + '"', id[0].toUpperCase() + id.slice(1), 'aria-pressed="' + (id === "system") + '"')).join("")}</div></div></div></section>
- <section class="settings-group"><h2>This machine</h2><div class="settings-list"><div data-slot="machine">${slot(state, "machine")}</div><div data-slot="gpu">${slot(state, "gpu")}</div></div></section>
+ <section class="settings-group"><h2>This machine</h2><div class="settings-list"><div data-slot="machine">${slot(state, "machine")}</div><div data-slot="gpu">${slot(state, "gpu")}</div><div data-slot="index-jobs">${slot(state, "index-jobs")}</div></div></section>
  <section class="settings-group"><h2>Account</h2><div class="settings-list"><form data-runner-form><div class="setting-row"><div><strong data-pair-state role="status">Connect this machine</strong><p class="meta" data-token-state></p></div><div class="actions">${button("data-browser-pair-runner", "Connect in browser")}${button("data-start-runner", "Start listening")}${button("data-stop-runner", "Stop listening", "disabled")}${button("data-reset-pairing", "Disconnect")}</div></div><div class="actions" data-connected-next hidden>${button('data-open-hub data-hub-target="build"', "Choose a benchmark in Hub")}</div><div data-device-pairing hidden><strong data-device-user-code></strong><p data-device-expiry></p><div class="actions">${button("data-device-open-browser", "Open connection page")}${button("data-device-cancel", "Stop waiting")}</div></div><details class="pair-code"><summary>Use a pasted code</summary><label>Hub URL<input name="apiUrl" type="url" value="https://api.infergrade.com"></label><label>Pairing code<input name="pairCode" autocomplete="off"></label><label>Machine name<input name="runnerLabel" autocomplete="off"></label><div class="actions">${button("data-pair-runner", "Connect with code")}${button('data-open-hub data-hub-target="setup"', "Get a code in Hub")}</div></details></form></div></section>
  <section class="settings-group"><h2>Hugging Face</h2><div class="settings-list" data-slot="hf">${slot(state, "hf")}</div></section>
  <details class="settings-group advanced" data-support-details><summary>Advanced</summary><div class="settings-list"><section data-runtime-tools><h2>Runtime</h2><p data-runtime-llama-status role="status"></p><div class="actions">${button("data-readiness-check", "Make ready")}${button("data-runtime-install-managed", "Make runtime ready")}${button("data-runtime-plan", "Inspect plan")}${button("data-runtime-remove-selected", "Remove runtime")}${button("data-runner-self-test", "Run self-test")}</div><label>Managed build<select name="runtimeId"><option value="">Runner-pinned default</option></select></label>${button("data-runtime-reinstall-managed", "Use selected build")}<label>Reviewed build<select name="runtimeCatalogTarget" disabled><option value="">Load catalog first</option></select></label><p data-runtime-catalog-status role="status"></p>${button("data-runtime-catalog-install", "Install selected build", "disabled")}${button("data-runtime-catalog-refresh", "Retry catalog", "hidden")}<label>Custom llama-cli<input name="firstRunRuntimePath" placeholder="/path/to/llama-cli"></label>${button("data-runtime-browse-existing", "Choose file")}${button("data-runtime-select-existing", "Use this binary")}</section>

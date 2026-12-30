@@ -5,6 +5,7 @@ mod device_pairing;
 mod finish_notifications;
 mod gpu_settings;
 mod hf_credentials;
+mod index_jobs;
 mod listener;
 mod storage_controls;
 use gpu_settings::{desktop_gpu_status, set_desktop_gpu_choice};
@@ -2370,6 +2371,9 @@ pub fn run() {
             listener::start_runner_listener,
             listener::stop_runner_listener,
             listener::runner_listener_status,
+            index_jobs::desktop_index_jobs_status,
+            index_jobs::set_desktop_index_jobs,
+            index_jobs::clear_desktop_index_hold,
             reset_runner_pairing,
             llama_cpp_runtime_plan,
             reconcile_hub_run_handoff,

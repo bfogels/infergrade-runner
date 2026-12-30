@@ -21,6 +21,23 @@ While Runner listens, it takes the runs that you queue for this machine.
   result can be drawn there, and otherwise as a report.
 - **Finish notifications** are off until you switch them on. They never name a model, a score or a job.
 
+## Capability index runs
+
+Experimental, and off until you switch it on in Settings, under **This machine**. While Runner listens, it then also takes the
+[capability index](capability-index.md) runs that you queue for this machine, one job at a time beside ordinary benchmarks. It needs a
+Mac with Apple silicon, or Linux on x86-64.
+
+- **You choose the folder for models.** Runner downloads each model there, often 2 to 25 GB, and does not delete it. The benchmark tools take
+  about 1.2 GB more in Runner's own cache.
+- **Results go to your Hub**, where index results are [public once the public index is open](capability-index.md#send-a-run-to-the-hub).
+- **Programs that a model writes** are run on this machine to test them, only [in a sandbox](sandbox.md).
+- A change of the switch or the folder counts from the next **Start listening**. It interrupts nothing.
+- **Pause new jobs** holds these runs too. **Stop listening** gives a run back to the queue, and it continues later. That can take a minute and a half.
+- If the drive with the folder is not connected, no index run is taken and ordinary benchmarks go on.
+- **On hold** means that a program which a model wrote may still be running. Runner names the processes and starts no benchmark until you have
+  checked them and choose **I checked. End the hold**.
+- The Linux AppImage needs a Python 3.11 to 3.13 on the system for the benchmark tools. The Mac app brings its own.
+
 ## Run in the background
 
 Both options are in Settings and off by default.

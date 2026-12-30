@@ -454,7 +454,7 @@ fn setups_file() -> Result<String, String> {
         .ok_or_else(|| "The settings folder has an unusual name.".into())
 }
 
-fn spawn(
+pub(crate) fn spawn(
     app: &AppHandle,
     words: Vec<String>,
     token: Option<String>,

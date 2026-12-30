@@ -23,6 +23,8 @@ WAIT_SECONDS = 60.0  # after a job that could not start now
 RARELY_SECONDS = 1800.0  # after an answer that will not change by itself: a refusal, or something that this machine lacks
 PRESENCE_SECONDS = 30.0
 WORKING = "Running a capability index job."
+NONE_TAKEN = "no capability index jobs are taken: "
+TAKEN_AGAIN = "capability index jobs are taken again"
 
 
 class _Held(Exception):
@@ -63,6 +65,9 @@ class IndexJobs:
         self.state, self.api_url, self.say = state, api_url, say
         self.seldom = experimental_jobs.Seldom(say)
         self.machine = index_job.Machine(files, True)
+        if files:
+            files.mkdir(parents=True, exist_ok=True)
+        self.disk = files.stat().st_dev if files else None
         self.queue = _Queue(self, api_url, api_token)
         self.working = threading.Event()  # a job was taken and is not finished
         self.finish_only = self.had_claim = self.announced = False
@@ -82,9 +87,10 @@ class IndexJobs:
             return {}
         self.had_claim = self.has_claim()
         try:
-            self.finish_only = not self._can_run()
+            away = self._folder_is_away()
+            self.finish_only = away or not self._can_run()
             if self.finish_only and not self.had_claim:
-                return self._wait(RARELY_SECONDS)
+                return self._wait(WAIT_SECONDS if away else RARELY_SECONDS)
             with self._presence(runner):
                 outcome = experimental_jobs.work_once(self.queue, {}, self.state, lane.default_cache(), self.say, None, self.machine)
         except _Held:
@@ -92,6 +98,7 @@ class IndexJobs:
             return self._wait(WAIT_SECONDS)
         except experimental_jobs.OnHold as error:
             self.seldom(str(error))
+            self.said = cleanup_hold.REASON  # so that its end is said too
             return self._wait(WAIT_SECONDS)
         except (experimental_jobs.Refused, transport.RunnerTokenInvalidError) as error:
             self._drop_unsent_claim()
@@ -109,11 +116,22 @@ class IndexJobs:
         if reason == experimental_jobs.ACCESS_REFUSED:
             self._no_access(403)
         else:
-            self.said = None  # the queue answered
+            self._say_again()  # the queue answered
             self._wait(0.0 if status == "completed" else WAIT_SECONDS if status in ("busy", "released") else IDLE_SECONDS)
         if status == "busy":
             self.seldom("capability index jobs wait: %s" % reason)
         return {"claimed": status in ("completed", "failed"), "completed": status == "completed", "stop": bool(outcome.get("asked_to_stop"))}
+
+    def _folder_is_away(self) -> bool:
+        """Whether the folder for models is gone, as with a drive that was taken out. A folder of its name on another disk is not it: a model
+        written there would fill the wrong one."""
+        if self.machine.files is None:
+            return False
+        with contextlib.suppress(OSError):
+            if self.machine.files.is_dir() and self.machine.files.stat().st_dev == self.disk:
+                return False
+        self._say_once(NONE_TAKEN + "the folder for models is not there, or its drive is not connected: %s" % self.machine.files)
+        return True
 
     def _can_run(self) -> bool:
         """Whether this machine can run the index. The offer names it only then, and what is missing is said once."""
@@ -125,7 +143,7 @@ class IndexJobs:
             harnesses = {index.COMPONENTS[name]["harness"] for panels in index.TIERS.values() for name in panels}
             problem = index.harness_python_problem(harnesses, None, lane.default_cache())
         if problem:
-            self._say_once("no capability index jobs are taken: %s" % problem.split(". Any ")[0])  # what follows is for the command that takes --python
+            self._say_once(NONE_TAKEN + problem.split(". Any ")[0])  # what follows is for the command that takes --python
             return False
         self.checked_until = time.monotonic() + RARELY_SECONDS
         if not self.announced:
@@ -136,13 +154,18 @@ class IndexJobs:
 
     def _no_access(self, status: int) -> Dict[str, Any]:
         why = "this Hub does not have them" if status == 404 else "the Hub does not give them to this account or machine" if status in (401, 403) else "the Hub refused to be asked for them"
-        self._say_once("no capability index jobs are taken: %s (HTTP %d). Ordinary jobs go on" % (why, status))
+        self._say_once(NONE_TAKEN + "%s (HTTP %d). Ordinary jobs go on" % (why, status))
         return self._wait(RARELY_SECONDS)
 
     def _say_once(self, line: str) -> None:
         if line != self.said:
             self.said = line
             self.say(line)
+
+    def _say_again(self) -> None:
+        if self.said is not None:
+            self.said = None
+            self.say(TAKEN_AGAIN)
 
     def _wait(self, seconds: float) -> Dict[str, Any]:
         self.next_look = time.monotonic() + seconds

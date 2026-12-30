@@ -10,6 +10,8 @@ incremental changes only — see the git history.
 - **`infergrade start --capability-index` takes capability index jobs beside ordinary ones.** Experimental and off by default. One process takes one job at a time, in turn from the two queues. `infergrade admission pause`
   holds both kinds. A Hub or an account without index jobs, a machine without a pinned server and one without a Python for the benchmark tools are each said once, and ordinary jobs go on.
   `infergrade experimental-worker` stays as it is.
+- **The desktop app has a switch for capability index runs,** in Settings, off by default, with a folder for models. It shows what runs and how far, a drive that is missing, and what to do when a program that a model wrote may still
+  be running.
 - **Capability index v0.2 is the default of `capability-index` and of the experimental worker.** Its tiers are Standard (160 questions) and Complete (416), typed after
   `--tier-name`. A model is asked at the highest reasoning effort that its maker documents, and `--thinking off` is a way of asking of its own. Runs at different levels are never pooled, and replies that the
   limit cut off are counted beside every score. Every single-reply question is asked once with a reply limit of 32,768 tokens, on every machine, so runs of one model are one setup whatever the memory held that day and

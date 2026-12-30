@@ -60,7 +60,11 @@ job it **downloads the model, the pinned server and the benchmark tools**, runs 
   have checked and ended the hold.
 - If the Hub does not give index jobs to your account, if there is no pinned server for this machine, or if there is no Python that
   the benchmark tools can use, the listener says so once, goes on with ordinary jobs, and looks again every 30 minutes.
+- If the folder given with `--files` goes away, as with a drive that you take out, no index job is taken and nothing is written in its
+  place. It goes on when the folder is back.
 - It takes only jobs that name their own model. For your own `--setups`, use the separate worker.
+
+The desktop app has a switch for this: [capability index runs in the app](desktop.md#capability-index-runs).
 
 ## Pause
 

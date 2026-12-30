@@ -2,6 +2,7 @@ import {initPrivateBenchmark} from './privateBenchmark.js';
 import {initFinishNotifications} from './finishNotifications.js';
 import {initStartupSettings} from './startupSettings.js';
 import {initAdmissionSettings} from './admissionSettings.js';
+import { initIndexJobs } from './indexJobs.js';
 import {initGpuSettings} from './gpuSettings.js';
 import {initStorageControls} from './storageControls.js';
 import { askFirst } from './askFirst.js';
@@ -69,6 +70,7 @@ import {
   userSafeStartFailure,
   connectingFailure,
   connectionLines,
+  stopTakes,
   userSafeUpdateFailure,
   runtimeUpdateNotice,
   serialTasks,
@@ -289,6 +291,8 @@ let hfCredentials = null;
 let hubConnectionVerified = false;
 // Whether listening ends because somebody asked for it.
 let listenerStopAsked = false;
+// What the native side last said of capability index jobs.
+let indexState = null;
 // Why llama.cpp could not be set up, until the next try.
 let engineFailure = "";
 // The stop that is under way, and the listener it is for.
@@ -563,7 +567,7 @@ function renderConnection() {
     pairingRead, paired, connectedBefore: savedTokenAvailable || runnerProfileAvailable, refused, listening, starting: listenerStarting,
     installing: llamaRuntimeInstalling && !llamaRuntimeAvailable, engineFailure: llamaRuntimeAvailable ? "" : engineFailure, offline,
     listenerEnded, trouble: listenerTrouble, held: savedRunOnScreen() === "hub", label: machineName || nameFromHub() || connectionLabel,
-    stopping: listenerStopping(), stopFailed: listenerNotStopped(), paused, replaced,
+    stopping: listenerStopping(), stopFailed: listenerNotStopped(), paused, replaced, indexTaken: indexState?.taken,
   });
   const known = [pairingRead, savedTokenAvailable, runnerProfileAvailable, refused, listening, listenerStarting, listenerStopping(), listenerNotStopped(), listenerEnded, offline, paused, replaced].join();
   // The first look at the saved connection is no news about what was said before it, such as after a link from Hub.
@@ -1218,7 +1222,7 @@ async function endsWorkForUpdate(yes, onYes = () => {}) {
   await listenerSpawn;
   if (childProcess) {
     const before = updateStatus?.textContent || "";
-    setUpdateStatus("Stopping listening first. This can take up to half a minute.");
+    setUpdateStatus(`Stopping listening first. ${stopTakes(indexState?.taken)}`);
     await stopListening();
     setUpdateStatus(before);
   }
@@ -3743,7 +3747,7 @@ async function connectRunnerInBrowser({ fromHome = false } = {}) {
 async function oldListenerStopped() {
   try {
     if (childProcess) {
-      sayPairing("Connected. Stopping the old listener first. This can take up to half a minute.");
+      sayPairing(`Connected. Stopping the old listener first. ${stopTakes(indexState?.taken)}`);
       await stopListening();
     }
   } catch (error) {
@@ -4039,7 +4043,9 @@ async function runNativeFirstRun() {
 
 async function stopRunner(question = {
   title: "Stop listening?",
-  message: "A benchmark that is running will be interrupted. Partial results may be resumable.",
+  message: indexState?.state === "running"
+    ? "The capability index run that is running goes back to the queue. It continues where it stopped when you listen again."
+    : "A benchmark that is running will be interrupted. Partial results may be resumable.",
   yes: "Stop listening",
 }) {
   if (!childProcess) {
@@ -4516,6 +4522,7 @@ document.querySelector('[data-home-primary]').onclick=()=>{
  else if(action==='resume')document.querySelector('[data-slot="admission"] input')?.click();
  else if(action==='hub')openHub('build').catch(error=>appendLog(error.message));
  else if(action==='listen')startListening();
+ else if(action==='index')document.querySelector('[data-slot="index-card"]').scrollIntoView({block:'nearest'});
  else if(action==='models')showDesktopPage('models');
  else if(action==='token'){showDesktopPage('settings');document.querySelector('[data-slot="hf"] details').open=true;}
  else if(action==='connection')showConnection();
@@ -4556,6 +4563,13 @@ finishNotifications?.setConnectionKey(desktopConnectionKey);
 initStartupSettings({invoke:loadTauriInvoke});
 initGpuSettings({invoke:loadTauriInvoke});
 initStorageControls({invoke:loadTauriInvoke,confirmed:()=>refreshModelCache().catch(()=>{})});
+initIndexJobs({invoke:loadTauriInvoke,onState:state=>{
+ const words=value=>JSON.stringify([value?.state,value?.taken]),changed=words(state)!==words(indexState);
+ indexState=state;
+ if(!changed)return;
+ setPageState('home',{indexRunning:state?.state==='running',indexHold:state?.state==='hold',indexTaken:state?.taken===true});
+ renderConnection();
+}});
 initAdmissionSettings({invoke:loadTauriInvoke,onState:state=>{
  setPageState('home',{admissionError:!!state.error});
  document.documentElement.dataset.admissionPaused=state.error?'unknown':state.paused===true?'true':state.paused===false?'false':'unknown';

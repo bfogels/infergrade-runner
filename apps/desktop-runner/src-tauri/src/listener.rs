@@ -5,8 +5,9 @@
 //! the window, and keeps the process under supervision until it exits.
 
 use crate::{
-    background, hf_credentials, load_runner_profile, load_runner_token_value, pairing_held_still,
-    runner_config_dir, runner_token_available, shown_profile, SIDECAR_BINARY_NAME,
+    background, hf_credentials, index_jobs::IndexJobs, load_runner_profile,
+    load_runner_token_value, pairing_held_still, runner_config_dir, runner_token_available,
+    shown_profile, SIDECAR_BINARY_NAME,
 };
 use infergrade_runner_engine::{build_listener_start_plan, redact_listener_text};
 use serde_json::{json, Value};
@@ -19,6 +20,10 @@ use tauri_plugin_shell::{
 };
 
 const DESKTOP_EVENT_PREFIX: &str = "INFERGRADE_DESKTOP_EVENT ";
+/// How long a stop may take. An index job ends its benchmark's tools and its model server first, and goes back to the queue.
+const STOP_WITHIN: Duration = Duration::from_secs(30);
+const STOP_WITH_INDEX_JOBS_WITHIN: Duration = Duration::from_secs(90);
+const STOP_LOOK: Duration = Duration::from_millis(100);
 
 /// Hold the child and work guard until the matching termination event.
 /// A pending stop also blocks new starts while the request is in flight.
@@ -28,6 +33,7 @@ pub(crate) struct ListenerProcess {
     work: Mutex<Option<background::WorkGuard>>,
     stopping: Mutex<Option<u32>>,
     told: Mutex<ListenerTold>,
+    pub(crate) index: Mutex<IndexJobs>,
 }
 
 /// What a page needs to know of the live listener when it loads again, which
@@ -119,6 +125,24 @@ fn listener_status(pid: Option<u32>, stopping: Option<u32>, told: &ListenerTold)
 }
 
 impl ListenerProcess {
+    /// Whether a listener runs, and whether it is being stopped.
+    pub(crate) fn alive(&self) -> Result<(bool, bool), String> {
+        let child = self
+            .child
+            .lock()
+            .map_err(|_| "listener state is unavailable".to_string())?;
+        let status = self.status(&child)?;
+        Ok((!status["pid"].is_null(), status["stopping"] == true))
+    }
+
+    fn stop_within(&self) -> Duration {
+        if self.index.lock().is_ok_and(|index| index.taken()) {
+            STOP_WITH_INDEX_JOBS_WITHIN
+        } else {
+            STOP_WITHIN
+        }
+    }
+
     fn status(&self, child: &Option<CommandChild>) -> Result<Value, String> {
         let unavailable = || "listener state is unavailable".to_string();
         let stopping = *self.stopping.lock().map_err(|_| unavailable())?;
@@ -342,11 +366,16 @@ pub(crate) fn start_runner_listener(
     if let Some(token) = hf_credentials::inherited_token().or_else(|| hf_token.clone()) {
         sensitive_values.push(token);
     }
+    let runner_id = (plan["credential_source"] == "saved_pairing")
+        .then(|| plan["runner_id"].as_str())
+        .flatten();
+    let (index_words, index_jobs) = IndexJobs::for_listener(runner_id);
     let mut command = app
         .shell()
         .sidecar(SIDECAR_BINARY_NAME)
         .map_err(|error| format!("could not prepare Runner sidecar: {error}"))?
         .args(listener_start_arguments(&plan, &normalized_api_url)?)
+        .args(index_words)
         // Python must read the same pairing profile as this supervisor, including
         // Windows APPDATA rather than Python's default ~/.config directory.
         .env("INFERGRADE_CONFIG_DIR", runner_config_dir()?)
@@ -370,6 +399,9 @@ pub(crate) fn start_runner_listener(
             last_words: Vec::new(),
         };
     }
+    if let Ok(mut index) = state.index.lock() {
+        *index = index_jobs;
+    }
     *child_slot = Some(child);
     *work_slot = Some(work_guard);
     drop(work_slot);
@@ -378,6 +410,9 @@ pub(crate) fn start_runner_listener(
     let event_app = app.clone();
     tauri::async_runtime::spawn(async move {
         let pass_on = |stream_type: &str, bytes: &[u8]| {
+            if let Ok(mut index) = event_app.state::<ListenerProcess>().index.lock() {
+                index.hear(&String::from_utf8_lossy(bytes));
+            }
             let heard = hear_listener(
                 &event_app.state::<ListenerProcess>().told,
                 stream_type,
@@ -403,6 +438,9 @@ pub(crate) fn start_runner_listener(
                     if let Ok(mut child) = listener_state.child.lock() {
                         if child.as_ref().is_some_and(|child| child.pid() == pid) {
                             *child = None;
+                            if let Ok(mut index) = listener_state.index.lock() {
+                                index.ended();
+                            }
                             if let Ok(mut work) = listener_state.work.lock() {
                                 *work = None;
                             }
@@ -470,7 +508,7 @@ pub(crate) async fn stop_runner_listener(
         pid,
     };
     request_listener_stop(&state, pid)?;
-    for _ in 0..300 {
+    for _ in 0..state.stop_within().as_millis() / STOP_LOOK.as_millis() {
         let stopped = state
             .child
             .lock()
@@ -480,7 +518,7 @@ pub(crate) async fn stop_runner_listener(
         if stopped {
             return Ok(json!({"status":"stopped","pid":pid}));
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(STOP_LOOK).await;
     }
     Err("Runner has not confirmed that listening stopped. Keep it open and check Activity.".into())
 }
@@ -529,7 +567,8 @@ mod tests {
     use super::{
         assignment_to_keep, build_listener_start_plan, desktop_assignment_event_from_line,
         hear_listener, listener_events_from_output, listener_start_arguments, listener_status,
-        redact_listener_text, subject_of, ListenerTold, Subject,
+        redact_listener_text, subject_of, ListenerProcess, ListenerTold, Subject, STOP_WITHIN,
+        STOP_WITH_INDEX_JOBS_WITHIN,
     };
     use serde_json::json;
     use std::sync::Mutex;
@@ -564,6 +603,14 @@ mod tests {
             "Hub connection interrupted: secret refused. Retrying quietly.\n",
         );
         assert!(!told.last_words[0].to_string().contains("secret"));
+    }
+
+    #[test]
+    fn a_listener_without_index_jobs_is_waited_for_as_before() {
+        let process = ListenerProcess::default();
+        assert_eq!(process.alive().unwrap(), (false, false));
+        assert_eq!(process.stop_within(), STOP_WITHIN);
+        assert!(STOP_WITH_INDEX_JOBS_WITHIN > STOP_WITHIN);
     }
 
     #[test]

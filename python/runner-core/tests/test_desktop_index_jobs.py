@@ -1,0 +1,150 @@
+"""The desktop app's side of capability index jobs, from Runner's side: the command that the app starts, against a stand-in Hub on this machine.
+
+The app reads the listener's lines and shows words of its own (`apps/desktop-runner/src-tauri/src/index_jobs.rs`). These tests hold the two together.
+Nothing is fetched and no model runs.
+"""
+import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
+import http.server
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+from infergrade import capability_index_definition as definition
+from infergrade import cleanup_hold
+from infergrade import experimental_jobs as jobs
+from infergrade.worker import index_queue
+
+PACKAGE = Path(jobs.__file__).parent
+ROOT = PACKAGE.parents[3]
+APP = (ROOT / "apps/desktop-runner/src-tauri/src/index_jobs.rs").read_text(encoding="utf-8")
+TOKEN = "a-token-of-this-test"
+
+
+def table(name):
+    start = APP.index("const %s" % name)
+    return APP[start:APP.index("];", start)]
+
+
+class WordsTests(unittest.TestCase):
+    def test_the_app_looks_for_words_that_runner_says(self):
+        said = "".join((PACKAGE / name).read_text(encoding="utf-8") for name in ("experimental_jobs.py", "capability_index.py", "public_harness.py", "llama_cpp_builds.py", "worker/index_queue.py"))
+        said = said.replace("(HTTP %d)", "(HTTP 401) (HTTP 403) (HTTP 404)")
+        starts = [start for name in ("SENTENCES", "ENDINGS") for start in re.findall(r'\(\s*"([^"]+)",\s*"[^"]+",?\s*\)', table(name))]
+        parts = re.findall(r'\(\s*"([^"]+)",\s*Why::', table("REASONS"))
+        self.assertEqual((len(starts), len(parts)), (10, 7))
+        self.assertEqual([part for part in starts + parts if part not in said and part.replace("Python ", "%s") not in said], [])
+        for name, words in (("HOLD", "this machine is on hold: "), ("NONE_TAKEN", index_queue.NONE_TAKEN), ("TAKEN_AGAIN", index_queue.TAKEN_AGAIN)):
+            self.assertIn('const %s: &str = "%s";' % (name, words), APP)
+
+    def test_every_benchmark_of_the_index_has_its_name_in_the_app(self):
+        found = json.loads((ROOT / "runtime/capability_index" / (definition.CURRENT + ".json")).read_text(encoding="utf-8"))
+        self.assertLessEqual({one["name"] for one in found["components"].values()}, set(re.findall(r'"([^"]+)"', table("BENCHMARKS").split("= &[")[1])))
+
+
+class Hub(http.server.BaseHTTPRequestHandler):
+    status, asked = 200, []
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.asked.append((self.path, self.headers.get("Authorization"), body))
+        status, answer = 200, {}
+        if self.path.startswith("/v1/runners/"):
+            answer = {"runner": {"runner_id": body.get("runner_id") or self.path.split("/")[3]}}
+        elif self.path == "/v1/runs/claim":
+            answer = {"run": None}
+        elif self.path == "/v1/experimental-jobs/claim":
+            status, answer = self.status, {"job": None} if self.status == 200 else {"detail": "no"}
+        answer = json.dumps(answer).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+
+    def log_message(self, *_args):
+        pass
+
+
+@unittest.skipIf(os.name == "nt", "the app does not offer this on Windows")
+class CommandTests(unittest.TestCase):
+    """The words that the app's own test pins, behind the ones that it starts every listener with."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve()
+        (self.work / "models").mkdir()
+        self.state = self.work / "config" / "index-jobs" / "runner_one"
+        Hub.status, Hub.asked = 200, []
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.address = "http://127.0.0.1:%d" % server.server_address[1]
+
+    def start(self, *words, token=TOKEN):
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("INFERGRADE_")}
+        environment.update(PYTHONPATH=str(PACKAGE.parent), PYTHONDONTWRITEBYTECODE="1", INFERGRADE_CONFIG_DIR=str(self.work / "config"),
+                           INFERGRADE_HARNESS_CACHE_DIR=str(self.work / "cache"), **({"INFERGRADE_HUB_TOKEN": token} if token else {}))
+        process = subprocess.Popen([sys.executable, "-m", "infergrade.cli", *words], env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.communicate)
+        self.addCleanup(process.kill)
+        return process
+
+    def listener(self, seen):
+        """The app's listener until a line has `seen` in it: (the process, its lines so far). `local_container`, so that no runtime is set up."""
+        process = self.start("start", "--api-url", self.address, "--worker-id", "runner_one", "--execution-mode", "local_container", "--poll-interval-seconds", "0.2",
+                             "--capability-index", "--files", str(self.work / "models"), "--state", str(self.state))
+        lines = []
+        threading.Thread(target=lambda: lines.extend(iter(process.stderr.readline, "")), daemon=True).start()
+        until = time.monotonic() + 60
+        while time.monotonic() < until and not any(seen in line for line in lines):
+            time.sleep(0.05)
+        self.assertTrue(any(seen in line for line in lines), lines)
+        return process, lines
+
+    def asked(self, path):
+        return [sent for sent in Hub.asked if sent[0] == path]
+
+    def test_a_hub_that_does_not_give_them_is_said_in_words_that_the_app_knows_and_listening_goes_on(self):
+        for status in (403, 404):
+            with self.subTest(status):
+                Hub.status = status
+                Hub.asked.clear()
+                process, lines = self.listener("(HTTP %d)" % status)
+                self.assertTrue([line for line in lines if line.startswith(index_queue.NONE_TAKEN)])
+                before, until = len(self.asked("/v1/runs/claim")), time.monotonic() + 30
+                while len(self.asked("/v1/runs/claim")) < before + 3 and time.monotonic() < until:
+                    time.sleep(0.05)
+                self.assertGreaterEqual(len(self.asked("/v1/runs/claim")), before + 3)
+                self.assertEqual([(sent[0], sent[1]) for sent in self.asked("/v1/experimental-jobs/claim")], [("/v1/experimental-jobs/claim", "Bearer " + TOKEN)])
+                self.assertNotIn(TOKEN, "".join(lines))
+                process.send_signal(signal.SIGINT)  # as the app stops it
+                process.wait(timeout=30)
+
+    def test_a_hold_is_said_with_its_processes_and_the_apps_command_ends_it_while_the_listener_goes_on(self):
+        self.assertTrue(cleanup_hold.write(self.state, self.work / "cache", "xjob-0123456789abcdef", "0" * 32, "something was left", [54321, 54322]))
+        process, lines = self.listener("on hold")
+        self.assertRegex(next(line for line in lines if "on hold" in line), r"^this machine is on hold: .* Check and end PID 54321, 54322 first\. ")
+        self.assertEqual(self.asked("/v1/runs/claim") + self.asked("/v1/experimental-jobs/claim"), [])  # no job of either kind
+        ended = self.start("experimental-worker", "--clear-hold", "--state", str(self.state), token=None)
+        self.assertEqual((ended.communicate(timeout=60) and ended.returncode, cleanup_hold.present(self.state, self.work / "cache")), (0, False))
+        until = time.monotonic() + 30
+        while not self.asked("/v1/runs/claim") and time.monotonic() < until:
+            time.sleep(0.05)
+        self.assertTrue(self.asked("/v1/runs/claim"))
+        self.assertIsNone(process.poll())
+        process.send_signal(signal.SIGINT)
+        process.wait(timeout=30)
+
+
+if __name__ == "__main__":
+    unittest.main()

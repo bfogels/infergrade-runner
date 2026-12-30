@@ -1626,8 +1626,11 @@ def _index_jobs(args: argparse.Namespace, api_url: str, api_token: Optional[str]
     for name in ("INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN"):
         os.environ.pop(name, None)
     state = Path(args.state).expanduser() if args.state else Path.home() / ".infergrade" / "experimental-jobs"
-    return IndexJobs(api_url, run_token or api_token, state, Path(args.files).expanduser().resolve() if args.files else None,
-                     lambda message: print(message, file=sys.stderr, flush=True))
+    try:
+        return IndexJobs(api_url, run_token or api_token, state, Path(args.files).expanduser().resolve() if args.files else None,
+                         lambda message: print(message, file=sys.stderr, flush=True))
+    except OSError as exc:
+        raise SystemExit("The folder for models cannot be used: %s" % (exc.strerror or exc))
 
 
 def _not_now(reason: Exception) -> int:

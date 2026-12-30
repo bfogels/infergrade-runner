@@ -249,8 +249,12 @@ class ListenerTests(RealRunHere):
         self.assertTrue([line for line in self.said if "--clear-hold" in line])
         self.assertEqual(self.listen(self.index_jobs()), "stopped")  # also after a restart
         self.assertEqual(self.order.count("ordinary ran"), 1)
+        made = self.index_jobs()
+        self.listen(made)
         cleanup_hold.clear(self.work / "state", lane.default_cache())
-        self.assertEqual(self.listen(self.index_jobs(), max_jobs=2)["completed_jobs"], 2)
+        self.assertNotIn(index_queue.TAKEN_AGAIN, self.said)
+        self.assertEqual(self.listen(made, max_jobs=2)["completed_jobs"], 2)  # the ordinary ones: the index job had failed
+        self.assertIn(index_queue.TAKEN_AGAIN, self.said)
 
     def test_ctrl_c_gives_the_index_job_back_and_ends_the_listener(self):
         self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
@@ -272,6 +276,24 @@ class ListenerTests(RealRunHere):
                 self.assertEqual((self.order.count("ordinary ran"), self.hub.calls), (1, []))
                 self.assertEqual(len([line for line in self.said if line.startswith("no capability index jobs are taken: ") and line.endswith(words)]), 1, self.said)
                 self.assertNotIn(index_job.WORKER_NOTICE, self.said)
+
+    def test_a_folder_that_went_away_holds_index_jobs_and_nothing_is_made_in_its_place(self):
+        made, away = self.index_jobs(), self.work / "taken out"
+        self.files.rename(away)
+        self.ordinary = [{"run_id": "run_1"}]
+        self.assertEqual(self.listen(made), "stopped")
+        self.assertEqual((self.order.count("ordinary ran"), self.hub.calls, self.files.exists()), (1, [], False))
+        words = "no capability index jobs are taken: the folder for models is not there, or its drive is not connected: %s" % self.files
+        self.assertEqual(self.said.count(words), 1)
+        # An empty folder of its name that is left on another disk is not it.
+        self.files.mkdir()
+        with mock.patch.object(made, "disk", -1):
+            self.assertEqual(self.listen(made), "stopped")
+        self.assertEqual((self.hub.calls, list(self.files.iterdir()), self.said.count(words)), ([], [], 1))
+        self.files.rmdir()
+        away.rename(self.files)
+        self.assertEqual(self.listen(made, max_jobs=1)["completed_jobs"], 1)
+        self.assertIn(index_queue.TAKEN_AGAIN, self.said)
 
     def test_the_separate_worker_still_ends_where_it_is_refused(self):
         with mock.patch.object(jobs.Queue, "call", lambda self, path, payload: (403, {})), contextlib.redirect_stderr(io.StringIO()) as said:
