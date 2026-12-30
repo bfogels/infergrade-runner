@@ -31,8 +31,8 @@ class LostDuringAJob(RealRunHere):
         self.files, self.away, self.other = (self.work / name for name in ("files", "taken-out", "another"))
         self.other.mkdir()
         self.asked_for, self.way, self.moment, self.moved = [], None, None, False
-        self.locked = None
-        server, put = index.server_files, index._put_in_place
+        self.claimed = True  # `job_with` says when it is not
+        server, put, words = index.server_files, index._put_in_place, index_job.arguments
 
         def server_files(files, *given):
             self.assertTrue((files / ".fetch.lock").is_file())
@@ -42,6 +42,11 @@ class LostDuringAJob(RealRunHere):
         def put_in_place(*given):
             self.now("before the file gets its name")
             return put(*given)
+
+        def arguments(*given):
+            made = words(*given)
+            self.now("right after the line is made")
+            return made
 
         def urlopen(request, timeout=None):
             self.asked_for.append(request.full_url)
@@ -55,14 +60,15 @@ class LostDuringAJob(RealRunHere):
                 return answer.read(min(size, 1000))
             return contextlib.nullcontext(SimpleNamespace(status=200, headers={}, read=block))
         for target, name, value in ((index, "server_files", server_files), (index, "_put_in_place", put_in_place), (index, "fetch", REAL_FETCH), (index.urllib.request, "urlopen", urlopen),
-                                    (index, "prepare", lambda panels, say, cache=None, python=None: self.now("during the preparation") or {}), (index_job, "_free_bytes", lambda _place: 10 ** 12)):
+                                    (index, "prepare", lambda panels, say, cache=None, python=None: self.now("during the preparation") or {}), (index_job, "_free_bytes", lambda _place: self.now("at the free-space reading") or 10 ** 12),
+                                    (index, "accelerator", lambda: self.now("when the accelerator is looked for") or "metal"), (index_job, "arguments", arguments)):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
 
     def now(self, moment):
-        """The drive goes, if this is the moment for it."""
-        if moment != self.moment or self.moved:
+        """The drive goes, if this is the moment for it. The offer looks at the machine too, so a look counts only once the job is claimed."""
+        if moment != self.moment or self.moved or not self.claimed:
             return
         self.moved = True
         self.files.rename(self.away)
@@ -73,19 +79,21 @@ class LostDuringAJob(RealRunHere):
         self.then = tree(self.away)
 
     def job_with(self, machine=None, **more):
+        self.claimed = False
         hub = FakeHub(self.by_model(self.linked(CONTENT), index.INDEX, **more))
         act = hub.act
 
         def acts(action, claim, payload):
             answer = act(action, claim, payload)
             if action == "claim":
+                self.claimed = True
                 self.now("right after the claim")
             return answer
         hub.act = acts
         return self.once(hub, machine=machine or index_job.Machine(self.files, True)), hub
 
     def test_whenever_it_goes_and_whatever_is_there_instead_nothing_more_is_written(self):
-        for moment, asked_for in (("right after the claim", 0), ("during the preparation", 0), ("in the server step", 0), ("when the download is asked for", 1), ("between two blocks", 1),
+        for moment, asked_for in (("right after the claim", 0), ("at the free-space reading", 0), ("right after the line is made", 0), ("when the accelerator is looked for", 0), ("during the preparation", 0), ("in the server step", 0), ("when the download is asked for", 1), ("between two blocks", 1),
                                   ("before the file gets its name", 1)):
             for way in WAYS:
                 with self.subTest(moment=moment, way=way), tempfile.TemporaryDirectory() as folder:
@@ -106,6 +114,36 @@ class LostDuringAJob(RealRunHere):
                     self.assertEqual(tree(self.away), self.then)  # and the folder itself is as it was when it went
                     self.assertTrue([line for line in self.said if str(self.files) in line and "folder for models" in line])  # here, and not to the Hub
                     self.assertNotIn(str(self.work), outcome["reason"])
+
+    def test_a_folder_that_stays_gets_the_model_and_the_job_completes(self):
+        outcome, hub = self.job_with()
+        self.assertEqual((outcome["status"], hub.status, len(self.asked_for), self.moved), ("completed", "completed", 1, False), self.said[-5:])
+        self.assertEqual([path.read_bytes() for path in self.files.glob("*.gguf")], [CONTENT])
+
+    def test_less_room_in_the_replacement_is_no_reason_to_fail_the_job(self):
+        self.moment, self.way = "at the free-space reading", WAYS[1]
+        with mock.patch.object(index_job, "_free_bytes", lambda _place: self.now(self.moment) or 0):
+            outcome, hub = self.job_with()
+        self.assertEqual((outcome["status"], outcome["reason"], hub.status), ("released", index.FOLDER_GONE, "queued"))
+        self.assertEqual(tree(self.other), {})
+
+    def test_a_link_that_took_the_folders_place_before_the_claim_is_not_followed(self):
+        self.moment, self.way = "before", WAYS[1]
+        self.now("before")
+        outcome, hub = self.job_with()
+        self.assertEqual((outcome["status"], hub.status, tree(self.other), self.asked_for), ("released", "queued", {}, []))
+
+    def test_a_job_has_no_other_folder_than_the_one_it_was_claimed_with(self):
+        with kept_folder.KeptFolder(self.files) as kept, index.keeping(kept):
+            self.assertIs(index._files_of(SimpleNamespace(files=str(self.files)), Path("unused")), kept)
+            for named in (str(self.other), None):
+                with self.assertRaisesRegex(index.IndexError_, "folder for models is gone"):
+                    index._files_of(SimpleNamespace(files=named), self.other)
+            with self.assertRaisesRegex(index.IndexError_, "folder for models is gone"):
+                index.fetch("https://example.invalid/m", self.other / "m.gguf", "0" * 64, 1, print)
+        self.assertEqual((tree(self.other), self.asked_for), ({}, []))
+        with index._files_of(SimpleNamespace(files=str(self.other)), Path("unused")) as alone:  # without a job a line names its own
+            self.assertEqual(alone.path, self.other)
 
     def test_the_second_model_is_not_fetched_into_another_folder(self):
         fetched, moved = index.model_file, []
