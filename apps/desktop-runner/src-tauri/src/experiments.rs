@@ -4,9 +4,9 @@
 //! token to the worker alone, and keeps the process under supervision until it has really ended. The window
 //! gets sentences from the list below and numbers, never the text that a process printed.
 use crate::{
-    background::WorkGuard,
+    background::{self, Child, Events, WorkGuard},
     load_runner_token_value, pairing_held_still,
-    private_benchmark::{child_environment, interrupt},
+    private_benchmark::child_environment,
     runner_config_dir, SIDECAR_BINARY_NAME,
 };
 use serde::Deserialize;
@@ -17,11 +17,8 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::Duration;
-use tauri::{async_runtime::Receiver, AppHandle, Manager, State};
-use tauri_plugin_shell::{
-    process::{CommandChild, CommandEvent},
-    ShellExt,
-};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_shell::{process::CommandEvent, ShellExt};
 
 const UNAVAILABLE: &str = "The state of private experiments is unavailable.";
 const CHECK_BYTES: usize = 64 * 1024;
@@ -248,7 +245,7 @@ impl Drop for Checking {
 
 #[derive(Default)]
 struct Process {
-    child: Option<CommandChild>,
+    child: Option<Child>,
     work: Option<WorkGuard>,
     shown: Value,
 }
@@ -458,7 +455,7 @@ pub(crate) fn spawn(
     app: &AppHandle,
     words: Vec<String>,
     token: Option<String>,
-) -> Result<(Receiver<CommandEvent>, CommandChild), String> {
+) -> Result<(Events, Child), String> {
     let mut command = app
         .shell()
         .sidecar(SIDECAR_BINARY_NAME)
@@ -469,9 +466,7 @@ pub(crate) fn spawn(
     if let Some(token) = token {
         command = command.env("INFERGRADE_HUB_TOKEN", token);
     }
-    command
-        .spawn()
-        .map_err(|_| "Could not start the private experiment.".into())
+    background::start(command).map_err(|_| "Could not start the private experiment.".into())
 }
 
 #[tauri::command]
@@ -537,7 +532,7 @@ pub(crate) fn start_desktop_experiment(
     state: State<'_, Experiments>,
     action: Action,
 ) -> Result<Value, String> {
-    let mut work = WorkGuard::begin()?;
+    let work = WorkGuard::begin()?;
     let mut process = state.process.lock().map_err(|_| UNAVAILABLE)?;
     if process.child.is_some() {
         return Err("Another step of private experiments is still active.".into());
@@ -552,7 +547,6 @@ pub(crate) fn start_desktop_experiment(
     let words = arguments(&action, &setups_file()?, &runtime, &api_url)?;
     let (events, child) = spawn(&app, words, token)?;
     let pid = child.pid();
-    work.done_by(pid);
     process.child = Some(child);
     process.work = Some(work);
     process.shown = json!({"state": "running", "action": action.name(), "pid": pid, "line": null, "ending": null});
@@ -562,13 +556,13 @@ pub(crate) fn start_desktop_experiment(
     Ok(shown)
 }
 
-async fn supervise(app: AppHandle, mut events: Receiver<CommandEvent>, pid: u32) {
+async fn supervise(app: AppHandle, mut events: Events, pid: u32) {
     while let Some(event) = events.recv().await {
         let state = app.state::<Experiments>();
         let Ok(mut process) = state.process.lock() else {
             return;
         };
-        if process.child.as_ref().map(CommandChild::pid) != Some(pid) {
+        if process.child.as_ref().map(Child::pid) != Some(pid) {
             return;
         }
         match event {
@@ -604,15 +598,12 @@ pub(crate) fn stop_desktop_experiment(
     expected_pid: u32,
 ) -> Result<Value, String> {
     let mut process = state.process.lock().map_err(|_| UNAVAILABLE)?;
-    match process.child.as_ref().map(CommandChild::pid) {
+    match process.child.as_ref() {
         None => return Ok(json!({"state": "idle"})),
-        Some(pid) if pid != expected_pid => {
+        Some(child) if child.pid() != expected_pid => {
             return Err("Another step is active now. Nothing was stopped.".into())
         }
-        Some(pid) => {
-            interrupt(pid)?;
-            crate::background::asked_to_stop(pid);
-        }
+        Some(child) => child.stop()?,
     }
     process.shown["state"] = json!("stopping");
     Ok(process.shown.clone())

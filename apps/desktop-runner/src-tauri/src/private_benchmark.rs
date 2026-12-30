@@ -1,12 +1,10 @@
 //! Private local work has its own supervisor and never a Hub upload handoff.
+use crate::background::{self, Child};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
-use tauri_plugin_shell::{
-    process::{CommandChild, CommandEvent},
-    ShellExt,
-};
+use tauri_plugin_shell::{process::CommandEvent, ShellExt};
 
 #[derive(Default)]
 pub(crate) struct PrivateProcess {
@@ -14,7 +12,7 @@ pub(crate) struct PrivateProcess {
 }
 #[derive(Default)]
 struct Process {
-    child: Option<CommandChild>,
+    child: Option<Child>,
     work: Option<crate::background::WorkGuard>,
     snapshot: Value,
 }
@@ -151,7 +149,7 @@ pub(crate) fn start_desktop_private_benchmark(
     use_case: String,
     tier: String,
 ) -> Result<Value, String> {
-    let mut work = crate::background::WorkGuard::begin_exclusive()?;
+    let work = crate::background::WorkGuard::begin_exclusive()?;
     let args = start_arguments(
         &model_path,
         &use_case,
@@ -173,11 +171,9 @@ pub(crate) fn start_desktop_private_benchmark(
         .env_clear()
         .envs(child_environment())
         .env("INFERGRADE_CONFIG_DIR", crate::runner_config_dir()?);
-    let (mut events, child) = command
-        .spawn()
-        .map_err(|_| "Could not start private benchmark.")?;
+    let (mut events, child) =
+        background::start(command).map_err(|_| "Could not start private benchmark.")?;
     let pid = child.pid();
-    work.done_by(pid);
     process.child = Some(child);
     process.work = Some(work);
     process.snapshot =
@@ -192,7 +188,7 @@ pub(crate) fn start_desktop_private_benchmark(
             let Ok(mut process) = state.state.lock() else {
                 return;
             };
-            if process.child.as_ref().map(CommandChild::pid) != Some(pid) {
+            if process.child.as_ref().map(Child::pid) != Some(pid) {
                 return;
             }
             match event {
@@ -287,37 +283,21 @@ pub(crate) fn stop_desktop_private_benchmark(
     if child.pid() != expected_pid {
         return Err("The private benchmark changed. No other process was stopped.".into());
     }
-    interrupt(expected_pid)?;
-    crate::background::asked_to_stop(expected_pid);
+    child.stop()?;
     Ok(json!({"status":"stop_requested","pid":expected_pid}))
-}
-/// Ask one of our own processes to end. On Windows this ends its whole tree by force.
-pub(crate) fn interrupt(pid: u32) -> Result<(), String> {
-    #[cfg(unix)]
-    let sent = unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT) } == 0;
-    #[cfg(windows)]
-    let sent = std::process::Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .status()
-        .is_ok_and(|status| status.success());
-    if sent {
-        Ok(())
-    } else {
-        Err("Could not request interruption. Keep Runner open.".into())
-    }
 }
 async fn history(app: &AppHandle) -> Result<Value, String> {
     let guard = crate::background::WorkGuard::begin()?;
-    let (mut events, child) = app
+    let command = app
         .shell()
         .sidecar(crate::SIDECAR_BINARY_NAME)
         .map_err(|_| "Could not prepare private history.")?
         .args(["private-history", "--json"])
         .env_clear()
         .envs(child_environment())
-        .env("INFERGRADE_CONFIG_DIR", crate::runner_config_dir()?)
-        .spawn()
-        .map_err(|_| "Could not start private history.")?;
+        .env("INFERGRADE_CONFIG_DIR", crate::runner_config_dir()?);
+    let (mut events, child) =
+        background::start(command).map_err(|_| "Could not start private history.")?;
     let mut terminated = false;
     let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let mut stdout = Vec::new();

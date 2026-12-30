@@ -46,10 +46,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_shell::{
-    process::{CommandChild, CommandEvent},
-    ShellExt,
-};
+use tauri_plugin_shell::{process::CommandEvent, ShellExt};
 use url::Url;
 
 const KEYRING_SERVICE: &str = "com.infergrade.runner";
@@ -480,16 +477,16 @@ async fn desktop_sidecar_diagnostic(app: AppHandle, args: Vec<String>) -> Result
     {
         return Err("unsupported desktop sidecar diagnostic command".to_string());
     }
-    let output = app
+    let command = app
         .shell()
         .sidecar(SIDECAR_BINARY_NAME)
         .map_err(|error| format!("could not prepare Runner sidecar: {error}"))?
-        .args(args.iter().map(String::as_str))
-        .output()
+        .args(args.iter().map(String::as_str));
+    let output = background::output(command)
         .await
         .map_err(|error| format!("could not run Runner sidecar diagnostic: {error}"))?;
     Ok(json!({
-        "code": output.status.code().unwrap_or(1),
+        "code": output.code.unwrap_or(1),
         "stdout": String::from_utf8_lossy(&output.stdout).to_string(),
         "stderr": String::from_utf8_lossy(&output.stderr).to_string(),
     }))
@@ -596,10 +593,7 @@ fn append_observed_output(target: &mut Vec<u8>, bytes: &[u8], label: &str) -> Re
     Ok(())
 }
 
-async fn terminate_observed_child(
-    child: CommandChild,
-    events: &mut tauri::async_runtime::Receiver<CommandEvent>,
-) {
+async fn terminate_observed_child(child: background::Child, events: &mut background::Events) {
     let _ = child.kill();
     let _ = tokio::time::timeout(
         Duration::from_secs(OBSERVED_RUNTIME_TERMINATION_GRACE_SECONDS),
@@ -1192,11 +1186,7 @@ fn observed_runtime_envelope_summary(envelope: &Value) -> Result<Value, String> 
     }))
 }
 
-async fn run_observed_sidecar(
-    app: &AppHandle,
-    endpoint: &str,
-    work: &mut background::WorkGuard,
-) -> Result<Value, String> {
+async fn run_observed_sidecar(app: &AppHandle, endpoint: &str) -> Result<Value, String> {
     let command = app
         .shell()
         .sidecar(SIDECAR_BINARY_NAME)
@@ -1208,10 +1198,8 @@ async fn run_observed_sidecar(
             "--tier",
             "canary",
         ]);
-    let (mut events, child) = command
-        .spawn()
+    let (mut events, child) = background::start(command)
         .map_err(|_| "Could not start the bundled Runner observed check.".to_string())?;
-    work.done_by(child.pid());
     let mut stdout = Vec::new();
     let mut stderr_hint = Vec::new();
     let mut exit_code = None;
@@ -1395,7 +1383,7 @@ async fn run_observed_runtime(
     observed_run_id: String,
     observed_api_url: Option<String>,
 ) -> Result<Value, String> {
-    let mut work_guard = background::WorkGuard::begin()?;
+    let _work_guard = background::WorkGuard::begin()?;
     // Pairing mutation takes the write side of this lock. Keeping the read
     // guard through the terminal upload closes the profile/token TOCTOU gap.
     let _pairing_guard = PAIRING_STATE_LOCK.read().await;
@@ -1412,7 +1400,7 @@ async fn run_observed_runtime(
             return Err(error);
         }
     };
-    let sidecar_result = match run_observed_sidecar(&app, &endpoint, &mut work_guard).await {
+    let sidecar_result = match run_observed_sidecar(&app, &endpoint).await {
         Ok(result) => result,
         Err(error) => {
             report_observed_failure_best_effort(&api_url, observed_run_id, &token, &error).await;
@@ -1644,15 +1632,15 @@ fn desktop_update_installation() -> Value {
 }
 
 async fn cache_action(app: &AppHandle, args: Vec<String>) -> Result<Value, String> {
-    let output = app
+    let command = app
         .shell()
         .sidecar(SIDECAR_BINARY_NAME)
         .map_err(|_| "Could not prepare cache controls.")?
-        .args(args)
-        .output()
+        .args(args);
+    let output = background::output(command)
         .await
         .map_err(|_| "Could not run cache controls.")?;
-    if !output.status.success() || output.stdout.len() > 2 * 1024 * 1024 {
+    if output.code != Some(0) || output.stdout.len() > 2 * 1024 * 1024 {
         return Err("Cache action unavailable. Finish active work and stop listening before clearing space; legacy or external files are preserved.".into());
     }
     serde_json::from_slice(&output.stdout)
@@ -1702,10 +1690,7 @@ fn admission_projection(value: Value) -> Result<Value, String> {
     Ok(json!({"schema_version":"infergrade.admission.v1", "paused":value["paused"]}))
 }
 
-async fn hold_admission_until_terminated<G>(
-    mut events: tauri::async_runtime::Receiver<CommandEvent>,
-    guard: G,
-) {
+async fn hold_admission_until_terminated<G>(mut events: background::Events, guard: G) {
     while let Some(event) = events.recv().await {
         if matches!(event, CommandEvent::Terminated(_)) {
             drop(guard);
@@ -1718,14 +1703,14 @@ async fn hold_admission_until_terminated<G>(
 
 async fn admission_action(app: &AppHandle, action: &str) -> Result<Value, String> {
     let guard = AdmissionHelperGuard::begin()?;
-    let (mut events, child) = app
+    let command = app
         .shell()
         .sidecar(SIDECAR_BINARY_NAME)
         .map_err(|_| "Could not prepare admission controls.")?
         .args(["admission", action, "--json"])
-        .env("INFERGRADE_CONFIG_DIR", runner_config_dir()?)
-        .spawn()
-        .map_err(|_| "Could not start admission controls.")?;
+        .env("INFERGRADE_CONFIG_DIR", runner_config_dir()?);
+    let (mut events, child) =
+        background::start(command).map_err(|_| "Could not start admission controls.")?;
     let mut terminated = false;
     let result = tokio::time::timeout(std::time::Duration::from_secs(45), async {
         let mut output = Vec::new();
@@ -2466,8 +2451,10 @@ mod tests {
         }
         let alive = Arc::new(AtomicBool::new(true));
         let (tx, rx) = tauri::async_runtime::channel(4);
-        let handle =
-            tauri::async_runtime::spawn(hold_admission_until_terminated(rx, Fence(alive.clone())));
+        let handle = tauri::async_runtime::spawn(hold_admission_until_terminated(
+            rx.into(),
+            Fence(alive.clone()),
+        ));
         tx.send(CommandEvent::Error("kill not confirmed".into()))
             .await
             .unwrap();
@@ -2486,7 +2473,7 @@ mod tests {
         let unconfirmed = Arc::new(AtomicBool::new(true));
         let (tx, rx) = tauri::async_runtime::channel(1);
         drop(tx);
-        hold_admission_until_terminated(rx, Fence(unconfirmed.clone())).await;
+        hold_admission_until_terminated(rx.into(), Fence(unconfirmed.clone())).await;
         assert!(unconfirmed.load(Ordering::SeqCst));
     }
 

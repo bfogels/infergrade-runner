@@ -5,19 +5,18 @@
 //! the window, and keeps the process under supervision until it exits.
 
 use crate::{
-    background, hf_credentials, index_jobs::IndexJobs, load_runner_profile,
-    load_runner_token_value, pairing_held_still, runner_config_dir, runner_token_available,
-    shown_profile, SIDECAR_BINARY_NAME,
+    background::{self, Child},
+    hf_credentials,
+    index_jobs::IndexJobs,
+    load_runner_profile, load_runner_token_value, pairing_held_still, runner_config_dir,
+    runner_token_available, shown_profile, SIDECAR_BINARY_NAME,
 };
 use infergrade_runner_engine::{build_listener_start_plan, redact_listener_text};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_shell::{
-    process::{CommandChild, CommandEvent},
-    ShellExt,
-};
+use tauri_plugin_shell::{process::CommandEvent, ShellExt};
 
 const DESKTOP_EVENT_PREFIX: &str = "INFERGRADE_DESKTOP_EVENT ";
 /// How long a stop may take. An index job ends its benchmark's tools and its model server first, and goes back to the queue.
@@ -29,7 +28,7 @@ const STOP_LOOK: Duration = Duration::from_millis(100);
 /// A pending stop also blocks new starts while the request is in flight.
 #[derive(Default)]
 pub(crate) struct ListenerProcess {
-    child: Mutex<Option<CommandChild>>,
+    child: Mutex<Option<Child>>,
     work: Mutex<Option<background::WorkGuard>>,
     stopping: Mutex<Option<u32>>,
     told: Mutex<ListenerTold>,
@@ -143,12 +142,12 @@ impl ListenerProcess {
         }
     }
 
-    fn status(&self, child: &Option<CommandChild>) -> Result<Value, String> {
+    fn status(&self, child: &Option<Child>) -> Result<Value, String> {
         let unavailable = || "listener state is unavailable".to_string();
         let stopping = *self.stopping.lock().map_err(|_| unavailable())?;
         let told = self.told.lock().map_err(|_| unavailable())?;
         Ok(listener_status(
-            child.as_ref().map(CommandChild::pid),
+            child.as_ref().map(Child::pid),
             stopping,
             &told,
         ))
@@ -327,7 +326,7 @@ pub(crate) fn start_runner_listener(
     api_url: String,
     typed_token: Option<String>,
 ) -> Result<Value, String> {
-    let mut work_guard = background::WorkGuard::begin()?;
+    let work_guard = background::WorkGuard::begin()?;
     let mut child_slot = state
         .child
         .lock()
@@ -386,8 +385,7 @@ pub(crate) fn start_runner_listener(
     if let Some(token) = hf_token {
         command = command.env("HF_TOKEN", token);
     }
-    let (mut events, child) = command
-        .spawn()
+    let (mut events, child) = background::start(command)
         .map_err(|error| format!("could not start Runner listener: {error}"))?;
     let pid = child.pid();
     let connection = profile
@@ -402,7 +400,6 @@ pub(crate) fn start_runner_listener(
     if let Ok(mut index) = state.index.lock() {
         *index = index_jobs;
     }
-    work_guard.done_by(pid);
     *child_slot = Some(child);
     *work_slot = Some(work_guard);
     drop(work_slot);
@@ -538,29 +535,11 @@ fn request_listener_stop(state: &ListenerProcess, expected_pid: u32) -> Result<V
             "Listener changed before the stop request. No other listener was interrupted.".into(),
         );
     }
-    #[cfg(unix)]
-    {
-        // The long-running sidecar execs Python in place. SIGINT lets its
-        // KeyboardInterrupt/finally paths stop model servers and report failure.
-        if unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT) } != 0 {
-            return Err("Could not request listener interruption. Runner remains open.".into());
-        }
-    }
-    #[cfg(windows)]
-    {
-        // The sidecar owns a kill-on-close Windows job; /T also covers the
-        // development fallback. Retain supervision until Terminated is observed.
-        let status = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .status()
-            .map_err(|_| {
-                "Could not request listener interruption. Runner remains open.".to_string()
-            })?;
-        if !status.success() {
-            return Err("Could not request listener interruption. Runner remains open.".into());
-        }
-    }
-    background::asked_to_stop(pid);
+    // The long-running sidecar execs Python in place, so SIGINT reaches its KeyboardInterrupt/finally paths. On Windows it owns a
+    // kill-on-close job. Retain supervision until Terminated is observed.
+    child
+        .stop()
+        .map_err(|_| "Could not request listener interruption. Runner remains open.".to_string())?;
     Ok(json!({"status":"stop_requested","pid":pid}))
 }
 
