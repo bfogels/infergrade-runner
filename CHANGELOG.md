@@ -7,6 +7,8 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **The Linux server install brings its own Python.** `install.sh` now runs Runner on the pinned Python 3.12 that the archive already carried, and no longer on the distribution's. So a server with Ubuntu 22.04,
+  whose `python3` is 3.10, can prepare the capability index's benchmark tools with nothing else installed. Run the install command again to get it. The download is no larger.
 - **Capability index v0.2 is the default of `capability-index` and of the experimental worker.** Its tiers are Standard (160 questions) and Complete (416), typed after
   `--tier-name`. A model is asked at the highest reasoning effort that its maker documents, and `--thinking off` is a way of asking of its own. Runs at different levels are never pooled, and replies that the
   limit cut off are counted beside every score. Every single-reply question is asked once with a reply limit of 32,768 tokens, on every machine, so runs of one model are one setup whatever the memory held that day and

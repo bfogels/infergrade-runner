@@ -11,7 +11,7 @@ if ! command -v apt-get >/dev/null 2>&1; then
   exit 1
 fi
 # Dependencies are distribution packages; leave NVIDIA drivers under OS ownership.
-packages=(python3 python3-venv ca-certificates curl openssl libgomp1 libstdc++6)
+packages=(python3 ca-certificates curl openssl libgomp1 libstdc++6)
 missing=()
 for package in "${packages[@]}"; do
   if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q '^install ok installed$'; then
@@ -84,7 +84,19 @@ PY
 digest="$(sha256sum "$work_dir/$asset" | cut -d ' ' -f 1)"
 release_root="$install_root/releases/$version-$digest"
 if [ ! -d "$release_root" ]; then mv "$work_dir/bundle" "$release_root"; fi
-python3 -m venv --without-pip "$release_root/venv"
+# Runner and the benchmark tools run on the pinned Python that the verified archive carries, whatever Python the
+# distribution has. It is copied out of the native IFEval bundle, which is sealed: Python writes caches beside itself.
+packed_python="$release_root/runner/native-ifeval/python-runtime"
+python_root="$release_root/python-runtime"
+if [ ! -d "$python_root" ]; then
+  if [ ! -x "$packed_python/bin/python3" ]; then
+    echo "Release $version has no Python of its own. Install it with its own installer: $release_url/install.sh" >&2
+    exit 1
+  fi
+  cp -R "$packed_python" "$work_dir/python-runtime"
+  mv "$work_dir/python-runtime" "$python_root"
+fi
+"$python_root/bin/python3" -m venv --without-pip "$release_root/python-env"
 python3 - "$release_root" <<'PY'
 import pathlib, shlex, sys
 root = pathlib.Path(sys.argv[1])
@@ -92,7 +104,7 @@ launcher = '#!/bin/sh\n'
 launcher += 'export INFERGRADE_RUNNER_ROOT=' + shlex.quote(str(root / 'runner')) + '\n'
 launcher += 'export PYTHONPATH=' + shlex.quote(str(root / 'runner/python/runner-core/src')) + '\n'
 launcher += 'export PATH=' + shlex.quote(str(root / 'bin')) + ':"$PATH"\n'
-launcher += 'exec ' + shlex.quote(str(root / 'venv/bin/python')) + ' -m infergrade.cli "$@"\n'
+launcher += 'exec ' + shlex.quote(str(root / 'python-env/bin/python')) + ' -m infergrade.cli "$@"\n'
 (root / 'bin/infergrade').write_text(launcher)
 (root / 'bin/infergrade').chmod(0o755)
 PY
@@ -100,7 +112,7 @@ PY
 INFERGRADE_RUNNER_ROOT="$release_root/runner" \
 PYTHONPATH="$release_root/runner/python/runner-core/src" \
 PATH="$release_root/bin:$PATH" \
-"$release_root/venv/bin/python" -c \
+"$release_root/python-env/bin/python" -c \
   'from infergrade.runtimes import prepare_native_listener_runtime; prepare_native_listener_runtime(emit_progress=print, prefer_managed=True)'
 python3 - "$release_root" "$command_root" <<'PY'
 import os, pathlib, sys, tempfile

@@ -4,8 +4,10 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -15,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[3]
 
 @unittest.skipUnless(os.name == 'posix', 'Unix installer')
 class HeadlessInstallerTests(unittest.TestCase):
+    PACKED = 'runner/native-ifeval/python-runtime/'
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -56,12 +60,22 @@ selection={'runtime_id':'test', 'binaries':binaries}
 (root/'selected_runtime.json').write_text(json.dumps(selection))
 print(json.dumps({'selection':selection}))
 '''
+        # Stands in for the pinned Python in the package. It notes what it is started with, and leaves a file beside itself as Python does.
+        files[self.PACKED + 'bin/python3'] = ('#!/bin/sh\necho "$0 $*" >> "$INFERGRADE_TEST_PYTHON_LOG"\n'
+            'touch "$(dirname "$0")/../written-by-python"\nexec %s "$@"\n' % shlex.quote(sys.executable)).encode()
+        files[self.PACKED + 'lib/standard-library.py'] = b''
+        self.python_log = self.root / 'packed-python.txt'
+        self.env['INFERGRADE_TEST_PYTHON_LOG'] = str(self.python_log)
+        self.files = files
+        self.write_archive()
+
+    def write_archive(self):
         archive = self.downloads / 'infergrade-runner-0.3.64-linux-x86_64.tar.gz'
         with tarfile.open(archive, 'w:gz') as tar:
-            for name, contents in files.items():
+            for name, contents in self.files.items():
                 info = tarfile.TarInfo(name)
                 info.size = len(contents)
-                info.mode = 0o755 if name.startswith('bin/') else 0o644
+                info.mode = 0o755 if '/bin/' in '/' + name else 0o644
                 tar.addfile(info, io.BytesIO(contents))
         self.archive = archive
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -139,12 +153,13 @@ print(json.dumps({'selection':selection}))
     def test_an_installed_package_of_these_files_runs_the_capability_index_command_without_a_checkout(self):
         if not (ROOT / '.git').exists() or shutil.which('git') is None:
             self.skipTest('not a checkout with git')
-        # As the packer does, the committed files, here the three folders an installed Runner reads. The native CLI is the stand-in of setUp.
+        # As the packer does, the committed files, here the three folders an installed Runner reads. The native CLI and the packed Python are the stand-ins of setUp.
         tracked = subprocess.run(['git', '-C', str(ROOT), 'archive', 'HEAD', 'python/runner-core/src', 'schemas', 'runtime'], stdout=subprocess.PIPE, check=True).stdout
         archive = self.root / 'whole.tar.gz'
         with tarfile.open(self.archive) as stand_in, tarfile.open(fileobj=io.BytesIO(tracked)) as source, tarfile.open(archive, 'w:gz') as tar:
-            cli = stand_in.getmember('bin/infergrade-runner')
-            tar.addfile(cli, stand_in.extractfile(cli))
+            for name in ('bin/infergrade-runner', self.PACKED + 'bin/python3'):
+                member = stand_in.getmember(name)
+                tar.addfile(member, stand_in.extractfile(member))
             for member in source.getmembers():
                 if member.isfile():
                     data = source.extractfile(member).read()
@@ -170,7 +185,7 @@ print(json.dumps({'selection':selection}))
         # What a report of this install would say of itself, asked of the install's own Python as its launcher starts it.
         probe = ('import sys, infergrade\nfrom infergrade import capability_index as index, capability_index_files as files\n'
                  'print(index.__file__); print(index.ROOT); print(index.commit()); print(files.missing()); print(infergrade.__version__)')
-        said = subprocess.run([str(release / 'venv/bin/python'), '-c', probe], cwd=elsewhere, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
+        said = subprocess.run([str(release / 'python-env/bin/python'), '-c', probe], cwd=elsewhere, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
                               env=dict(clean, INFERGRADE_RUNNER_ROOT=str(release / 'runner'), PYTHONPATH=str(release / 'runner/python/runner-core/src')))
         self.assertEqual(said.returncode, 0, said.stderr)
         module, root, commit, missing, version = said.stdout.splitlines()
@@ -189,6 +204,53 @@ print(json.dumps({'selection':selection}))
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(command.resolve(), target)
         self.assertNotIn('First-start setup may download', second.stdout)
+
+    def test_the_runner_gets_the_python_of_the_package_and_not_the_distributions(self):
+        # Ubuntu 22.04: python3 is 3.10 and cannot make environments, because python3-venv is not there. Nothing asks for that package.
+        (self.commands / 'python3').unlink()
+        self.write_executable(self.commands / 'python3', '#!/bin/sh\n'
+            'if [ "$1" = -m ] && [ "$2" = venv ]; then echo "ensurepip is not available" >&2; exit 1; fi\nexec %s "$@"\n' % shlex.quote(sys.executable))
+        self.write_executable(self.commands / 'dpkg-query', '#!/bin/sh\nif [ "$3" = python3-venv ]; then exit 1; fi\nprintf "install ok installed"\n')
+        for attempt in ('install', 'repeat'):
+            with self.subTest(attempt=attempt):
+                result = self.install()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                release, = (self.root / 'install/releases').iterdir()
+                started = self.python_log.read_text().splitlines()
+                self.assertEqual(started[-1], '%s -m venv --without-pip %s' % (release / 'python-runtime/bin/python3', release / 'python-env'))
+                self.assertIn('exec %s -m infergrade.cli' % (release / 'python-env/bin/python'), (release / 'bin/infergrade').read_text())
+                # The copy may change. The sealed bundle that it came from refuses to grade with one file more.
+                self.assertTrue((release / 'python-runtime/written-by-python').is_file())
+                packed = release / self.PACKED
+                self.assertEqual(sorted(path.relative_to(packed).as_posix() for path in packed.rglob('*') if path.is_file()),
+                                 ['bin/python3', 'lib/standard-library.py'])
+                self.assertEqual(list((self.root / 'install').glob('.install-*')), [])
+
+    def test_an_install_that_used_the_distributions_python_gets_the_packed_one(self):
+        self.assertEqual(self.install().returncode, 0)
+        release, = (self.root / 'install/releases').iterdir()
+        # As the installer left it before: an environment called venv, from the distribution's Python.
+        for name in ('python-runtime', 'python-env'):
+            shutil.rmtree(release / name)
+        subprocess.run([sys.executable, '-m', 'venv', '--without-pip', str(release / 'venv')], check=True)
+        (release / 'bin/infergrade').write_text('#!/bin/sh\nexec %s "$@"\n' % (release / 'venv/bin/python'))
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(str(release / 'python-env/bin/python'), (release / 'bin/infergrade').read_text())
+        self.assertTrue((release / 'venv/bin/python').exists())  # a listener that is still running keeps its Python
+
+    def test_a_package_without_a_python_is_refused_and_keeps_the_previous_command(self):
+        command = self.root / 'bin/infergrade'
+        command.parent.mkdir()
+        self.write_executable(command, '#!/bin/sh\necho old-working-runner\n')
+        self.files = {name: data for name, data in self.files.items() if not name.startswith(self.PACKED)}
+        self.write_archive()
+        result = self.install()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Release 0.3.64 has no Python of its own. Install it with its own installer: '
+                      'https://github.com/bfogels/infergrade-runner/releases/download/v0.3.64/install.sh', result.stderr)
+        self.assertIn('old-working-runner', command.read_text())
+        self.assertFalse((self.root / 'runtime-cache').exists())
 
     def test_checksum_failure_preserves_existing_command(self):
         command = self.root / 'bin/infergrade'
