@@ -307,18 +307,38 @@ fn blocked_exit(app: &AppHandle) {
 }
 const SHOW: &str = "show-runner";
 const QUIT: &str = "quit-runner";
+/// Whether a predefined menu item with this text is the standard Quit. Tauri tells neither its kind nor its action, only its text, which can
+/// have the app's name behind it and `&` as the mark of a key.
+#[cfg(any(target_os = "macos", test))]
+fn is_standard_quit(text: &str) -> bool {
+    text.replace('&', "").split_whitespace().next() == Some("Quit")
+}
 /// The standard menu of macOS with a Quit of our own. The standard one ends the app in a way that nobody can refuse (`terminate:`).
 #[cfg(target_os = "macos")]
 pub(crate) fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{Menu, MenuItem, MenuItemKind};
     let menu = Menu::default(app)?;
     if let Some(MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
-        // Quit is the last one, as on every Mac.
-        if let Some(last) = first.items()?.len().checked_sub(1) {
-            first.remove_at(last)?;
+        let mut place = None;
+        // From the end, so that a removal moves none that is still to come.
+        for (at, item) in first.items()?.iter().enumerate().rev() {
+            if let MenuItemKind::Predefined(item) = item {
+                if is_standard_quit(&item.text()?) {
+                    first.remove_at(at)?;
+                    place = Some(at);
+                }
+            }
         }
         let title = format!("Quit {}", app.package_info().name);
-        first.append(&MenuItem::with_id(app, QUIT, title, true, Some("Cmd+Q"))?)?;
+        let quit = MenuItem::with_id(app, QUIT, title, true, Some("Cmd+Q"))?;
+        if let Some(at) = place {
+            first.insert(&quit, at)?;
+        } else {
+            eprintln!(
+                "The standard Quit was not found in the menu, so Runner's own was put at its end."
+            );
+            first.append(&quit)?;
+        }
     }
     Ok(menu)
 }
@@ -435,6 +455,30 @@ mod tests {
         state.active -= 1;
         assert!(state.request_exit());
         assert!(state.admit().is_err());
+    }
+    #[test]
+    fn the_standard_quit_is_known_by_its_text_and_not_by_its_place() {
+        for text in [
+            "Quit",
+            "&Quit",
+            "Quit InferGrade Runner",
+            "&Quit InferGrade Runner",
+            "Quit and Keep Windows", // it ends the app in the same way
+        ] {
+            assert!(is_standard_quit(text), "{text}");
+        }
+        for text in [
+            "",
+            "Hide Others",
+            "About Quit",
+            "Quitting Time",
+            "Close Window",
+        ] {
+            assert!(!is_standard_quit(text), "{text}");
+        }
+        let place = |items: &[&str]| items.iter().position(|text| is_standard_quit(text));
+        assert_eq!(place(&["About X", "Quit X", "Check for Updates"]), Some(1));
+        assert_eq!(place(&["About X", "Hide X"]), None);
     }
     #[test]
     fn an_end_that_the_system_orders_is_not_refused() {
