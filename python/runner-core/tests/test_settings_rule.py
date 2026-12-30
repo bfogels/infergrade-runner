@@ -9,10 +9,12 @@ import copy
 import decimal
 import hashlib
 import importlib.util
+import inspect
 import json
 import os
 from pathlib import Path
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +23,7 @@ import unittest
 from unittest import mock
 
 from infergrade import capability_index as index, capability_index_job as index_job, public_harness as lane, settings_rule as rule
+from infergrade import contracts
 from infergrade.contracts import export_contract_bundle, load_contract_manifest, settings_rule_files
 from infergrade.json_schema_subset import validate_json_schema
 
@@ -705,18 +708,135 @@ class ContractTests(unittest.TestCase):
 
     def test_a_manifest_without_the_rule_exports_as_before(self):
         self.assertEqual(settings_rule_files({"contract_version": "1.2.3"}), [])
+        self.assertIsNone(contracts.settings_rule_problem({"contract_version": "1.2.3"}, ROOT))
+
+    def test_the_manifest_gives_the_module_one_fixed_place_and_every_file_its_digest(self):
+        declared = load_contract_manifest()["settings_rule"]
+        self.assertEqual((declared["module"], declared["module_source"]), ("schemas/settings_rule/v1/settings_rule.py", "python/runner-core/src/infergrade/settings_rule.py"))
+        self.assertEqual(declared["module"], contracts.SETTINGS_RULE_MODULE % rule.RULE)
+        self.assertEqual(ROOT / declared["module_source"], Path(rule.__file__).resolve())  # the copy is of the module that Runner itself uses
+        self.assertFalse((ROOT / declared["module"]).exists())  # and the repository holds that module once: the copy is made by the export
+        self.assertEqual(declared["sha256"], {declared["module"]: hashlib.sha256((ROOT / declared["module_source"]).read_bytes()).hexdigest(),
+                                              **{relative: hashlib.sha256((ROOT / relative).read_bytes()).hexdigest() for relative in settings_rule_files({"settings_rule": declared})}},
+                         "the settings rule or its vectors changed: the contract manifest's digests have to change with them, in the same change")
+        self.assertEqual(set(declared), {"version", "module", "module_source", "vector_schema", "vector_files", "sha256"})
+        self.assertIsNone(contracts.settings_rule_problem(load_contract_manifest(), ROOT))
+
+    def test_the_bundle_carries_the_modules_bytes_and_nothing_runs_them(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = export_contract_bundle(output_dir=Path(folder))
+            declared = json.loads((bundle / "contract_manifest.json").read_text(encoding="utf-8"))["settings_rule"]
+            copy_of_it = bundle / declared["module"]
+            self.assertEqual(copy_of_it.read_bytes(), Path(rule.__file__).read_bytes())
+            self.assertFalse(os.access(str(copy_of_it), os.X_OK))
+            for relative, digest in declared["sha256"].items():
+                self.assertEqual(hashlib.sha256((bundle / relative).read_bytes()).hexdigest(), digest, relative)
+            self.assertEqual(sorted(path.name for path in copy_of_it.parent.iterdir()), sorted(Path(relative).name for relative in declared["sha256"]))
+        # Runner uses its own module, wherever a bundle lies: nothing of the package names the copy's place, but the export.
+        for path in sorted(SOURCE.rglob("*.py")):
+            if path.name not in ("contracts.py", "settings_rule.py"):
+                self.assertNotIn("settings_rule/", path.read_text(encoding="utf-8"), path.name)
+        self.assertEqual(Path(rule.__file__).resolve(), SOURCE / "settings_rule.py")
+
+    def test_the_exported_copy_is_one_file_that_needs_the_standard_library_alone(self):
+        """In an interpreter of its own, with no site packages, no working folder and nothing of Runner on its path, the copy is loaded from the bundle and gives every vector's result."""
+        program = "\n".join((
+            "import base64, copy, importlib.util, json, sys", "from pathlib import Path",
+            inspect.getsource(expand), inspect.getsource(places), inspect.getsource(loaded),
+            "folder = Path(sys.argv[1])",
+            "spec = importlib.util.spec_from_file_location('settings_rule_copy', str(folder / 'settings_rule.py'))",
+            "rule = importlib.util.module_from_spec(spec)", "spec.loader.exec_module(rule)",
+            "ran = wrong = 0",
+            "for path in sorted(folder.glob('*.json')):",
+            "    held = json.loads(path.read_text(encoding='utf-8'))",
+            "    for case in held.get('cases', []):",
+            "        ran += 1",
+            "        given = loaded(case, held['documents'])",
+            "        try:",
+            "            found = json.dumps(rule.resolve(given), sort_keys=True, allow_nan=False)",
+            "        except rule.SettingsRuleError:",
+            "            found = None",
+            "        wrong += found != (None if case.get('refused') else json.dumps(case['expected'], sort_keys=True, allow_nan=False))",
+            "print(json.dumps({'ran': ran, 'wrong': wrong, 'rule': rule.RULE, 'runner': sorted(name for name in sys.modules if name.split('.')[0] == 'infergrade'),",
+            "                  'path': [entry for entry in sys.path if 'runner-core' in entry or 'site-packages' in entry or entry in ('', '.')]}))"))
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = export_contract_bundle(output_dir=Path(folder) / "bundle")
+            environment = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+            done = subprocess.run([sys.executable, "-I", "-S", "-c", program, str(bundle / "schemas/settings_rule/v1")], cwd=folder, env=environment, capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        self.assertEqual(json.loads(done.stdout), {"ran": len(cases()), "wrong": 0, "rule": rule.RULE, "runner": [], "path": []})
+
+    def a_root(self, folder):
+        """A repository of the settings rule alone: the manifest's field as it is, the module and the vector files."""
+        root = Path(folder) / "root"
+        declared = load_contract_manifest()["settings_rule"]
+        for relative in (declared["module_source"], *settings_rule_files({"settings_rule": declared})):
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / relative, root / relative)
+        self.write(root, declared)
+        return root, declared
+
+    def write(self, root, declared):
+        (root / "schemas/contract_manifest.json").write_text(json.dumps({"contract_version": "1.2.3", "settings_rule": declared}), encoding="utf-8")
+
+    def refused(self, root):
+        with self.assertRaises(ValueError) as raised:
+            export_contract_bundle(output_dir=root / "out", root=root)
+        self.assertFalse((root / "out").exists() and list((root / "out").iterdir()), "something was written, and stayed")
+        return str(raised.exception)
+
+    def test_the_export_refuses_what_is_not_as_the_manifest_declares(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, declared = self.a_root(folder)
+            bundle = export_contract_bundle(output_dir=root / "out", root=root)  # as it is, it exports
+            self.assertEqual((bundle / declared["module"]).read_bytes(), (ROOT / declared["module_source"]).read_bytes())
+            shutil.rmtree(root / "out")
+            module, vector = root / declared["module_source"], root / declared["vector_files"][0]
+            # a changed module under an unchanged digest
+            module.write_bytes(module.read_bytes() + b"\n# one line more\n")
+            self.assertIn("SHA-256", self.refused(root))
+            shutil.copyfile(ROOT / declared["module_source"], module)
+            # a changed vector file, and a changed schema
+            for relative in (declared["vector_files"][0], declared["vector_schema"]):
+                (root / relative).write_bytes((root / relative).read_bytes() + b" ")
+                self.assertIn("SHA-256", self.refused(root))
+                shutil.copyfile(ROOT / relative, root / relative)
+            # a vector file that is not there, and a module that is not there
+            vector.unlink()
+            self.assertIn("is not there", self.refused(root))
+            shutil.copyfile(ROOT / declared["vector_files"][0], vector)
+            module.unlink()
+            self.assertIn("is not there", self.refused(root))
+            shutil.copyfile(ROOT / declared["module_source"], module)
+            # a manifest that leaves a digest out, names one too many, puts the copy elsewhere, takes it from elsewhere, or names another version
+            for change in (dict(declared, sha256={key: value for key, value in declared["sha256"].items() if key != declared["module"]}),
+                           dict(declared, sha256={key: value for key, value in declared["sha256"].items() if key != declared["vector_files"][1]}),
+                           dict(declared, sha256=dict(declared["sha256"], **{"schemas/settings_rule/v1/other.json": "0" * 64})),
+                           dict(declared, module="schemas/settings_rule/v1/rule.py"), dict(declared, module="settings_rule.py"), dict(declared, module_source="scripts/settings_rule.py"),
+                           dict(declared, version="v2"), {key: value for key, value in declared.items() if key != "sha256"}, {key: value for key, value in declared.items() if key != "module"},
+                           dict(declared, sha256="fa1d"), dict(declared, vector_files=declared["vector_files"] + declared["vector_files"][:1])):
+                self.write(root, change)
+                self.refused(root)
+            self.write(root, declared)
+            self.assertTrue(export_contract_bundle(output_dir=root / "out", root=root).is_dir())
 
     def test_vectors_of_another_version_make_no_bundle(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            (root / "schemas/settings_rule/v1").mkdir(parents=True)
-            (root / "schemas/settings_rule/v1/vectors.schema.json").write_text("{}", encoding="utf-8")
-            (root / "schemas/settings_rule/v1/outcomes.json").write_text(json.dumps({"settings_rule": "v2", "cases": []}), encoding="utf-8")
-            (root / "schemas/contract_manifest.json").write_text(json.dumps({"contract_version": "1.2.3", "settings_rule": {
-                "version": "v1", "vector_schema": "schemas/settings_rule/v1/vectors.schema.json", "vector_files": ["schemas/settings_rule/v1/outcomes.json"]}}), encoding="utf-8")
-            with self.assertRaises(ValueError):
-                export_contract_bundle(output_dir=root / "out", root=root)
-            self.assertFalse((root / "out").exists())
+            root, declared = self.a_root(folder)
+            vector = root / declared["vector_files"][0]
+            vector.write_text(vector.read_text(encoding="utf-8").replace('"settings_rule": "v1"', '"settings_rule": "v2"', 1), encoding="utf-8")
+            self.write(root, dict(declared, sha256=dict(declared["sha256"], **{declared["vector_files"][0]: hashlib.sha256(vector.read_bytes()).hexdigest()})))
+            self.assertIn("vectors of settings rule v2", self.refused(root))
+
+    def test_a_bundle_that_was_written_wrongly_is_taken_away(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, declared = self.a_root(folder)
+
+            def torn(source, target, *more, **named):
+                Path(target).write_bytes(Path(source).read_bytes()[:-1])
+
+            with mock.patch.object(contracts.shutil, "copyfile", torn):
+                self.assertIn("SHA-256", self.refused(root))
 
     def test_the_export_script_refuses_a_manifest_of_another_rule_than_the_module(self):
         spec = importlib.util.spec_from_file_location("export_contract_bundle_script", str(ROOT / "scripts/export_contract_bundle.py"))
