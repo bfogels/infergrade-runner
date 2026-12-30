@@ -1754,8 +1754,8 @@
   },
   {
    "name": "config_number_beyond_a_double",
-   "about": "1e999 is JSON by its grammar and no number that a machine holds.",
-   "covers": ["hostile_number"],
+   "about": "1e999 is JSON by its grammar and more than a float holds. It is read as it is written, and it is no temperature.",
+   "covers": ["hostile_number", "exact_number"],
    "input": {
     "file": {
      "repository": "quantizer/Model-GGUF",
@@ -1773,6 +1773,550 @@
     "upstream": {
      "revision": "2222222222222222222222222222222222222222",
      "generation_config": "{\"temperature\": 1e999}",
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": null,
+    "kind": "invalid",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": null,
+     "outcome": "settings_invalid",
+     "settings": null,
+     "effective": null,
+     "origins": {},
+     "source": null,
+     "sources": {"maker_config": "invalid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R1",
+     "outcome": "declared_levels",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "medium", "high"],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"}
+     ]
+    },
+    "notes": ["maker_config:out_of_range:temperature"]
+   }
+  },
+  {
+   "name": "config_number_beyond_a_double_in_another_field",
+   "about": "The same in a field that is not read: the document is JSON, and what is read of it is in order.",
+   "covers": ["hostile_number", "exact_number"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "levels_template"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": "{\"temperature\": 0.7, \"top_k\": 20, \"top_p\": 0.8, \"length_penalty\": 1e999, \"seed\": -1e-999}",
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R1",
+     "outcome": "declared_levels",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "medium", "high"],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "config_huge_exponent",
+   "about": "An exponent of nine digits. Nothing is worked out from it: it is above the range.",
+   "covers": ["hostile_number", "exact_number"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "levels_template"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": "{\"temperature\": 1e999999999}",
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": null,
+    "kind": "invalid",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": null,
+     "outcome": "settings_invalid",
+     "settings": null,
+     "effective": null,
+     "origins": {},
+     "source": null,
+     "sources": {"maker_config": "invalid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R1",
+     "outcome": "declared_levels",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "medium", "high"],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"}
+     ]
+    },
+    "notes": ["maker_config:out_of_range:temperature"]
+   }
+  },
+  {
+   "name": "config_tiny_number_with_a_huge_exponent",
+   "about": "A number a billion decimals small is within the range of min_p and has more than three decimals.",
+   "covers": ["hostile_number", "exact_number"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "levels_template"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": "{\"temperature\": 0.7, \"min_p\": 1e-999999999}",
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": null,
+    "kind": "invalid",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": null,
+     "outcome": "settings_invalid",
+     "settings": null,
+     "effective": null,
+     "origins": {},
+     "source": null,
+     "sources": {"maker_config": "invalid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R1",
+     "outcome": "declared_levels",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "medium", "high"],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"}
+     ]
+    },
+    "notes": ["maker_config:more_than_three_decimals:min_p"]
+   }
+  },
+  {
+   "name": "config_zero_with_a_huge_exponent",
+   "about": "Zero is zero whatever its exponent.",
+   "covers": ["hostile_number", "exact_number"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": null,
+     "template": {"document": "levels_template"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": "{\"temperature\": 0e-999999999, \"min_p\": -0e999999999, \"top_k\": 0e999999999}",
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.0, "top_k": 0, "min_p": 0.0},
+     "effective": {"temperature": 0.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "off",
+      "top_k": "maker_config",
+      "min_p": "maker_config",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "none"}
+    },
+    "reasoning": {
+     "step": "R1",
+     "outcome": "declared_levels",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "medium", "high"],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "config_exponent_beyond_any_number",
+   "about": "An exponent of twenty-two digits is beyond any number that can be held: the document is none.",
+   "covers": ["hostile_number", "exact_number"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "levels_template"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": "{\"temperature\": 0.7, \"top_k\": 1e9999999999999999999999}",
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": null,
+    "kind": "invalid",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": null,
+     "outcome": "settings_invalid",
+     "settings": null,
+     "effective": null,
+     "origins": {},
+     "source": null,
+     "sources": {"maker_config": "invalid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R1",
+     "outcome": "declared_levels",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "medium", "high"],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"}
+     ]
+    },
+    "notes": ["maker_config:not_json"]
+   }
+  },
+  {
+   "name": "config_number_of_65_characters",
+   "about": "A number of more than 64 characters is not read, though its value is 0.7.",
+   "covers": ["hostile_number", "exact_number"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "levels_template"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": "{\"temperature\": 0.700000000000000000000000000000000000000000000000000000000000000}",
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": null,
+    "kind": "invalid",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": null,
+     "outcome": "settings_invalid",
+     "settings": null,
+     "effective": null,
+     "origins": {},
+     "source": null,
+     "sources": {"maker_config": "invalid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R1",
+     "outcome": "declared_levels",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "medium", "high"],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"}
+     ]
+    },
+    "notes": ["maker_config:not_json"]
+   }
+  },
+  {
+   "name": "config_number_of_64_characters",
+   "about": "One of 64 characters is.",
+   "covers": ["hostile_number", "exact_number"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "levels_template"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": "{\"temperature\": 0.70000000000000000000000000000000000000000000000000000000000000, \"top_k\": 20, \"top_p\": 0.8}",
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "maker/Model",
+     "revision": "2222222222222222222222222222222222222222",
+     "found_by": "card",
+     "followed": [{"named": "maker/Model", "repository": "maker/Model"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
+     "effective": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R1",
+     "outcome": "declared_levels",
+     "asked": "high",
+     "asked_as": "level",
+     "level": "high",
+     "worker_must_send": "reasoning_effort",
+     "levels": ["low", "medium", "high"],
+     "from": "maker_template",
+     "source": "https://huggingface.co/maker/Model/blob/2222222222222222222222222222222222222222/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"},
+      {"from": "file_template", "path": "Model-Q4_K_M.gguf", "outcome": "declared_levels", "levels": ["low", "medium", "high"], "levels_by": "list"}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "config_exponent_of_five_thousand_digits",
+   "about": "An exponent of five thousand digits.",
+   "covers": ["hostile_number", "exact_number"],
+   "input": {
+    "file": {
+     "repository": "quantizer/Model-GGUF",
+     "revision": "1111111111111111111111111111111111111111",
+     "path": "Model-Q4_K_M.gguf",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "sampling": {"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.800000011920929, "general.sampling.top_k": 20},
+     "template": {"document": "levels_template"},
+     "template_from": "header"
+    },
+    "lineage": [
+     {"repository": "quantizer/Model-GGUF", "base_model": ["maker/Model"], "tags": ["gguf", "base_model:quantized:maker/Model"]},
+     {"repository": "maker/Model", "base_model": null, "tags": ["safetensors"]}
+    ],
+    "upstream": {
+     "revision": "2222222222222222222222222222222222222222",
+     "generation_config": {"before": "{\"temperature\": 1e", "repeat": "9", "times": 5000, "after": "}"},
      "templates": [{"path": "chat_template.jinja", "text": {"document": "levels_template"}}]
     }
    },

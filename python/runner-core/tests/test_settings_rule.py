@@ -6,6 +6,7 @@ import own_folders  # noqa: F401 - first, so that no test touches the folders of
 import ast
 import base64
 import copy
+import decimal
 import hashlib
 import importlib.util
 import json
@@ -161,7 +162,7 @@ class VectorTests(unittest.TestCase):
             *("file_header:" + why for why in ("no_temperature", "differs_from_maker_config", *values)),
             *("maker_template:" + why for why in ("not_read", "too_large", "not_utf8", "empty", "too_deep", "duplicate_key", "not_json", "not_an_object", "no_chat_template", "several_one_folder_down", "not_the_makers")),
             *("file_template:" + why for why in ("too_large", "not_utf8", "empty"))})
-        for word in ("conflict_config_before_header", "conflict_templates", "maker_row", "maker_template_order", "top_k_minus_one", "three_decimals", "absent_source", "invalid_source", "effective_in_full",
+        for word in ("conflict_config_before_header", "conflict_templates", "maker_row", "maker_template_order", "top_k_minus_one", "three_decimals", "absent_source", "invalid_source", "effective_in_full", "exact_number",
                      "guard_list", "guard_mapping", "guard_resets", "guard_governs", "selector_alias", "straight", "derived_name", "level_order", "switch_not_operative", "file_template_from", "exception_digest",
                      "exception_mapping", "exception_none", "probe", "control", "step0_followed", "step0_unreadable", "refused", "look_alike", "hostile_size", "hostile_depth", "hostile_json", "hostile_encoding", "hostile_control",
                      "hostile_number", "hostile_duplicate", "hostile_type", "hostile_time", "hostile_card", "listed", "listed_if_header", "listed_entry"):
@@ -184,11 +185,21 @@ class VectorTests(unittest.TestCase):
                 self.assertEqual((named[name]["reasoning"]["outcome"], named[name]["reasoning"]["level"], named[name]["reasoning"]["asked"]), (outcome, None, "template_default"))
                 self.assertIn("template_default_thinking", named[name]["marks"])
         for name in ("invalid_config_do_sample_false", "invalid_config_top_p_1_5", "invalid_config_top_p_1_0001", "invalid_config_top_k_minus_two", "invalid_config_top_k_minus_seven",
-                     "control_top_p_1_0000001", "control_top_p_null", "control_do_sample_false_without_temperature", "control_top_k_minus_two_without_temperature"):
+                     "control_top_p_1_0000001", "control_top_p_null", "control_do_sample_false_without_temperature", "control_top_k_minus_two_without_temperature",
+                     "control_top_p_1_0000000000000001", "control_top_k_just_below_minus_one", "control_min_p_minus_1e_minus_500", "control_top_k_1_00000000000000001",
+                     "exact_top_p_wrong_3", "exact_repetition_penalty_wrong_1", *("exact_%s_wrong_%d" % (field, place) for field in dict(rule.CONFIG_FIELDS) for place in (1, 2, 3))):
             with self.subTest(case=name):
                 self.assertEqual((named[name]["sampler"]["outcome"], named[name]["sampler"]["settings"], named[name]["sampler"]["effective"], named[name]["kind"], named[name]["index"]), ("settings_invalid", None, None, "invalid", None))
                 self.assertEqual(named[name]["sampler"]["sources"]["maker_config"], "invalid")
         self.assertEqual(named["s1_top_k_minus_one_is_zero"]["sampler"]["settings"]["top_k"], 0)
+        # However a valid value is written, it is that value.
+        self.assertEqual(named["exact_scientific_notation"]["sampler"]["settings"], {"temperature": 0.7, "top_p": 0.95, "top_k": 20, "min_p": 0.05})
+        self.assertEqual(named["exact_trailing_zeros"]["sampler"]["settings"], {"temperature": 0.7, "top_p": 0.95, "top_k": 20, "repeat_penalty": 1.1})
+        self.assertEqual(named["exact_top_k_minus_one_written_with_a_fraction"]["sampler"]["settings"], {"temperature": 1.0, "top_p": 1.0, "top_k": 0})
+        for field in dict(rule.CONFIG_FIELDS):  # each of the five settings, written otherwise, is the same sampler
+            for place in (1, 2, 3):
+                self.assertEqual(named["exact_%s_right_%d" % (field, place)]["sampler"]["outcome"], "maker_config", (field, place))
+        self.assertEqual((named["exact_header_holds_0_95"]["sampler"]["settings"]["top_p"], named["exact_header_holds_0_9499"]["sampler"]["outcome"]), (0.95, "settings_invalid"))
         # What must still count, so that the rule is of use: a straight name, a default for input that was not sent, and the switch with such a default.
         for name, outcome in (("control_straight_alias", "declared_levels"), ("control_default_for_absent_input", "declared_levels"), ("control_default_kept_where_sent", "declared_levels"),
                               ("control_same_owner_name_with_a_row", "declared_levels"), ("r1_levels_looked_up_in_numbers", "declared_levels"), ("r1_a_name_made_from_the_selector_is_not_followed", "declared_levels"),
@@ -454,7 +465,7 @@ class HostileTests(unittest.TestCase):
         """Standard library only, and of it nothing that opens, fetches, renders, imports or runs."""
         tree = ast.parse((SOURCE / "settings_rule.py").read_text(encoding="utf-8"))
         imported = {name.name for node in ast.walk(tree) if isinstance(node, ast.Import) for name in node.names} | {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
-        self.assertEqual(imported, {"bisect", "json", "math", "re", "struct", "typing"})
+        self.assertEqual(imported, {"bisect", "decimal", "json", "math", "re", "struct", "typing"})
         called = {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
         self.assertFalse(called & {"eval", "exec", "compile", "open", "__import__", "input", "getattr", "globals", "locals", "vars"})
         self.assertFalse({node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)} & {"load", "read_text", "read_bytes", "import_module", "system", "popen", "urlopen", "render", "from_string"})
@@ -503,19 +514,75 @@ class ReaderTests(unittest.TestCase):
                 read = rule.read_template(text)
                 self.assertEqual((read["outcome"], read["levels"]), (outcome, levels))
 
-    def test_numbers_as_they_are_held(self):
-        for name, value, written_out, expected in (
-                ("top_p", 0.949999988079071, False, (0.95, None)), ("top_p", 0.949999988079071, True, (None, "more_than_three_decimals")), ("top_p", 0.95, False, (0.95, None)),
-                ("top_p", 1.0000001, True, (None, "out_of_range")), ("top_p", 1.0000001192092896, False, (None, "out_of_range")), ("top_p", 0.9500001, False, (None, "more_than_three_decimals")),
-                ("temperature", 2, True, (2.0, None)), ("temperature", -0.0, True, (0.0, None)), ("temperature", None, True, (None, "null")), ("temperature", "1", True, (None, "not_a_number")),
-                ("top_k", -1, True, (0, None)), ("top_k", -1.0, True, (0, None)), ("top_k", -2, True, (None, "out_of_range")), ("top_k", -0.5, True, (None, "not_a_whole_number")),
-                ("top_k", 1000, True, (1000, None)), ("top_k", 1001, True, (None, "out_of_range")), ("top_k", True, True, (None, "not_a_number")),
-                ("repeat_penalty", 1.100000023841858, False, (1.1, None)), ("min_p", 0.05000000074505806, False, (0.05, None)), ("min_p", -5e-324, False, (None, "out_of_range"))):
-            with self.subTest(name=name, value=value, written_out=written_out):
-                found = rule._setting(name, value, written_out)
+    def test_a_written_number_is_judged_as_it_is_written(self):
+        """A number of generation_config.json reaches the checks with every digit: no float stands between."""
+        def written(name, text):
+            found = json.loads('{"v": %s}' % text, parse_float=rule._fraction, parse_int=rule._whole)["v"]
+            self.assertNotIsInstance(found, float)
+            return rule._written_setting(name, found)
+
+        for name, text, expected in (
+                ("top_p", "1.0000000000000001", (None, "out_of_range")), ("top_p", "1.0000001", (None, "out_of_range")), ("top_p", "1", (1.0, None)), ("top_p", "1.000", (1.0, None)), ("top_p", "1e0", (1.0, None)),
+                ("top_p", "0.95", (0.95, None)), ("top_p", "0.9500", (0.95, None)), ("top_p", "9.5e-1", (0.95, None)), ("top_p", "95E-2", (0.95, None)), ("top_p", "0.949999988079071", (None, "more_than_three_decimals")),
+                ("top_p", "0.9501", (None, "more_than_three_decimals")), ("top_p", "0.95000000000000000000000000001", (None, "more_than_three_decimals")), ("top_p", "-0.0", (0.0, None)), ("top_p", "-0", (0.0, None)),
+                ("min_p", "-1e-500", (None, "out_of_range")), ("min_p", "1e-500", (None, "more_than_three_decimals")), ("min_p", "0e-500", (0.0, None)), ("min_p", "0.001", (0.001, None)), ("min_p", "0.0001", (None, "more_than_three_decimals")),
+                ("temperature", "2", (2.0, None)), ("temperature", "2.0", (2.0, None)), ("temperature", "2.000000000000000000001", (None, "out_of_range")), ("temperature", "1e999", (None, "out_of_range")),
+                ("temperature", "0.7", (0.7, None)), ("temperature", "7e-1", (0.7, None)), ("temperature", "0.70000000000000001", (None, "more_than_three_decimals")), ("temperature", "1.125", (1.125, None)),
+                ("repeat_penalty", "0.5", (0.5, None)), ("repeat_penalty", "0.4999999999999999999", (None, "out_of_range")), ("repeat_penalty", "1.10", (1.1, None)),
+                ("top_k", "-1", (0, None)), ("top_k", "-1.0", (0, None)), ("top_k", "-1.000e0", (0, None)), ("top_k", "-1.0000000000000001", (None, "out_of_range")), ("top_k", "-2", (None, "out_of_range")),
+                ("top_k", "1.00000000000000001", (None, "not_a_whole_number")), ("top_k", "-0.5", (None, "not_a_whole_number")), ("top_k", "20.5", (None, "not_a_whole_number")), ("top_k", "20.0", (20, None)),
+                ("top_k", "2e1", (20, None)), ("top_k", "1e3", (1000, None)), ("top_k", "1000.0000000000001", (None, "out_of_range")), ("top_k", "0", (0, None)), ("top_k", "0e999999999", (0, None)),
+                ("top_k", "1e999999999", (None, "out_of_range")), ("top_k", "999.9990", (None, "not_a_whole_number"))):
+            with self.subTest(name=name, text=text):
+                found = written(name, text)
                 self.assertEqual(found, expected)
                 self.assertIs(type(found[0]), type(expected[0]))
-        self.assertEqual(str(rule._setting("temperature", -0.0, True)[0]), "0.0")
+                if found[0] is not None and name != "top_k":  # what a job carries for that value, and nothing else: it reads back as the same three decimals
+                    self.assertEqual((round(found[0], 3), decimal.Decimal(repr(found[0])) == decimal.Decimal(text)), (found[0], True))
+        self.assertEqual(str(written("temperature", "-0.0")[0]), "0.0")
+        for text in ("1e9999999999999999999999", "0." + "7" * 70, "7" * 65, "NaN", "Infinity", "-Infinity"):  # no number that can be held, or none at all
+            with self.subTest(text=text[:30]):
+                self.assertEqual(rule._json_object('{"temperature": %s}' % text, rule.MOST_CONFIG_BYTES), (None, "not_json"))
+
+    def test_a_callers_settings_for_decimals_change_nothing(self):
+        """The checks use no arithmetic that a decimal context governs: with a precision of one digit and every trap set, the answers are the same."""
+        document = '{"temperature": 0.725, "top_p": 0.9500, "top_k": 2e1, "min_p": 1.25e-1, "repetition_penalty": 1.10}'
+        usual = rule.resolve(a_file(upstream__generation_config=document))
+        self.assertEqual(usual["sampler"]["settings"], {"temperature": 0.725, "top_p": 0.95, "top_k": 20, "min_p": 0.125, "repeat_penalty": 1.1})
+        every = [decimal.Inexact, decimal.Rounded, decimal.Subnormal, decimal.Underflow, decimal.Overflow, decimal.Clamped, decimal.FloatOperation, decimal.InvalidOperation, decimal.DivisionByZero]
+        for context in (decimal.Context(prec=1, traps=every), decimal.Context(prec=1, traps=[]), decimal.Context(prec=3, Emax=1, Emin=-1, traps=[])):
+            with decimal.localcontext(context):
+                self.assertEqual(written(rule.resolve(a_file(upstream__generation_config=document))), written(usual))
+                for wrong in ('{"temperature": 0.7, "min_p": -1e-500}', '{"temperature": 0.7, "top_p": 1.0000000000000001}', '{"temperature": 0.7, "top_k": 1e9999999999999999999999}'):
+                    self.assertEqual(rule.resolve(a_file(upstream__generation_config=wrong))["sampler"]["outcome"], "settings_invalid")
+
+    def test_a_headers_number_is_judged_as_the_file_holds_it_and_the_two_kinds_never_meet(self):
+        for name, value, expected in (
+                ("top_p", 0.949999988079071, (0.95, None)), ("top_p", 0.95, (0.95, None)), ("top_p", 1.0000001192092896, (None, "out_of_range")), ("top_p", 0.9500001, (None, "more_than_three_decimals")),
+                ("top_p", 0.9499999, (None, "more_than_three_decimals")), ("temperature", 2, (2.0, None)), ("temperature", -0.0, (0.0, None)), ("temperature", None, (None, "null")), ("temperature", "1", (None, "not_a_number")),
+                ("top_k", -1, (0, None)), ("top_k", -1.0, (0, None)), ("top_k", -2, (None, "out_of_range")), ("top_k", -0.5, (None, "not_a_whole_number")), ("top_k", 1000, (1000, None)), ("top_k", 1001, (None, "out_of_range")),
+                ("top_k", True, (None, "not_a_number")), ("repeat_penalty", 1.100000023841858, (1.1, None)), ("min_p", 0.05000000074505806, (0.05, None)), ("min_p", -5e-324, (None, "out_of_range"))):
+            with self.subTest(name=name, value=value):
+                found = rule._header_setting(name, value)
+                self.assertEqual(found, expected)
+                self.assertIs(type(found[0]), type(expected[0]))
+        # What 32 bits hold for 0.95 is a header's 0.95 and, written out, a number of fifteen decimals. Neither reader takes the other's kind of number.
+        self.assertEqual(rule._written_setting("top_p", decimal.Decimal("0.949999988079071")), (None, "more_than_three_decimals"))
+        self.assertEqual(rule._written_setting("top_p", 0.95), (None, "not_a_number"))
+        self.assertEqual(rule._header_setting("top_p", decimal.Decimal("0.95")), (None, "not_a_number"))
+        self.assertEqual({name: tuple(float(bound) for bound in bounds) for name, bounds in rule._EXACT.items()}, {name: tuple(float(bound) for bound in bounds) for name, bounds in rule.SAMPLER_RANGES.items()})
+        held = json.loads('{"temperature": 0.7, "top_k": 20}', parse_float=rule._fraction, parse_int=rule._whole)
+        self.assertEqual([type(value) for value in held.values()], [decimal.Decimal, int])  # a document's numbers are exact from the reader on
+        in_a_header = rule.resolve(a_file(upstream__generation_config=None, file__sampling={"general.sampling.temp": 0.699999988079071, "general.sampling.top_p": 0.949999988079071}))
+        written_out = rule.resolve(a_file(upstream__generation_config='{"temperature": 0.699999988079071, "top_p": 0.949999988079071}'))
+        self.assertEqual((in_a_header["sampler"]["outcome"], in_a_header["sampler"]["settings"], written_out["sampler"]["outcome"]), ("file_header", {"temperature": 0.7, "top_p": 0.95}, "settings_invalid"))
+
+    def test_no_number_takes_long(self):
+        started = time.monotonic()
+        for text in ("1e999999999999999999", "-1e-999999999999999999", "0e999999999999999999", "9" * 64, "0." + "0" * 61 + "1", "1" + "0" * 60 + "e-60", "1e" + "9" * 5000, "9" * 100000):
+            for name in ("temperature", "top_p", "top_k", "min_p", "repetition_penalty"):
+                rule.resolve(a_file(upstream__generation_config='{"temperature": 0.7, "%s": %s}' % (name, text)))
+        self.assertLess(time.monotonic() - started, 10)
 
 
 class NoRunChangesTests(unittest.TestCase):

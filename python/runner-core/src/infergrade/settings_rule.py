@@ -52,6 +52,7 @@ What it returns is described at `resolve`. The names of the outcomes are in `SAM
 """
 
 import bisect
+import decimal
 import json
 import math
 import re
@@ -162,11 +163,15 @@ def _whole(text: str) -> int:
     return int(text)
 
 
-def _fraction(text: str) -> float:
+def _fraction(text: str) -> decimal.Decimal:
+    """A JSON number with a fraction or an exponent, exactly as it is written. No float stands between the text and what is checked of it."""
     if len(text) > MOST_NUMBER:
         raise ValueError("a number is too long")
-    value = float(text)
-    if not math.isfinite(value):
+    try:
+        value = decimal.Decimal(text)
+    except (decimal.DecimalException, ValueError):  # an exponent beyond any number that can be held
+        raise ValueError("a number is out of range") from None
+    if not value.is_finite():
         raise ValueError("a number is out of range")
     return value
 
@@ -202,7 +207,11 @@ def _too_deep(text: str) -> bool:
 
 
 def _json_object(document: Any, most: int) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """A JSON document that is one object, or why it is not read. A key that stands twice anywhere in it, NaN and the infinities make it no document."""
+    """A JSON document that is one object, or why it is not read. A key that stands twice anywhere in it, NaN and the infinities make it no document.
+
+    Its numbers are exact: an int, or a Decimal of the very text. One of more than MOST_NUMBER characters, or with an exponent beyond any number
+    that can be held, makes it no document.
+    """
     text, why = _text(document, most)
     if text is None:
         return None, why
@@ -219,17 +228,62 @@ def _json_object(document: Any, most: int) -> Tuple[Optional[Dict[str, Any]], Op
 
 # The sampler --------------------------------------------------------------------------------------
 
+# A number of generation_config.json is checked as it is written: an int, or a Decimal that holds the text exactly (`_fraction`). A number of a
+# file's header is what the file holds in 32 or 64 bits: an int or a float. The two kinds never meet. Each of the two readers below takes its
+# own kind and calls the other's no number, so a float can never stand in for a written value, nor a written value for a header's.
+_EXACT = {name: (decimal.Decimal(repr(low)), decimal.Decimal(repr(high))) for name, (low, high) in SAMPLER_RANGES.items()}
+_MINUS_ONE = decimal.Decimal(-1)
+
+
+def _thousandths(value: Any) -> Optional[int]:
+    """A written number as a whole number of thousandths, exactly, or None where it has a digit behind the third decimal.
+
+    Only for a number within a sampler's range, so nothing here is large. No arithmetic of decimals is used, which a caller's settings could bend.
+    """
+    if isinstance(value, int):
+        return value * 1000
+    sign, digits, exponent = value.as_tuple()
+    if not any(digits):
+        return 0
+    whole, shift = int("".join(map(str, digits))) * (-1 if sign else 1), exponent + 3
+    if shift >= 0:
+        return whole * 10 ** shift
+    if -shift >= len(digits) or any(digits[shift:]):
+        return None
+    return int("".join(map(str, digits[:shift]))) * (-1 if sign else 1)
+
+
+def _written_setting(name: str, value: Any) -> Tuple[Any, Optional[str]]:
+    """A value of generation_config.json as a job may carry it, or why it is none. It is judged as it is written, digit for digit.
+
+    The range first: 1.0000000000000001 is no top_p, and -1.0000000000000001 is no top_k of -1. Then at most three decimals, because that is
+    what a server logs and what a job may carry; a whole number for top_k. How a value is written does not matter: 0.700 and 7e-1 are 0.7,
+    20.0 is 20, and -1.0 is -1. The one translation is a top_k of -1, which is 0. What is returned is the value's whole number of
+    thousandths over 1000, which is the float nearest to it: the number that a job carries for that very value.
+    """
+    if value is None:
+        return None, "null"
+    if isinstance(value, bool) or not isinstance(value, (int, decimal.Decimal)):
+        return None, "not_a_number"
+    low, high = _EXACT[name]
+    if not (_MINUS_ONE if name == "top_k" else low) <= value <= high:
+        return None, "out_of_range"
+    count = _thousandths(value)
+    if name == "top_k":
+        return (None, "not_a_whole_number") if count is None or count % 1000 else (max(count // 1000, 0), None)  # -1 is "off" in generation_config.json. Here 0 is
+    return (None, "more_than_three_decimals") if count is None else (count / 1000 + 0.0, None)  # + 0.0: no negative zero
+
+
 def _as_a_file_holds(value: float) -> float:
     """The number that a file's header holds for this one: the nearest of 32 bits."""
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
-def _setting(name: str, value: Any, written_out: bool) -> Tuple[Any, Optional[str]]:
-    """A value as a job may carry it, or why it is none. Nothing is made to fit: the one translation is a top_k of -1, which is 0.
+def _header_setting(name: str, value: Any) -> Tuple[Any, Optional[str]]:
+    """A value of a file's header as a job may carry it, or why it is none. It is the number that the file holds, an int or a float.
 
-    The range is held before anything else: 1.0000001 is no top_p. A value has at most three decimals, because that is what a server logs
-    and what a job may carry. One that is written out, in JSON, has them as written. One from a file's header may be what a file holds for
-    such a value: 0.95 is 0.949999988 there.
+    The range first, on the number as it is held. Then at most three decimals: the value itself, or exactly what 32 bits hold for a value of
+    three decimals, as 0.949999988 is for 0.95. Nothing nearer or further counts. A top_k of -1 is 0, and no other negative is anything.
     """
     if value is None:
         return None, "null"
@@ -241,13 +295,11 @@ def _setting(name: str, value: Any, written_out: bool) -> Tuple[Any, Optional[st
     if name == "top_k":
         if not -1 <= value <= high:
             return None, "out_of_range"
-        if value != int(value):
-            return None, "not_a_whole_number"
-        return max(int(value), 0), None  # -1 is "off" in generation_config.json and in llama.cpp. Here 0 is. No other negative is anything
+        return (None, "not_a_whole_number") if value != int(value) else (max(int(value), 0), None)
     if not low <= value <= high:
         return None, "out_of_range"
     short = round(float(value), 3) + 0.0  # + 0.0: no negative zero
-    if short != value and (written_out or _as_a_file_holds(short) != value):
+    if short != value and _as_a_file_holds(short) != value:
         return None, "more_than_three_decimals"
     return short, None
 
@@ -257,7 +309,8 @@ def _read_sampler(found: Mapping[str, Any], fields: Tuple[Tuple[str, str], ...],
 
     invalid: `do_sample` is false, or a field that is there is null, no number, out of range or finer than three decimals. That is looked
     at first, so a source that says something wrong is never taken for one that says nothing. absent: nothing is wrong and it names no
-    temperature, so it recommends no sampler. An invalid source is rejected as a whole. Only the fields of `fields` are read.
+    temperature, so it recommends no sampler. An invalid source is rejected as a whole. Only the fields of `fields` are read. `written_out`
+    says which kind of number the source holds: those of generation_config.json as they are written, or those of a file's header as held.
     """
     settings: Dict[str, Any] = {}
     reasons: List[str] = []
@@ -265,7 +318,7 @@ def _read_sampler(found: Mapping[str, Any], fields: Tuple[Tuple[str, str], ...],
         reasons.append("do_sample_false" if found["do_sample"] is False else "null:do_sample" if found["do_sample"] is None else "do_sample_not_boolean")
     for theirs, ours in fields:
         if theirs in found:
-            value, why = _setting(ours, found[theirs], written_out)
+            value, why = (_written_setting if written_out else _header_setting)(ours, found[theirs])
             if why:
                 reasons.append("%s:%s" % (why, theirs))
             else:
