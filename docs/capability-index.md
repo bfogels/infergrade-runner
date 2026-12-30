@@ -75,6 +75,9 @@ needs Linux with Docker, takes hours to a day, and is reported as its own number
 describe` prints it. A published definition is never edited. A change is a new file with a new name. Every report names its
 definition and that file's digest.
 
+**Every version is kept in** `runtime/capability_index/index_history.json`: 0.1, the original benchmarks, then 0.2. The candidates and drafts on the
+way to 0.2 are listed there as development versions. A new definition needs an entry in it.
+
 **Runs of an earlier definition** keep their own index and are never pooled with new ones. `migrate <run>` says what differs. To ask the
 last candidate again, add `--index capability-index-v1.0-candidate.16 --tier quick`.
 

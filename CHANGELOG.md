@@ -7,6 +7,8 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **The versions of the index have a written history,** `runtime/capability_index/index_history.json`. The original benchmarks are version 0.1 and capability index v0.2 is version 0.2.
+  Candidates and drafts are listed as development versions that were never released. No definition and no stored result changes.
 - **Capability index v0.2 is the default of `capability-index` and of the experimental worker.** Its tiers are Standard (160 questions) and Complete (416), typed after
   `--tier-name`. A model is asked at the highest reasoning effort that its maker documents, and `--thinking off` is a way of asking of its own. Runs at different levels are never pooled, and replies that the
   limit cut off are counted beside every score. Every single-reply question is asked once with a reply limit of 32,768 tokens, on every machine, so runs of one model are one setup whatever the memory held that day and
