@@ -20,7 +20,7 @@ import unittest
 from infergrade import capability_index_definition as definition
 from infergrade import cleanup_hold
 from infergrade import experimental_jobs as jobs
-from infergrade.worker import index_queue
+from infergrade.worker import hold, index_queue
 
 PACKAGE = Path(jobs.__file__).parent
 ROOT = PACKAGE.parents[3]
@@ -41,7 +41,7 @@ class WordsTests(unittest.TestCase):
         parts = re.findall(r'\(\s*"([^"]+)",\s*Why::', table("REASONS"))
         self.assertEqual((len(starts), len(parts)), (10, 7))
         self.assertEqual([part for part in starts + parts if part not in said and part.replace("Python ", "%s") not in said], [])
-        for name, words in (("HOLD", "this machine is on hold: "), ("NONE_TAKEN", index_queue.NONE_TAKEN), ("TAKEN_AGAIN", index_queue.TAKEN_AGAIN)):
+        for name, words in (("HOLD", "this machine is on hold: "), ("NONE_TAKEN", index_queue.NONE_TAKEN), ("TAKEN_AGAIN", index_queue.TAKEN_AGAIN), ("HOLD_ENDED", hold.ENDED)):
             self.assertIn('const %s: &str = "%s";' % (name, words), APP)
 
     def test_every_benchmark_of_the_index_has_its_name_in_the_app(self):
@@ -99,10 +99,10 @@ class CommandTests(unittest.TestCase):
         self.addCleanup(process.kill)
         return process
 
-    def listener(self, seen):
+    def listener(self, seen, *instead):
         """The app's listener until a line has `seen` in it: (the process, its lines so far). `local_container`, so that no runtime is set up."""
         process = self.start("start", "--api-url", self.address, "--worker-id", "runner_one", "--execution-mode", "local_container", "--poll-interval-seconds", "0.2",
-                             "--files", str(self.work / "models"), "--state", str(self.state))
+                             "--state", str(self.state), *(instead or ("--files", str(self.work / "models"))))
         lines = []
         threading.Thread(target=lambda: lines.extend(iter(process.stderr.readline, "")), daemon=True).start()
         until = time.monotonic() + 60
@@ -145,15 +145,32 @@ class CommandTests(unittest.TestCase):
         process, lines = self.listener("on hold")
         self.assertRegex(next(line for line in lines if "on hold" in line), r"^this machine is on hold: .* Check and end PID 54321, 54322 first\. ")
         self.assertEqual(self.asked("/v1/runs/claim") + self.asked("/v1/experimental-jobs/claim"), [])  # no job of either kind
-        ended = self.start("experimental-worker", "--clear-hold", "--state", str(self.state), token=None)
+        name = re.search("--clear-hold ([0-9a-f]{16}) --state ", next(line for line in lines if "on hold" in line))[1]  # as the app reads it
+        ended = self.start("experimental-worker", "--clear-hold", name, "--state", str(self.state), token=None)
         self.assertEqual((ended.communicate(timeout=60) and ended.returncode, cleanup_hold.present(self.state, self.work / "cache")), (0, False))
         until = time.monotonic() + 30
         while not self.asked("/v1/runs/claim") and time.monotonic() < until:
             time.sleep(0.05)
         self.assertTrue(self.asked("/v1/runs/claim"))
+        self.assertIn(hold.ENDED + "\n", lines)
         self.assertIsNone(process.poll())
         process.send_signal(signal.SIGINT)
         process.wait(timeout=30)
+
+    def test_a_restart_with_a_hold_and_without_the_drive_runs_no_ordinary_job_and_says_so(self):
+        self.assertTrue(cleanup_hold.write(self.state, self.work / "cache", "xjob-0123456789abcdef", "0" * 32, "something was left", [54321]))
+        process, lines = self.listener("on hold", "--no-capability-index")
+        time.sleep(1)
+        self.assertEqual(self.asked("/v1/runs/claim") + self.asked("/v1/experimental-jobs/claim"), [])
+        # Something is added after the person was shown the first: the app's command ends neither, and names both.
+        shown = cleanup_hold.shown_as(self.state, self.work / "cache")
+        self.assertTrue(cleanup_hold.write(self.state, self.work / "cache", "xjob-0123456789abcdef", "1" * 32, "something was left", [54321]))
+        ended = self.start("experimental-worker", "--clear-hold", shown, "--state", str(self.state), token=None)
+        _out, err = ended.communicate(timeout=60)
+        self.assertEqual(ended.returncode, 3)
+        self.assertRegex(err, r"(?m)^this machine is on hold: .*--clear-hold %s --state " % cleanup_hold.shown_as(self.state, self.work / "cache"))
+        self.assertTrue(cleanup_hold.present(self.state, self.work / "cache"))
+        process.send_signal(signal.SIGINT)
 
 
 if __name__ == "__main__":

@@ -34,7 +34,8 @@ time beside ordinary benchmarks. That needs a Mac with Apple silicon, or Linux o
 - **Pause new jobs** holds these runs too. **Stop listening** gives a run back to the queue, and it continues later. That can take a minute and a half.
 - If the drive with the folder that you chose is not connected, no index run is taken and ordinary benchmarks go on.
 - **On hold** means that a program which a model wrote may still be running. Runner names the processes and starts no benchmark until you have
-  checked them and choose **I checked. End the hold**.
+  checked them and choose **I checked. End the hold**. That ends only what was named: if anything was added since, Runner shows the hold again. It is shown also
+  while the drive with your models is away.
 - The Linux AppImage needs a Python 3.11 to 3.13 on the system for the benchmark tools. Without one, Settings says so and ordinary benchmarks go on.
 
 ## Run in the background

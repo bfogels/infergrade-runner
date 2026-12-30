@@ -9,7 +9,7 @@ import { connectionLines, stopTakes } from "./desktopHelpers.js";
 const folder = { path: "/Volumes/E/infergrade", drive: "E", missing: null, free_bytes: 812 * 1024 ** 3 };
 const status = (more = {}) => ({ schema_version: "infergrade.desktop_index_jobs.v1", supported: true, taken: true, next_start: false, folder, state: "waiting", line: null, last: null, hold: null, job: null, ...more });
 const job = { tier: "Standard", batch: 2, model: "spark-x2.6-4b", benchmark: { number: 2, of: 4, name: "GPQA Diamond" }, answered: { count: 31, of: 50 } };
-const held = status({ state: "hold", hold: { pids: [54321, 54322] } });
+const held = status({ state: "hold", hold: { pids: [54321, 54322], name: "0123456789abcdef" } });
 const card = (state, told = true) => renderIndexCard({ state, told });
 
 function bench(first, { yes = true, picks = "/Volumes/E/infergrade" } = {}) {
@@ -18,7 +18,7 @@ function bench(first, { yes = true, picks = "/Volumes/E/infergrade" } = {}) {
   const controller = createIndexJobsController({
     read: async () => answers.read,
     write: async (...args) => { seen.writes.push(args); return answers.write; },
-    clear: async (pids) => { seen.cleared.push(pids); return answers.clear; },
+    clear: async (name) => { seen.cleared.push(name); return answers.clear; },
     chooseFolder: async () => { seen.picked += 1; return picks; },
     ask: async (question) => { seen.asked.push(question); return yes; },
     render: (state) => seen.shown.push(state),
@@ -49,11 +49,17 @@ test("a hold is ended only after a person says that they checked, for the progra
   const yes = bench(held);
   await yes.controller.look();
   await yes.controller.clearHold();
-  assert.deepEqual(yes.seen.cleared, [[54321, 54322]]);
+  assert.deepEqual(yes.seen.cleared, ["0123456789abcdef"]);
   assert.equal(yes.controller.current().state, "waiting");
   assert.match(HOLD_QUESTION([54321, 54322]).message, /processes 54321, 54322 have ended/);
   assert.match(HOLD_QUESTION([7]).message, /process 7 has ended/);
   assert.match(HOLD_QUESTION([]).message, /does not check this for you/);
+  // No disk has taken it: there is nothing to end yet, and the page says why.
+  const unwritten = status({ state: "hold", hold: { pids: [7], name: null } }), early = bench(unwritten);
+  await early.controller.look();
+  await early.controller.clearHold();
+  assert.deepEqual([early.seen.asked, early.seen.cleared], [[], []]);
+  assert.match(renderIndexJobs({ state: unwritten }), /could not write this to the disk yet[^]*data-index-clear hidden/);
   const free = bench(status());
   await free.controller.look();
   await free.controller.clearHold();
@@ -61,8 +67,8 @@ test("a hold is ended only after a person says that they checked, for the progra
 });
 
 test("an answer of another shape and a refused step change nothing that was confirmed", async () => {
-  for (const wrong of [null, {}, status({ taken: undefined }), status({ state: "off" }), status({ folder: null }), status({ state: "hold" }), status({ hold: { pids: [] } }),
-    status({ state: "hold", hold: { pids: ["1; rm"] } }), status({ folder: { path: 1 } })]) assert.throws(() => indexJobsState(wrong));
+  for (const wrong of [null, {}, status({ taken: undefined }), status({ state: "off" }), status({ folder: null }), status({ state: "hold" }), status({ hold: { pids: [], name: null } }), status({ state: "hold", hold: { pids: [7] } }), status({ state: "hold", hold: { pids: [7], name: "x; rm" } }),
+    status({ state: "hold", hold: { pids: ["1; rm"], name: null } }), status({ folder: { path: 1 } })]) assert.throws(() => indexJobsState(wrong));
   const { controller, seen, answers } = bench(status(), { picks: "/Volumes/F/models" });
   await controller.look();
   answers.write = {};

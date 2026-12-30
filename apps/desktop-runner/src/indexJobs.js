@@ -16,7 +16,7 @@ const STATES = new Set(["not_listening", "next_start", "waiting", "running", "st
 export function indexJobsState(value) {
   const wrong = !value || value.schema_version !== SCHEMA || ["supported", "taken", "next_start"].some((name) => typeof value[name] !== "boolean") || !STATES.has(value.state)
     || typeof value.folder?.path !== "string"
-    || ["hold", "clearing"].includes(value.state) !== (value.hold !== null) || (value.hold && !(Array.isArray(value.hold.pids) && value.hold.pids.every(Number.isSafeInteger)));
+    || ["hold", "clearing"].includes(value.state) !== (value.hold !== null) || (value.hold && !(Array.isArray(value.hold.pids) && value.hold.pids.every(Number.isSafeInteger) && (value.hold.name === null || /^[0-9a-f]{16}$/.test(value.hold.name))));
   if (wrong) throw new Error(UNCONFIRMED);
   return value;
 }
@@ -59,8 +59,9 @@ export function createIndexJobsController({ read, write, clear, chooseFolder, as
       return folder && folder !== state?.folder?.path ? write(folder) : undefined;
     }),
     clearHold: () => run(async () => {
-      const pids = state?.hold?.pids;
-      return pids && await ask(HOLD_QUESTION(pids)) ? clear(pids) : undefined;
+      // What was shown is what ends, whatever is heard while the question is open.
+      const hold = state?.hold;
+      return hold?.name && await ask(HOLD_QUESTION(hold.pids)) ? clear(hold.name) : undefined;
     }),
   };
 }
@@ -77,7 +78,7 @@ export function initIndexJobs({ invoke, onState }) {
   const controller = createIndexJobsController({
     read: () => call("desktop_index_jobs_status"),
     write: (folder) => call("set_desktop_index_folder", { folder }),
-    clear: (pids) => call("clear_desktop_index_hold", { pids }),
+    clear: (name) => call("clear_desktop_index_hold", { name }),
     chooseFolder: async () => {
       const { open } = await import("@tauri-apps/plugin-dialog");
       return open({ directory: true, multiple: false, title: "Choose the folder for models" });

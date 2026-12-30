@@ -17,13 +17,17 @@ use tauri::{AppHandle, State};
 use tauri_plugin_shell::process::CommandEvent;
 
 const SCHEMA: &str = "infergrade.desktop_index_jobs.v1";
+const HOLD_CHANGED: &str =
+    "What is on hold has changed, so nothing was ended. Check what is named here now.";
 const UNAVAILABLE: &str = "The state of capability index jobs is unavailable.";
 const CLEAR_WITHIN: Duration = Duration::from_secs(60);
+const SAID_BYTES: usize = 64 * 1024;
 const HOLD: &str = "this machine is on hold: ";
 const NONE_TAKEN: &str = "no capability index jobs are taken: ";
 /// For a listener that takes ordinary jobs only.
 const WITHOUT: &str = "--no-capability-index";
 const TAKEN_AGAIN: &str = "capability index jobs are taken again";
+const HOLD_ENDED: &str = "the hold has ended: benchmarks are taken again";
 /// The benchmarks by the names that the index gives them. A test in Python compares them.
 const BENCHMARKS: &[&str] = &[
     "GPQA Diamond",
@@ -266,15 +270,25 @@ struct Job {
     answered: Option<(u32, u32)>,
 }
 
+/// A program that a model wrote may still run here.
+#[derive(Clone, Debug, PartialEq)]
+struct Hold {
+    /// The processes that Runner named.
+    pids: Vec<u32>,
+    /// Runner's name for exactly these records. Without one there is nothing to end yet: no disk has taken the hold.
+    name: Option<String>,
+}
+
 /// What one listener was started with, and what it has said since. It outlives a page that loads again.
 #[derive(Default)]
 pub(crate) struct IndexJobs {
     chosen: Option<Place>,
-    /// Where it keeps its index jobs. A hold is ended there.
+    /// Whether it takes index jobs.
+    taken: bool,
+    /// Where they are kept, also while it takes none. A hold is looked for and ended there.
     state: Option<PathBuf>,
     why: Option<Why>,
-    /// A program that a model wrote may still run here. The ids are the ones that Runner named.
-    hold: Option<Vec<u32>>,
+    hold: Option<Hold>,
     clearing: bool,
     job: Option<Job>,
     line: Option<String>,
@@ -337,12 +351,20 @@ fn pids_in(line: &str) -> Vec<u32> {
         .unwrap_or_default()
 }
 
+/// Runner's name for what is on hold: `--clear-hold 0123456789abcdef --state …`
+fn hold_name_in(line: &str) -> Option<String> {
+    let (_, rest) = line.split_once("--clear-hold ")?;
+    let (name, _) = rest.split_once(" --state ")?;
+    let good = name.len() == 16 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+    good.then(|| name.into())
+}
+
 impl IndexJobs {
     /// What the next listener of this machine is started with: the words, and the record of what it will say.
     pub(crate) fn for_listener(runner_id: Option<&str>) -> (Vec<String>, Self) {
-        match (runner_config_dir(), own_folder()) {
-            (Ok(home), Ok(own)) if supported() => {
-                Self::started_with(&home, &own, read_folder(&settings_file(&home)), runner_id)
+        match runner_config_dir() {
+            Ok(home) if supported() => {
+                Self::started_with(&home, read_folder(&settings_file(&home)), runner_id)
             }
             _ => (vec![WITHOUT.into()], Self::default()),
         }
@@ -350,7 +372,6 @@ impl IndexJobs {
 
     fn started_with(
         home: &Path,
-        own: &Path,
         chosen: Option<Place>,
         runner_id: Option<&str>,
     ) -> (Vec<String>, Self) {
@@ -358,30 +379,32 @@ impl IndexJobs {
             chosen,
             ..Self::default()
         };
-        if let Some(missing) = found.chosen.as_ref().and_then(Place::missing) {
-            found.why = Some(Why::Missing(missing));
-            return (vec![WITHOUT.into()], found);
-        }
         // The id becomes a folder's name. One folder for each identity: what an earlier pairing claimed is not this one's.
         let state = runner_id
             .filter(|id| infergrade_runner_engine::validate_hub_path_id(id, "runner_id").is_ok())
             .map(|id| home.join("index-jobs").join(id));
-        let folder = found.chosen.as_ref().map_or(own, |place| &place.path);
-        let (Some(folder), Some(kept)) = (
-            folder.to_str(),
-            state.as_ref().and_then(|state| state.to_str()),
-        ) else {
+        let Some(kept) = state.as_ref().and_then(|state| state.to_str()) else {
             found.why = Some(Why::NotPaired);
             return (vec![WITHOUT.into()], found);
         };
-        let words = ["--files", folder, "--state", kept].map(String::from);
+        // The listener looks for a hold there in any case: it stands whatever became of the folder for models.
+        let mut words = vec!["--state".to_string(), kept.into()];
+        match &found.chosen {
+            // Runner's own folder is Runner's to name and to make. One that a person chose is never made.
+            None => found.taken = true,
+            Some(place) => match (place.missing(), place.path.to_str()) {
+                (None, Some(folder)) => {
+                    found.taken = true;
+                    words.extend(["--files".into(), folder.into()]);
+                }
+                (missing, _) => {
+                    found.why = Some(Why::Missing(missing.unwrap_or(Missing::Folder)));
+                    words.push(WITHOUT.into());
+                }
+            },
+        }
         found.state = state;
-        (words.to_vec(), found)
-    }
-
-    /// Whether this listener takes index jobs.
-    fn taken(&self) -> bool {
-        self.state.is_some()
+        (words, found)
     }
 
     /// Whether an index job is running. It needs longer than another one to end its model server and its tools.
@@ -390,21 +413,24 @@ impl IndexJobs {
     }
 
     pub(crate) fn hear(&mut self, text: &str) {
-        if self.taken() {
-            for line in text.lines() {
-                self.hear_line(line.trim());
-            }
+        for line in text.lines() {
+            self.hear_line(line.trim());
         }
     }
 
     pub(crate) fn hear_line(&mut self, line: &str) {
         if line.starts_with(HOLD) {
-            self.hold = Some(pids_in(line));
+            self.hold = Some(Hold {
+                pids: pids_in(line),
+                name: hold_name_in(line),
+            });
+        } else if line == HOLD_ENDED {
+            self.hold = None;
         } else if let Some(reason) = line.strip_prefix(NONE_TAKEN) {
             let known = REASONS.iter().find(|(part, _)| reason.contains(part));
             self.why = Some(known.map_or(Why::Other, |(_, why)| *why));
         } else if line == TAKEN_AGAIN {
-            (self.why, self.hold) = (None, None);
+            self.why = None;
         } else if let Some(job) = job_in(line) {
             (self.why, self.hold) = (None, None);
             self.job = Some(job);
@@ -450,7 +476,7 @@ impl IndexJobs {
         if self.hold.is_some() {
             return if self.clearing { "clearing" } else { "hold" };
         }
-        if listening && self.taken() {
+        if listening && self.taken {
             return match (&self.job, self.why) {
                 (Some(_), _) if stopping => "stopping",
                 (Some(_), _) => "running",
@@ -478,12 +504,12 @@ impl IndexJobs {
             "supported": supported(),
             "folder": chosen.map_or_else(|| own_folder_shown(own), Place::shown),
             "state": self.state_word(chosen, listening, stopping),
-            "taken": listening && self.taken(),
+            "taken": listening && self.taken,
             // The listener that runs was started with another folder.
             "next_start": listening && chosen != self.chosen.as_ref(),
             "line": self.line,
             "last": self.last,
-            "hold": self.hold.as_ref().map(|pids| json!({"pids": pids})),
+            "hold": self.hold.as_ref().map(|hold| json!({"pids": hold.pids, "name": hold.name})),
             "job": self.job.as_ref().map(|job| json!({
                 "tier": job.tier,
                 "batch": job.batch,
@@ -494,28 +520,38 @@ impl IndexJobs {
         })
     }
 
-    /// The words that end the hold that a person was shown, or why it cannot be ended now.
-    fn begin_clearing(&mut self, pids: &[u32]) -> Result<Vec<String>, String> {
+    /// The words that end the hold that a person was shown, or why it cannot be ended now. Python compares the name
+    /// again with what is on the disk, and ends nothing if a record came since.
+    fn begin_clearing(&mut self, name: &str) -> Result<Vec<String>, String> {
         if self.clearing {
             return Err("The hold is being ended already.".into());
         }
-        if self.hold.as_deref() != Some(pids) {
-            return Err("What is on hold has changed. Read it again first.".into());
+        if self.hold.as_ref().and_then(|hold| hold.name.as_deref()) != Some(name) {
+            return Err(HOLD_CHANGED.into());
         }
         let kept = self.state.as_ref().and_then(|path| path.to_str());
         let kept = kept.ok_or(UNAVAILABLE)?;
         self.clearing = true;
-        Ok(["experimental-worker", "--clear-hold", "--state", kept]
-            .map(String::from)
-            .to_vec())
+        Ok(
+            ["experimental-worker", "--clear-hold", name, "--state", kept]
+                .map(String::from)
+                .to_vec(),
+        )
     }
 
-    fn end_clearing(&mut self, cleared: bool) -> Result<(), String> {
+    /// `said` is what the command printed: where something was added since, that is the hold as it is now.
+    fn end_clearing(&mut self, name: &str, cleared: bool, said: &str) -> Result<(), String> {
         self.clearing = false;
-        if !cleared {
-            return Err("The hold could not be ended, so it still stands.".into());
+        self.hear(said);
+        let same = |hold: &Hold| hold.name.as_deref() == Some(name);
+        match (cleared, self.hold.as_ref().map(same)) {
+            (true, Some(true)) => self.hold = None,
+            (true, _) => {}
+            (false, Some(true)) => {
+                return Err("The hold could not be ended, so it still stands.".into())
+            }
+            (false, _) => return Err(HOLD_CHANGED.into()),
         }
-        self.hold = None;
         Ok(())
     }
 }
@@ -550,25 +586,31 @@ pub(crate) fn set_desktop_index_folder(
     status_now(&listener)
 }
 
-/// End the hold, after a person has said that they looked. `pids` are the ones that the window showed them.
+/// End the hold, after a person has said that they looked. `name` is Runner's for the records that the window showed them.
 /// A listener that waits for it goes on by itself.
 #[tauri::command]
 pub(crate) async fn clear_desktop_index_hold(
     app: AppHandle,
     listener: State<'_, ListenerProcess>,
-    pids: Vec<u32>,
+    name: String,
 ) -> Result<Value, String> {
     let _work = crate::background::WorkGuard::begin()?;
     let words = {
         let mut index = listener.index.lock().map_err(|_| UNAVAILABLE)?;
-        index.begin_clearing(&pids)?
+        index.begin_clearing(&name)?
     };
+    let mut said = Vec::new();
     let cleared = match experiments::spawn(&app, words, None) {
         Err(_) => false,
         Ok((mut events, _child)) => tokio::time::timeout(CLEAR_WITHIN, async {
             while let Some(event) = events.recv().await {
-                if let CommandEvent::Terminated(ended) = event {
-                    return ended.code == Some(0);
+                match event {
+                    CommandEvent::Terminated(ended) => return ended.code == Some(0),
+                    CommandEvent::Stderr(bytes) if said.len() + bytes.len() <= SAID_BYTES => {
+                        said.extend(bytes);
+                        said.push(b'\n');
+                    }
+                    _ => {}
                 }
             }
             false
@@ -580,7 +622,7 @@ pub(crate) async fn clear_desktop_index_hold(
         .index
         .lock()
         .map_err(|_| UNAVAILABLE)?
-        .end_clearing(cleared)?;
+        .end_clearing(&name, cleared, &String::from_utf8_lossy(&said))?;
     status_now(&listener)
 }
 
@@ -624,7 +666,7 @@ mod tests {
             Place::choose(&self.models()).unwrap()
         }
         fn started(&self, chosen: Option<Place>, id: Option<&str>) -> (Vec<String>, IndexJobs) {
-            IndexJobs::started_with(&self.home, &self.own(), chosen, id)
+            IndexJobs::started_with(&self.home, chosen, id)
         }
         fn listener(&self) -> IndexJobs {
             self.started(None, Some("runner_one")).1
@@ -637,7 +679,7 @@ mod tests {
         }
     }
 
-    const HELD: &str = "this machine is on hold: a program that the model wrote from xjob-0123456789abcdef may still be running, so the experimental worker starts nothing, also after a restart. Check and end PID 54321, 54322 first. Then end the hold with: infergrade experimental-worker --clear-hold --state /Users/ada";
+    const HELD: &str = "this machine is on hold: a program that the model wrote from xjob-0123456789abcdef may still be running, so the experimental worker starts nothing, also after a restart. Check and end PID 54321, 54322 first. Then end the hold with: infergrade experimental-worker --clear-hold 0123456789abcdef --state /Users/ada";
 
     #[test]
     fn a_listener_takes_index_jobs_into_runners_own_folder_until_a_person_chooses_another() {
@@ -645,19 +687,10 @@ mod tests {
         let file = settings_file(&bench.home);
         assert_eq!(read_folder(&file), None);
         let state = bench.home.join("index-jobs").join("runner_one");
-        let words = |folder: &Path| {
-            [
-                "--files",
-                folder.to_str().unwrap(),
-                "--state",
-                state.to_str().unwrap(),
-            ]
-            .map(String::from)
-            .to_vec()
-        };
+        let kept = ["--state", state.to_str().unwrap()];
         let (own, index) = bench.started(None, Some("runner_one"));
-        assert_eq!(own, words(&bench.own()));
-        assert!(index.taken() && !index.running());
+        assert_eq!(own, kept); // Runner's own folder is Runner's to name and to make
+        assert!(index.taken && !index.running());
         let shown = bench.shown(&index, true);
         assert_eq!(
             (
@@ -680,7 +713,8 @@ mod tests {
         write_folder(&file, &bench.chosen()).unwrap();
         assert_eq!(read_folder(&file), Some(bench.chosen()));
         let (words_now, _) = bench.started(read_folder(&file), Some("runner_one"));
-        assert_eq!(words_now, words(&bench.chosen().path));
+        let chosen = [kept[0], kept[1], "--files", &bench.models()].map(String::from);
+        assert_eq!(words_now, chosen);
         // Without an identity of its own there is no folder for its jobs.
         for unknown in [None, Some("../elsewhere"), Some("")] {
             let (words, index) = bench.started(None, unknown);
@@ -714,8 +748,10 @@ mod tests {
             drive: bench.home.join("not-mounted"),
             ..bench.chosen()
         };
+        let state = bench.home.join("index-jobs").join("runner_one");
+        let without = ["--state", state.to_str().unwrap(), "--no-capability-index"];
         let (words, index) = bench.started(Some(away.clone()), Some("runner_one"));
-        assert_eq!(words, ["--no-capability-index"]);
+        assert_eq!(words, without);
         let shown = bench.shown_with(&index, &away, true);
         assert_eq!(
             (&shown["state"], &shown["folder"]["free_bytes"]),
@@ -728,7 +764,7 @@ mod tests {
         let chosen = bench.chosen();
         fs::remove_dir(bench.models()).unwrap();
         let (words, index) = bench.started(Some(chosen.clone()), Some("runner_one"));
-        assert_eq!(words, ["--no-capability-index"]);
+        assert_eq!(words, without);
         let shown = bench.shown_with(&index, &chosen, false);
         assert_eq!(shown["state"], "folder_missing");
         assert!(!Path::new(&bench.models()).exists());
@@ -816,7 +852,39 @@ mod tests {
     }
 
     #[test]
-    fn a_hold_stands_until_a_person_ends_the_one_that_they_were_shown() {
+    fn a_hold_is_shown_and_ended_also_where_the_drive_is_away_and_no_index_jobs_are_taken() {
+        let bench = Bench::new();
+        let away = Place {
+            drive: bench.home.join("not-mounted"),
+            ..bench.chosen()
+        };
+        let (_, mut index) = bench.started(Some(away.clone()), Some("runner_one"));
+        assert_eq!(
+            bench.shown_with(&index, &away, true)["state"],
+            "drive_missing"
+        );
+        index.hear(HELD);
+        let shown = bench.shown_with(&index, &away, true);
+        assert_eq!(
+            (&shown["state"], &shown["taken"]),
+            (&json!("hold"), &json!(false))
+        );
+        assert!(index.begin_clearing("0123456789abcdef").is_ok());
+        index.end_clearing("0123456789abcdef", true, "").unwrap();
+        assert_eq!(
+            bench.shown_with(&index, &away, true)["state"],
+            "drive_missing"
+        );
+        index.hear(HELD);
+        index.hear(HOLD_ENDED); // by a person at the command line
+        assert_eq!(
+            bench.shown_with(&index, &away, true)["state"],
+            "drive_missing"
+        );
+    }
+
+    #[test]
+    fn a_hold_ends_only_by_the_name_that_a_person_was_shown() {
         let bench = Bench::new();
         let mut index = bench.listener();
         index.hear("job xjob-0123456789abcdef: capability-index, tier Standard, model m");
@@ -825,28 +893,56 @@ mod tests {
         let shown = bench.shown(&index, true);
         assert_eq!(
             (&shown["state"], &shown["hold"]),
-            (&json!("hold"), &json!({"pids": [54321, 54322]}))
+            (
+                &json!("hold"),
+                &json!({"pids": [54321, 54322], "name": "0123456789abcdef"})
+            )
         );
         assert!(!shown.to_string().contains("ada"));
         index.ended();
         assert_eq!(bench.shown(&index, false)["state"], "hold");
-        assert!(index.begin_clearing(&[54321]).is_err());
+        assert!(index.begin_clearing("fedcba9876543210").is_err());
         let state = bench.home.join("index-jobs/runner_one");
         assert_eq!(
-            index.begin_clearing(&[54321, 54322]).unwrap(),
+            index.begin_clearing("0123456789abcdef").unwrap(),
             [
                 "experimental-worker",
                 "--clear-hold",
+                "0123456789abcdef",
                 "--state",
                 state.to_str().unwrap()
             ]
         );
         assert_eq!(bench.shown(&index, true)["state"], "clearing");
-        assert!(index.begin_clearing(&[54321, 54322]).is_err()); // one at a time
-        assert!(index.end_clearing(false).is_err());
+        assert!(index.begin_clearing("0123456789abcdef").is_err()); // one at a time
+        assert!(index.end_clearing("0123456789abcdef", false, "").is_err());
         assert_eq!(bench.shown(&index, true)["state"], "hold");
-        index.begin_clearing(&[54321, 54322]).unwrap();
-        index.end_clearing(true).unwrap();
+        // A second attempt left the same processes meanwhile: nothing ended, and the new hold is shown.
+        index.begin_clearing("0123456789abcdef").unwrap();
+        let now = HELD.replace("0123456789abcdef --state", "fedcba9876543210 --state");
+        let refused = index
+            .end_clearing("0123456789abcdef", false, &now)
+            .unwrap_err();
+        assert!(refused.contains("has changed"));
+        assert_eq!(
+            bench.shown(&index, true)["hold"]["name"],
+            "fedcba9876543210"
+        );
+        // One that is heard of while the other is ended stays too.
+        index.begin_clearing("fedcba9876543210").unwrap();
+        index.hear(HELD);
+        index.end_clearing("fedcba9876543210", true, "").unwrap();
+        assert_eq!(
+            bench.shown(&index, true)["hold"]["name"],
+            "0123456789abcdef"
+        );
+        index.begin_clearing("0123456789abcdef").unwrap();
+        index.end_clearing("0123456789abcdef", true, "").unwrap();
         assert_eq!(bench.shown(&index, true)["state"], "waiting");
+        // No disk has taken it yet, so there is nothing to end.
+        index.hear("this machine is on hold: words. Check and end PID 7 first. The hold could not be written to the disk. Free some room there");
+        let shown = bench.shown(&index, true);
+        assert_eq!(shown["hold"], json!({"pids": [7], "name": null}));
+        assert!(index.begin_clearing("").is_err());
     }
 }

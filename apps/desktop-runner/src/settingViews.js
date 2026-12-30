@@ -73,7 +73,7 @@ const indexFacts = () => `<ul class="meta index-facts">${INDEX_FACTS.map((fact) 
 const INDEX_NEEDS_A_PERSON = ["hold", "clearing", "drive_missing", "folder_missing", "folder_away"];
 // A drive has a name of its own only below these.
 const driveName = ({ path, drive } = {}) => /^\/(Volumes|media|mnt|run\/media)\//.test(path || "") ? drive : "";
-const holdWords = (pids) => `On hold. A program that a model wrote may still be running on this machine${pids.length ? ` (process ${pids.join(", ")})` : ""}. Until you have checked, Runner starts no benchmark of any kind, because it would share the machine with that program.`;
+const holdWords = ({ pids, name }) => `On hold. A program that a model wrote may still be running on this machine${pids.length ? ` (process ${pids.join(", ")})` : ""}. Until you have checked, Runner starts no benchmark of any kind, because it would share the machine with that program.${name ? "" : " Runner could not write this to the disk yet. Free some room there, and then you can end the hold here."}`;
 function indexRun({ job, line }) {
   const what = [job.model, job.tier && `${job.tier} tier`, job.batch && `batch ${job.batch}`].filter(Boolean).join(" · ");
   const part = job.benchmark && `${job.benchmark.name || "Benchmark"}, ${job.benchmark.number} of ${job.benchmark.of}`;
@@ -81,7 +81,7 @@ function indexRun({ job, line }) {
   return [`Running${what ? `: ${what}` : " a capability index run"}`, [part, count].filter(Boolean).join(" · "), line].filter(Boolean);
 }
 export function indexLines(state) {
-  if (state.state === "hold") return [holdWords(state.hold.pids)];
+  if (state.state === "hold") return [holdWords(state.hold)];
   const later = state.next_start && state.state !== "next_start" ? "The new folder counts from the next time that you choose Start listening." : "";
   if (state.state === "running" && state.job) return [...indexRun(state), later].filter(Boolean);
   const words = state.state === "drive_missing" && driveName(state.folder)
@@ -89,7 +89,7 @@ export function indexLines(state) {
   const back = state.state === "drive_missing" || state.state === "folder_missing" ? state.taken ? "Runner looks again every minute." : "When it is back, stop and start listening." : "";
   return [words, back, state.state === "waiting" && state.last, later].filter(Boolean);
 }
-const clearHold = (state, off) => `<button type="button" data-index-clear ${state?.state === "hold" ? "" : "hidden"} ${off ? "disabled" : ""}>I checked. End the hold…</button>`;
+const clearHold = (state, off) => `<button type="button" data-index-clear ${state?.state === "hold" && state.hold.name ? "" : "hidden"} ${off ? "disabled" : ""}>I checked. End the hold…</button>`;
 export function renderIndexJobs({ state, pending, error } = {}) {
   const title = "Capability index runs", folder = state?.folder, off = pending || !state;
   if (state && !state.supported) return `<h2>${title}</h2><p class="meta index-one-line">${INDEX_UNSUPPORTED}</p>`;
