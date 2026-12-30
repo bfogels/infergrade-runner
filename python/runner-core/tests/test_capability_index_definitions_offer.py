@@ -19,7 +19,7 @@ from with_linux_servers import setUpModule, tearDownModule  # noqa: E402,F401
 from test_capability_index_job import FakeHub, JOB, OFFER, index, index_job
 from infergrade import capability_index_definition as definition, cli, experimental_jobs as jobs
 
-CURRENT, OLDER = definition.V02, definition.LAST_CANDIDATE  # both are offered by every worker: their files never change
+CURRENT, OLDER = definition.V02, definition.LAST_CANDIDATE  # the released one, which every worker offers, and one that none offers any more
 DRAFT, OTHER_DRAFT = definition.DRAFT_STABLE_IDS, definition.DRAFT
 SHA = {name: definition.load(name)["sha256"] for name in (CURRENT, OLDER, DRAFT, OTHER_DRAFT)}
 ANOTHER = "this Runner's %s is another version than the job names"
@@ -60,16 +60,14 @@ class Offered(worker.RealRunHere):
 
     def test_every_definition_is_offered_by_its_version_with_its_tiers_and_a_draft_only_when_it_was_named(self):
         plain, drafts = self.claim(), self.claim(WITH)
-        self.assertEqual(list(plain["definitions"]), [CURRENT, OLDER])
+        self.assertEqual(list(plain["definitions"]), [CURRENT])
         self.assertEqual(plain["definitions"][CURRENT], {"sha256": SHA[CURRENT], "protocol": "reference_v1", "state": "released", "default": True, "draft": False,
                                                          "tiers": [{"id": "quick", "name": "Standard"}, {"id": "standard", "name": "Complete"}], "first_tier": "quick", "batches": 10})
-        self.assertEqual(plain["definitions"][OLDER], {"sha256": SHA[OLDER], "protocol": "reference_v1", "state": "candidate", "default": False, "draft": False,
-                                                       "tiers": [{"id": "quick"}, {"id": "standard"}, {"id": "full"}], "first_tier": "quick", "batches": 10})
         self.assertEqual(drafts["definitions"], {**plain["definitions"], DRAFT: {
             "sha256": SHA[DRAFT], "protocol": "reference_v1", "state": "draft", "default": False, "draft": True,
             "tiers": [{"id": "quick", "name": "Standard"}, {"id": "standard", "name": "Complete"}], "first_tier": "quick", "batches": 10}})
         both = self.claim(index_job.Machine(drafts=(DRAFT, OTHER_DRAFT)))["definitions"]
-        self.assertEqual((list(both), both[OTHER_DRAFT]["first_tier"], both[OTHER_DRAFT]["tiers"]), ([CURRENT, OLDER, DRAFT, OTHER_DRAFT], "standard", [{"id": "standard"}, {"id": "complete"}]))
+        self.assertEqual((list(both), both[OTHER_DRAFT]["first_tier"], both[OTHER_DRAFT]["tiers"]), ([CURRENT, DRAFT, OTHER_DRAFT], "standard", [{"id": "standard"}, {"id": "complete"}]))
         # What is said is what the definition says, and nothing of it is written by hand.
         for name, one in both.items():
             found = definition.load(name)
@@ -77,7 +75,7 @@ class Offered(worker.RealRunHere):
                              (list(found["tiers"]), [tier.get("name") for tier in found["tiers"].values()], definition.first_tier(found), found["state"]))
         # The field that every Hub reads is the same to the last byte, with and without a draft.
         self.assertEqual(json.dumps(plain["indexes"]), json.dumps(drafts["indexes"]))
-        self.assertEqual(plain["indexes"], {CURRENT: {"protocol": "reference_v1", "tiers": ["quick", "standard"]}, OLDER: {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}})
+        self.assertEqual(plain["indexes"], {CURRENT: {"protocol": "reference_v1", "tiers": ["quick", "standard"]}})
 
     def test_the_command_offers_a_draft_only_by_its_full_name_on_the_line(self):
         started = []
@@ -145,12 +143,10 @@ class Pairings(worker.RealRunHere):
     def test_a_new_hub_and_a_new_worker_run_the_very_definition_that_the_job_names(self):
         claim = Offered.claim(self, WITH)
         few = mock.patch.object(index.escalate, "memory_of", lambda request, cache, say, go=None: {"cache_mib_per_token": 0.2, "other_mib": 100.0, "working_set_mib": 27648.0, "processor_mib": 0.0})
-        few.start()  # room for two of the largest place, so an older index asks with its first limit first
+        few.start()  # room for two of the largest place, so a draft asks with its first limit first
         self.addCleanup(few.stop)
         for name, tier, first, limits, words in ((CURRENT, "quick", "gpqa-diamond-50-v1", None, ["--tier-name", "standard"]),
                                                  (CURRENT, "standard", "gpqa-diamond-100-v1", None, ["--tier-name", "complete"]),
-                                                 (OLDER, "quick", "gpqa-diamond-50-v1", [8192, 32768], ["--tier", "quick"]),
-                                                 (OLDER, "standard", "gpqa-diamond-100-v1", [8192, 32768, 65536], ["--tier", "standard"]),
                                                  (DRAFT, "quick", "gpqa-diamond-50-v1", [8192, 32768], ["--tier-name", "standard"]),
                                                  (DRAFT, "standard", "gpqa-diamond-100-v1", [8192, 32768, 65536], ["--tier-name", "complete"])):
             given, seen, main = job(name, SHA[name], tier=tier), [], index.main
@@ -206,7 +202,8 @@ class Pairings(worker.RealRunHere):
         with_model = {**{key: value for key, value in job(DRAFT, wrong).items() if key != "setup"}, "model": linked}
         for given, machine, status, reason in (
                 (job(CURRENT, wrong), WITH, "failed", "this Runner's %s is another version than the job names" % CURRENT),
-                (job(OLDER, wrong), WITH, "failed", "this Runner's %s is another version than the job names" % OLDER),
+                (job(OLDER, SHA[OLDER]), WITH, "failed", "this Runner's index run asks %s under reference_v1, and no other index" % CURRENT),
+                (job(OLDER), WITH, "failed", "this Runner's index run asks %s under reference_v1, and no other index" % CURRENT),
                 (job(DRAFT, wrong), WITH, "failed", "this Runner's %s is another version than the job names" % DRAFT),
                 (with_model, on, "failed", "this Runner's %s is another version than the job names" % DRAFT),
                 (job(DRAFT), WITH, "failed", "a job for a draft of the index must name its version, and this one does not"),

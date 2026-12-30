@@ -75,8 +75,9 @@ needs Linux with Docker, takes hours to a day, and is reported as its own number
 describe` prints it. A published definition is never edited. A change is a new file with a new name. Every report names its
 definition and that file's digest.
 
-**Runs of an earlier definition** keep their own index and are never pooled with new ones. `migrate <run>` says what differs. To ask the
-last candidate again, add `--index capability-index-v1.0-candidate.16 --tier quick`.
+**Runs of an earlier definition** keep their own index and are never pooled with new ones. `migrate <run>` says what differs. v0.2 is the index.
+The last definition before it can still be asked by hand, with `--index capability-index-v1.0-candidate.16 --tier quick`, and is no
+longer taken as a Hub job.
 
 ## How a model is asked
 

@@ -11,7 +11,7 @@ incremental changes only — see the git history.
   `--tier-name`. A model is asked at the highest reasoning effort that its maker documents, and `--thinking off` is a way of asking of its own. Runs at different levels are never pooled, and replies that the
   limit cut off are counted beside every score. Every single-reply question is asked once with a reply limit of 32,768 tokens, on every machine, so runs of one model are one setup whatever the memory held that day and
   with or without `--one-queue`. A line that says `--tier standard` and names no index is refused with what to type. `--index capability-index-v1.0-candidate.16` asks the last
-  candidate as before, and jobs that name it run as before. A worker offers both.
+  candidate by hand as before. A worker offers v0.2 alone, and a job that names a candidate fails with that reason.
 - **The capability index's llama.cpp build, b13714, has servers for Linux on x86_64,** with an NVIDIA card and without, beside the one for Apple Silicon. So a worker there offers the index. A machine for which the build has no server
   still offers none and says why.
 - **An index report shows how its run was asked.** Its setup has the context of each benchmark, the types of the KV cache, the server build beside the one that Runner pins, where and how it sampled,
