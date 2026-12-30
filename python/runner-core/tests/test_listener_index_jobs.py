@@ -36,7 +36,7 @@ class OneIdentity(unittest.TestCase):
     PAIRED = {"api_url": "https://hub.invalid", "access_token": "the-pairings-token", "runner_id": "runner_paired"}
     TOKENS = ("INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN")
 
-    def start(self, *words, saved=PAIRED, **environment):
+    def start(self, *words, saved=PAIRED, command="start", **environment):
         """(what the setup saw of the tokens, the loop's arguments), or the words of a refusal."""
         seen, loop = [], mock.Mock(return_value={})
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"INFERGRADE_CONFIG_DIR": folder}), contextlib.redirect_stdout(io.StringIO()), \
@@ -47,7 +47,7 @@ class OneIdentity(unittest.TestCase):
             if saved:
                 (Path(folder) / "runner_profile.json").write_text(json.dumps(saved))
             try:
-                cli.main(["start", "--execution-mode", "local_native", *words])
+                cli.main([command, "--execution-mode", "local_native", *words])
             except SystemExit as refused:
                 self.assertEqual((seen, loop.call_count), ([], 0))  # refused before anything was prepared
                 return str(refused)
@@ -78,9 +78,38 @@ class OneIdentity(unittest.TestCase):
         self.same(self.start("--api-url", "https://other.invalid", "--api-token", "for-the-other"), "https://other.invalid", "for-the-other", None)
         self.same(self.start("--api-url", "https://other.invalid", "--api-token", "for-the-other", "--worker-id", "w"), "https://other.invalid", "for-the-other", "w")
 
-    def test_ordinary_jobs_only_reads_the_environment_as_before(self):
-        seen, given = self.start("--no-capability-index", INFERGRADE_RUN_TOKEN="a-run", INFERGRADE_HUB_TOKEN="the-apps")
-        self.assertEqual((seen, given["api_token"], "index_jobs" in given), ([["INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN"]], "the-apps", False))
+    def test_every_way_to_start_settles_it_the_same(self):
+        for words in (("--no-capability-index",), ("--no-capability-index", "--state", "/no/such/folder"), ("--simulate",)):  # the second is what the app says while a drive is away
+            with self.subTest(words):
+                seen, given = self.start(*words, "--worker-id", "w", INFERGRADE_HUB_TOKEN="the-apps")
+                self.assertEqual((seen, given["api_token"], given["worker_id"], given["run_token"], "index_jobs" in given), ([] if "--simulate" in words else [[]], "the-apps", "w", None, False))
+                self.assertIn("INFERGRADE_RUN_TOKEN is set", self.start(*words, "--worker-id", "w", INFERGRADE_HUB_TOKEN="the-apps", INFERGRADE_RUN_TOKEN="a-run"))
+                self.assertIn("sent nowhere else", self.start(*words, "--api-url", "https://other.invalid"))
+        self.assertIn("INFERGRADE_RUN_TOKEN is set", self.start("--autopilot", INFERGRADE_RUN_TOKEN="a-run"))
+
+    def test_pairing_that_goes_on_to_listen_settles_it_before_the_machine_is_looked_at(self):
+        seen, main = [], cli.main
+        with mock.patch.dict(os.environ, {"INFERGRADE_HUB_TOKEN": "of-another", "INFERGRADE_PAIR_CODE": "IGRP-TEST"}), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(cli, "capture_environment", lambda _mode: seen.append([name for name in self.TOKENS if name in os.environ]) or {}), \
+                mock.patch.object(cli, "redeem_runner_pairing", side_effect=cli.InsecureApiUrlError("as far as this test goes")) as redeem:
+            for name in ("INFERGRADE_RUN_TOKEN", "INFERGRADE_API_TOKEN"):
+                os.environ.pop(name, None)
+            with self.assertRaises(SystemExit):
+                main(["pair", "--start", "--api-url", "https://hub.invalid"])
+            self.assertEqual((seen, redeem.call_count), ([[]], 1))
+            os.environ["INFERGRADE_RUN_TOKEN"] = "a-run"
+            with self.assertRaisesRegex(SystemExit, "INFERGRADE_RUN_TOKEN is set"):
+                main(["pair", "--start", "--api-url", "https://hub.invalid"])
+            self.assertEqual((len(seen), redeem.call_count), (1, 1))  # before the code is used
+
+    def test_the_lower_level_loop_settles_it_too_and_a_rented_machine_keeps_the_token_of_its_run(self):
+        self.assertIn("INFERGRADE_RUN_TOKEN is set", self.start(command="worker", INFERGRADE_RUN_TOKEN="a-run"))
+        _seen, given = self.start(command="worker", INFERGRADE_HUB_TOKEN="the-apps")
+        self.assertEqual((given["api_token"], given["worker_id"], given["hold"].on()), ("the-apps", "runner_paired", False))
+        loop = mock.Mock(return_value={})
+        with mock.patch.object(cli, "run_worker_loop", loop), mock.patch.dict(os.environ, {"INFERGRADE_RUN_TOKEN": "a-run"}), contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["worker", "--execution-mode", "cloud_container", "--api-url", "https://hub.invalid"])
+            self.assertEqual((os.environ["INFERGRADE_RUN_TOKEN"], "hold" in loop.call_args.kwargs), ("a-run", False))
 
 
 class ListenerTests(RealRunHere):
@@ -182,7 +211,8 @@ class ListenerTests(RealRunHere):
         with mock.patch.object(cli, "run_worker_loop", loop), prepared, mock.patch.dict(os.environ, environment), mock.patch.dict(sys.modules, {"infergrade.worker.index_queue": None}), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["start", "--api-url", API, "--execution-mode", "local_native", "--worker-id", "w", "--no-capability-index"]), 0)
-            self.assertEqual(os.environ["INFERGRADE_HUB_TOKEN"], TOKEN)
+            self.assertNotIn("INFERGRADE_HUB_TOKEN", os.environ)
+        self.assertEqual(loop.call_args.kwargs["api_token"], TOKEN)
         self.assertFalse(loop.call_args.kwargs["hold"].on())
         self.assertEqual(set(loop.call_args.kwargs), {"hold", "api_url", "execution_mode", "worker_id", "hostname", "api_token", "run_token", "simulate", "poll_interval_seconds", "max_jobs", "emit_progress"})
 
@@ -362,10 +392,14 @@ class ListenerTests(RealRunHere):
         self.assertEqual(self.order.count("ordinary ran"), 1)
         made = self.index_jobs()
         self.listen(made)
-        cleanup_hold.clear(self.work / "state", lane.default_cache())
+        self.person_has_looked()
         self.assertNotIn(hold.ENDED, self.said)
         self.assertEqual(self.listen(made, max_jobs=2)["completed_jobs"], 2)  # the ordinary ones: the index job had failed
         self.assertEqual(self.said.count(hold.ENDED), 1)
+
+    def person_has_looked(self):
+        folders = self.work / "state", lane.default_cache()
+        cleanup_hold.clear(*folders, cleanup_hold.look(*folders).name)
 
     def leaves_a_program(self):
         def left(component):
@@ -386,10 +420,10 @@ class ListenerTests(RealRunHere):
             self.assertEqual(jobs.clear_hold(self.work / "state", lane.default_cache()), 0)  # there is nothing that a person could end yet
             self.assertEqual(self.listen(made), "stopped")
             self.assertEqual(self.order.count("ordinary ran"), 1)
-        self.assertTrue([line for line in self.said if "could not be written to the disk. Free some room" in line and "PID 54321" in line])
+        self.assertTrue([line for line in self.said if "could not be written down" in line and "PID 54321" in line])
         self.assertEqual(self.listen(made), "stopped")  # there is room again: now it is written, and still holds
         self.assertEqual((self.order.count("ordinary ran"), cleanup_hold.present(self.work / "state", lane.default_cache()), made.queue.left), (1, True, None))
-        cleanup_hold.clear(self.work / "state", lane.default_cache())
+        self.person_has_looked()
         self.assertEqual(self.listen(made, max_jobs=2)["completed_jobs"], 2)
 
     def test_one_of_the_two_files_is_enough_and_losing_either_one_is_not(self):
@@ -405,7 +439,7 @@ class ListenerTests(RealRunHere):
                 self.assertEqual(sum(path.exists() for path in keep(self.work / "state", lane.default_cache())), 1)
                 self.assertEqual(self.listen(self.index_jobs()), "stopped")  # also after a restart
                 self.assertEqual(self.order.count("ordinary ran"), 1)
-                cleanup_hold.clear(self.work / "state", lane.default_cache())
+                self.person_has_looked()
                 self.hub.claim_id = None
                 for path in (self.work / "state").glob("job-*"):
                     path.rename(self.work / ("done-%s" % gone.name))
@@ -428,7 +462,7 @@ class ListenerTests(RealRunHere):
                 made.queue.call = call
                 self.assertEqual(self.listen(made), "stopped")
                 self.assertEqual((self.order.count("ordinary ran"), (self.work / "state/claim.json").exists()), (1, False))  # told again, and held
-                cleanup_hold.clear(self.work / "state", lane.default_cache())
+                self.person_has_looked()
                 self.hub.status, self.hub.claim_id = "queued", None
                 del self.order[:]
                 for path in (self.work / "state").glob("job-*"):
@@ -460,7 +494,7 @@ class ListenerTests(RealRunHere):
         self.assertEqual((self.order.count("ordinary ran"), cleanup_hold.present(self.work / "state", lane.default_cache())), (1, True))
 
     def test_a_hold_is_seen_and_said_without_index_jobs_and_without_the_folder_for_models(self):
-        self.addCleanup(cleanup_hold.clear, self.work / "state", lane.default_cache())
+        self.addCleanup(self.person_has_looked)
         for state, cache in ((self.work / "state", self.work / "elsewhere"), (self.work / "elsewhere", lane.default_cache())):  # only in one of the two places
             cleanup_hold.write(state, cache, "job-00000009", "9" * 32, "left", [54321])
             for path in cleanup_hold._files(self.work / "elsewhere", self.work / "elsewhere"):
@@ -479,7 +513,7 @@ class ListenerTests(RealRunHere):
                     if index_too:
                         self.assertFalse(self.files.exists())
                         (self.work / "taken out").rename(self.files)
-            cleanup_hold.clear(self.work / "state", lane.default_cache())
+            self.person_has_looked()
         self.assertEqual(self.listen(None, max_jobs=1, hold=hold.Hold(self.work / "state", self.said.append))["completed_jobs"], 1)  # none, and ordinary jobs go on
 
     def test_a_folder_that_a_person_chose_is_never_made(self):
