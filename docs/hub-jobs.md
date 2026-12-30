@@ -66,14 +66,17 @@ needed. What to know first, which it also prints each time it starts:
 
 - What holds for the [separate worker](#experimental-jobs) holds here too: Ctrl-C gives the job back, a killed job continues from
   the same `--state` folder, and a finished result is kept until the Hub has it. Use one of the two, not both, on one `--state` folder.
-- If a program that the model wrote may still be running, the listener stays connected and takes **no job of either kind** until you
+- If a program that the model wrote may still be running, the machine is on hold: the listener stays connected and takes **no job of either kind** until you
   have checked and ended the hold with the command that it prints. That ends only what it named: if anything was added since, the hold stays and
-  is shown again. With `--no-capability-index` a hold counts too.
+  is shown again. A hold also counts with
+  `--no-capability-index`, for `infergrade worker` on a paired machine, and for the experimental worker. It does not stop what you start by hand, nor
+  `--once`, `--autopilot` and `run-job`.
 - Both queues are asked as the one machine that you paired. `start` refuses to begin while `INFERGRADE_RUN_TOKEN` is set, which is for one run,
   whichever kinds of jobs it takes. `--once` can still use it.
 - If the Hub does not give index jobs to your account, if there is no pinned server for this machine, or if there is no Python that
   the benchmark tools can use, the listener says so once, goes on with ordinary jobs, and looks again every 30 minutes.
-- If the folder for models goes away, as with a drive that you take out, no index job is taken and nothing is written in its place.
+- If the folder for models goes away or is replaced, as with a drive that you take out, no index job is taken. One that is running goes back to the queue
+  before anything more is downloaded, and nothing is written or made in the folder's place. Ordinary jobs go on.
 - It takes only jobs that name their own model. For your own `--setups`, use the separate worker.
 
 ## Pause

@@ -28,6 +28,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from . import capability_index_job as index_job, cleanup_hold, cuda_device_policy, endpoint_performance as perf, pairing, public_harness as lane, transport
 from .atomic_json import write_json_atomic
+from .kept_folder import KeptFolder
 from .process_locks import file_lock
 
 JOB_VERSION = 1
@@ -497,7 +498,7 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     if threading.current_thread() is not threading.main_thread():
         raise JobError("the worker must run in the main thread, or it could not be stopped")
-    with file_lock(state / "worker.lock", blocking=False, busy_message="another experimental worker uses this folder"):
+    with file_lock(state / "worker.lock", blocking=False, busy_message="another experimental worker uses this folder"), contextlib.ExitStack() as folders:
         pending = state / "claim.json"
         claim_id = offered_devices = None
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
@@ -511,7 +512,9 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
                     pending.unlink()
                     break
             raise OnHold(held.words())
-        machine = machine._replace(files=index_job.files_folder(state, machine))
+        # The folder for models is known by what it is from before the claim until the job has ended.
+        kept = folders.enter_context(KeptFolder(index_job.files_folder(state, machine).resolve(), own=machine.own_files or machine.files is None))
+        machine = machine._replace(files=kept.path, kept=kept)
         types, offered, missing = offer_now(setups, usable, machine)
         # A job that names its model needs what a managed setup needs of this moment. "" is no setup's name, and stands for such jobs here.
         startable = {**offered, "": {"server": {"mode": "managed"}}} if machine.model_fetch and index_job.JOB_TYPE in types else offered
@@ -661,7 +664,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                                                                         "at a fixed revision with its SHA-256. This machine fetches the file.")
     parser.add_argument("--offer-draft", action="append", metavar="INDEX", help="Also offer and run this draft of the capability index, by its full name. May be given more than once. "
                                                                                 "Without it no draft is offered. No setting or environment variable does the same.")
-    parser.add_argument("--files", metavar="DIR", help="Folder for the models and servers that the capability index run fetches. A model that is already there is used. "
+    parser.add_argument("--files", metavar="DIR", help="Folder for the models and servers that the capability index run fetches. A model that is already there is used. It has to be there already. "
                                                        "Default: capability_index_files in the --state folder.")
     parser.add_argument("--state", help="Folder for jobs and results. Default: ~/.infergrade/experimental-jobs")
     parser.add_argument("--api-url", help="Defaults to the paired Hub.")
@@ -704,6 +707,8 @@ def command(args: argparse.Namespace, api_url: str) -> int:
         hub_token = os.environ.pop("INFERGRADE_HUB_TOKEN", "")
         api_token = os.environ.pop("INFERGRADE_API_TOKEN", "")
         queue = Queue(api_url, run_token or hub_token or api_token)
+        if machine.files and not machine.files.is_dir() and not (state / "claim.json").is_file():  # an earlier claim may have a result to send
+            raise JobError("there is no folder at %s. Make it, or name another one with --files" % machine.files)
         if not args.setups and not machine.model_fetch:
             raise JobError("give --setups, or --capability-index to run the capability index jobs that name their own model")
         setups = load_setups(Path(args.setups)) if args.setups else {}

@@ -194,7 +194,7 @@ def write(state: Path, cache: Path, job_id: str, claim_id: str, problem: str, pi
 
 def unwritten_in_words(new: Mapping[str, Any]) -> str:
     """The same for a record that no file has taken yet. There is nothing to end before one has."""
-    return "%s. The hold could not be written down: there is no room on the disk, or the hold's lock cannot be had. Runner tries again, and starts nothing meanwhile" % what_may_run([new])
+    return "%s. The hold could not be written down: there is no room on the disk, or the hold's lock cannot be had. Runner tries again, and starts no job from the Hub meanwhile" % what_may_run([new])
 
 
 def what_may_run(found: Sequence[Mapping[str, Any]]) -> str:
@@ -202,7 +202,7 @@ def what_may_run(found: Sequence[Mapping[str, Any]]) -> str:
     jobs = sorted({str(one["job_id"]) for one in found if one.get("job_id")})
     from_job = " from %s" % ", ".join(jobs) if jobs else ""
     check = "Check and end PID %s first" % ", ".join(map(str, pids)) if pids else "Check first that nothing of it still runs"
-    return "this machine is on hold: a program that the model wrote%s may still be running, so the experimental worker starts nothing, also after a restart. %s" % (from_job, check)
+    return "this machine is on hold: a program that the model wrote%s may still be running, so no job from the Hub is started here, also after a restart. %s" % (from_job, check)
 
 
 def cleared(folder: Path, record: Path) -> bool:

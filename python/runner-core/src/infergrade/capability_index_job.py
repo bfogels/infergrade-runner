@@ -35,6 +35,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Opt
 
 from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, llama_cpp_builds, metal_memory, pinned_files, public_harness as lane
 from .atomic_json import write_json_atomic
+from .kept_folder import Gone, KeptFolder
 from .paths import runner_root
 
 JOB_TYPE = "capability-index"
@@ -79,6 +80,8 @@ class Machine(NamedTuple):
     files: Optional[Path] = None  # where the run keeps the models and servers it fetches. None: beside the job folders
     model_fetch: bool = False  # whether a job may name a model that this machine then fetches
     drafts: Tuple[str, ...] = ()  # the drafts of the index that its owner named when the worker was started. No other is offered or run
+    own_files: bool = False  # whether `files` is Runner's own folder, which it may make. Without `files` it always is
+    kept: Optional[KeptFolder] = None  # that folder as it was when the job was claimed. Nothing is written into another one
 
 
 # What a Hub may ask for ---------------------------------------------------------------------------
@@ -521,7 +524,8 @@ class _Lines(io.TextIOBase):
 
 
 class OutOfRoom(lane.HarnessError):
-    """The run has answers, and stopped where the memory estimate had no room for the next start. The same job continues in its folder.
+    """The run stopped for want of something that can come back, and the same job continues in its folder: the memory estimate had no room for
+    the next start, or the folder for models is gone.
     `asked`: whether this attempt counts as one. It does not where it asked nothing and only found that there is still no room."""
 
     def __init__(self, words: str, asked: bool) -> None:
@@ -818,6 +822,14 @@ def run(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, 
 def _run(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]], say: Callable[[str], None], machine: Machine, index: Any,
          before: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     """`run`, with the index run working by the definition that the job names."""
+    if machine.kept is None:
+        return _run_here(job, folder, setup, say, machine, index, before)
+    with getattr(index, "keeping", contextlib.nullcontext)(machine.kept):
+        return _run_here(job, folder, setup, say, machine, index, before)
+
+
+def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]], say: Callable[[str], None], machine: Machine, index: Any,
+              before: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
     record, key = folder / "index" / "index-run.json", index.UNSETTLED
     _hold_to(job, index.DEFINITION)  # what is active now, whatever put it there
     with contextlib.suppress(OSError, ValueError, KeyError, TypeError):  # and what this job's folder was begun under, where a run has written it down
@@ -833,6 +845,11 @@ def _run(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]
     if "batch" in job and job["batch"] > most_batches(index):
         raise lane.HarnessError("this Runner's %s has batches 1 to %d and no other" % (index.INDEX, most_batches(index)))
     known: List[Tuple[str, str]] = []
+    if machine.kept is not None and not machine.kept.own:
+        try:
+            machine.kept.check()
+        except Gone as error:  # lost since the job was claimed
+            raise OutOfRoom("%s: %s" % (getattr(index, "FOLDER_GONE", "the folder for models is gone"), error), False) from None
     if setup is None:
         setup = fetched_setup(job, index, files_folder(folder.parent, machine))
         known = [_KNOWN[0], ("could not fetch %s:" % setup["model"]["file"], "the model file could not be fetched"),
@@ -868,6 +885,8 @@ def _run(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str, Any]
     if err.refusal is not None and err.refusal.startswith(getattr(index, "OVER_BUDGET", "\0")):  # what this machine could give at that moment, and no word on the model
         raise lane.HarnessError(err.refusal)  # the Hub gets what stands before the colon
     if err.refusal is not None and err.refusal.startswith(getattr(index, "STOPPED_OVER_BUDGET", "\0")):
+        raise OutOfRoom(err.refusal, _attempts(folder / "index" / "runs") != asked)
+    if err.refusal is not None and err.refusal.startswith(getattr(index, "FOLDER_GONE", "\0")):  # it can come back, and says nothing of the model
         raise OutOfRoom(err.refusal, _attempts(folder / "index" / "runs") != asked)
     if err.refusal is not None and err.refusal.startswith(getattr(index, "UNAVAILABLE", "\0")):
         raise OutOfRoom(err.refusal, True)  # it counts as an attempt: a figure that never comes would otherwise be waited for without end

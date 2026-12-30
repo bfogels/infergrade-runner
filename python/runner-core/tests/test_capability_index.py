@@ -2334,6 +2334,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
+        (self.root / "files").mkdir()  # the folder that a line names with --files has to be there
         self.file = self.root / "model.gguf"
         self.file.write_bytes(b"gguf")
         self.asked, self.interrupt, self.busy, self.unprepared = [], None, None, {}
@@ -3111,7 +3112,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         from http.client import IncompleteRead
         whole, written, asked = b"0123456789" * 3000, [], []
         sha, size, folder = hashlib.sha256(whole).hexdigest(), len(whole), self.root / "files"
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)
         target = folder / "m.gguf"
         partial = index.pinned_files.partial_of(target, sha)
 
@@ -3182,7 +3183,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         import hashlib
         whole, folder, said = b"the file that is wanted", self.root / "files", []
         sha, size, target = hashlib.sha256(whole).hexdigest(), len(whole), folder / "m.gguf"
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)
         kept = folder / ("m-%s.gguf.partial" % sha[:12])
         kept.write_bytes(whole)  # the finished download, so nothing is asked of the network
         place = index.place_file
@@ -3211,7 +3212,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             answer = io.BytesIO(whole[have:])
             answer.status, answer.headers = (206, {"Content-Range": "bytes %d-%d/%d" % (have, size - 1, size)}) if have else (200, {})
             return answer
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)
         begun = folder / "server.tar.gz"
         index.pinned_files.partial_of(begun, sha).write_bytes(whole[:500])
         with mock.patch.object(index.urllib.request, "urlopen", urlopen), index.watched(lambda *said: heard.append(said)):
@@ -3351,6 +3352,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out), __import__("contextlib").redirect_stderr(out), mock.patch.object(index, "model_file", REAL_MODEL_FILE), mock.patch.object(lane, "run", with_a_log), \
                 mock.patch.object(index.urllib.request, "urlopen", urlopen):
+            (self.root / files).mkdir(exist_ok=True)
             code = index.main(["run", "--model", str(described), "--tier", "quick", "--components", "ifbench", "--output", str(self.root / output), "--files", str(self.root / files)])
         return code, out.getvalue()
 
@@ -3508,6 +3510,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             out = io.StringIO()
             with redirect_stdout(out), redirect_stderr(out), mock.patch.object(index, "model_file", REAL_MODEL_FILE), mock.patch.object(index, "fetch", REAL_FETCH), mock.patch.object(lane, "run", with_a_log), \
                     mock.patch.object(index.urllib.request, "urlopen", urlopen):
+                (self.root / ("files-" + output)).mkdir(exist_ok=True)
                 code = index.main(["run", "--model", str(described), "--tier", "quick", "--components", "ifbench", "--output", str(self.root / output), "--files", str(self.root / ("files-" + output))])
             return code, out.getvalue()
         for number, url in enumerate(("https://huggingface.co/org/repo/resolve/%s/m.gguf?download=true&token=SECRET" % commit, "https://bucket.example.com/SECRET/m.gguf?X-Amz-Signature=SECRET#SECRET",
@@ -3546,7 +3549,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         import hashlib
         whole, folder, asked = b"the file that is wanted", self.root / "files", []
         sha, size = hashlib.sha256(whole).hexdigest(), len(whole)
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)
 
         def urlopen(request, timeout=None):
             asked.append(request.headers.get("Range"))
@@ -3677,6 +3680,7 @@ class MadeUpRuns(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
+        (self.root / "files").mkdir()  # the folder that a line names with --files has to be there
         self.no_sandbox, self.docker, self.memory = None, True, 64.0
         for target, name, value in ((index, "sandbox_problem", lambda cache: self.no_sandbox), (index, "docker_ready", lambda: self.docker),
                                     (index, "memory_gb", lambda: self.memory), (index.sandbox, "kind", lambda: index.sandbox.MACOS)):

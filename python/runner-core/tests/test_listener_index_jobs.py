@@ -116,7 +116,6 @@ class ListenerTests(RealRunHere):
     def setUp(self):
         super().setUp()
         self.files = self.work / "files"
-        self.files.mkdir()
         model = self.linked()
         (self.files / model["url"].rsplit("/", 1)[1]).write_bytes(b"GGUF, a file that a job names")  # already here, so nothing is fetched
         self.hub = FakeHub(self.by_model(model, index.INDEX))
@@ -235,7 +234,7 @@ class ListenerTests(RealRunHere):
                 mock.patch.dict(os.environ, {"INFERGRADE_HUB_TOKEN": TOKEN}):
             cli.main(line)
             made = loop.call_args.kwargs["index_jobs"]
-            self.assertEqual((made.machine.files, made.state, made.own_files), (folders[0].resolve(), folders[1], True))
+            self.assertEqual((made.machine.files, made.state, made.machine.own_files), (folders[0].resolve(), folders[1], True))
             cli.main([*line, "--capability-index"])  # what already passes it goes on
             self.assertEqual(loop.call_args.kwargs["index_jobs"].machine, made.machine)
             self.assertFalse(folders[0].exists())  # nothing is made before a job can be taken
@@ -280,7 +279,7 @@ class ListenerTests(RealRunHere):
         self.files, self.ordinary = self.work / "a file" / "models", [{"run_id": "run_1"}]
         (self.work / "a file").write_text("no folder")
         made = self.index_jobs()
-        made.own_files = True
+        made.machine = made.machine._replace(own_files=True)
         self.assertEqual(self.listen(made), "stopped")
         self.assertEqual((self.order.count("ordinary ran"), self.hub.calls), (1, []))
         self.assertTrue([line for line in self.said if line.startswith(index_queue.NONE_TAKEN + "the folder for models is not there")])
@@ -385,7 +384,7 @@ class ListenerTests(RealRunHere):
         made = self.index_jobs()
         self.assertEqual(self.listen(made), "stopped")
         self.assertEqual((self.hub.status, self.order.count("ordinary ran")), ("failed", 1))  # the one before it
-        self.assertEqual(self.told[-1], ("listening", "No new benchmark is started: %s." % cleanup_hold.REASON))
+        self.assertEqual(self.told[-1], ("listening", "No new job from the Hub is started: %s." % cleanup_hold.REASON))
         self.assertNotIn("54321", json.dumps(self.told))
         self.assertTrue([line for line in self.said if "--clear-hold" in line])
         self.assertEqual(self.listen(self.index_jobs()), "stopped")  # also after a restart
@@ -522,9 +521,21 @@ class ListenerTests(RealRunHere):
         self.assertEqual(self.listen(self.index_jobs()), "stopped")
         self.assertEqual((self.files.exists(), self.order.count("ordinary ran"), self.hub.calls), (False, 1, []))
         own = self.index_jobs()
-        own.own_files = True
+        own.machine = own.machine._replace(own_files=True)
         self.assertFalse(own._folder_is_away())
         self.assertTrue(self.files.is_dir())
+
+    def test_a_folder_that_goes_during_an_index_job_gives_it_back_and_ordinary_jobs_go_on(self):
+        self.ordinary = [{"run_id": "run_%d" % at} for at in range(3)]
+
+        def prepare(panels, say, cache=None, python=None):
+            self.files.rename(self.work / "taken out")
+            return {}
+        with mock.patch.object(index, "prepare", prepare):
+            self.assertEqual(self.listen(self.index_jobs()), "stopped")
+        self.assertEqual((self.hub.status, self.order.count("ordinary ran"), self.files.exists(), self.asked), ("queued", 3, False, []), self.said)
+        self.assertTrue([line for line in self.said if line.startswith("gave job ") and index.FOLDER_GONE in line])
+        self.assertTrue([line for line in self.said if line.startswith(index_queue.NONE_TAKEN + "the folder for models is not there")])
 
     def test_ctrl_c_gives_the_index_job_back_and_ends_the_listener(self):
         self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))

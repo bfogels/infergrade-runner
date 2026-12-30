@@ -755,7 +755,7 @@ Experimental: run typed benchmark jobs queued by the paired Hub.
 | `--setups` | `SETUPS` | JSON file that says which model and server each setup name means. It stays on this machine. Needed to run jobs unless --capability-index is given. |
 | `--capability-index` |  | Also run capability index jobs that name their own model: a built-in one, or a GGUF file on Hugging Face at a fixed revision with its SHA-256. This machine fetches the file. |
 | `--offer-draft` | `INDEX` | Also offer and run this draft of the capability index, by its full name. May be given more than once. Without it no draft is offered. No setting or environment variable does the same. |
-| `--files` | `DIR` | Folder for the models and servers that the capability index run fetches. A model that is already there is used. Default: capability_index_files in the --state folder. |
+| `--files` | `DIR` | Folder for the models and servers that the capability index run fetches. A model that is already there is used. It has to be there already. Default: capability_index_files in the --state folder. |
 | `--state` | `STATE` | Folder for jobs and results. Default: ~/.infergrade/experimental-jobs |
 | `--api-url` | `API_URL` | Defaults to the paired Hub. |
 | `--only-ready` |  | Offer the Hub only setups that Runner starts itself and benchmarks that are prepared. Looked up again before each job. |
