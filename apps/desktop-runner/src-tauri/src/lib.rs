@@ -1192,7 +1192,11 @@ fn observed_runtime_envelope_summary(envelope: &Value) -> Result<Value, String> 
     }))
 }
 
-async fn run_observed_sidecar(app: &AppHandle, endpoint: &str) -> Result<Value, String> {
+async fn run_observed_sidecar(
+    app: &AppHandle,
+    endpoint: &str,
+    work: &mut background::WorkGuard,
+) -> Result<Value, String> {
     let command = app
         .shell()
         .sidecar(SIDECAR_BINARY_NAME)
@@ -1207,6 +1211,7 @@ async fn run_observed_sidecar(app: &AppHandle, endpoint: &str) -> Result<Value, 
     let (mut events, child) = command
         .spawn()
         .map_err(|_| "Could not start the bundled Runner observed check.".to_string())?;
+    work.done_by(child.pid());
     let mut stdout = Vec::new();
     let mut stderr_hint = Vec::new();
     let mut exit_code = None;
@@ -1390,7 +1395,7 @@ async fn run_observed_runtime(
     observed_run_id: String,
     observed_api_url: Option<String>,
 ) -> Result<Value, String> {
-    let _work_guard = background::WorkGuard::begin()?;
+    let mut work_guard = background::WorkGuard::begin()?;
     // Pairing mutation takes the write side of this lock. Keeping the read
     // guard through the terminal upload closes the profile/token TOCTOU gap.
     let _pairing_guard = PAIRING_STATE_LOCK.read().await;
@@ -1407,7 +1412,7 @@ async fn run_observed_runtime(
             return Err(error);
         }
     };
-    let sidecar_result = match run_observed_sidecar(&app, &endpoint).await {
+    let sidecar_result = match run_observed_sidecar(&app, &endpoint, &mut work_guard).await {
         Ok(result) => result,
         Err(error) => {
             report_observed_failure_best_effort(&api_url, observed_run_id, &token, &error).await;
@@ -2324,7 +2329,11 @@ async fn redeem_runner_pairing(
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(background::menu);
+    builder
+        .on_menu_event(background::menu_event)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();

@@ -537,7 +537,7 @@ pub(crate) fn start_desktop_experiment(
     state: State<'_, Experiments>,
     action: Action,
 ) -> Result<Value, String> {
-    let work = WorkGuard::begin()?;
+    let mut work = WorkGuard::begin()?;
     let mut process = state.process.lock().map_err(|_| UNAVAILABLE)?;
     if process.child.is_some() {
         return Err("Another step of private experiments is still active.".into());
@@ -552,6 +552,7 @@ pub(crate) fn start_desktop_experiment(
     let words = arguments(&action, &setups_file()?, &runtime, &api_url)?;
     let (events, child) = spawn(&app, words, token)?;
     let pid = child.pid();
+    work.done_by(pid);
     process.child = Some(child);
     process.work = Some(work);
     process.shown = json!({"state": "running", "action": action.name(), "pid": pid, "line": null, "ending": null});
@@ -608,7 +609,10 @@ pub(crate) fn stop_desktop_experiment(
         Some(pid) if pid != expected_pid => {
             return Err("Another step is active now. Nothing was stopped.".into())
         }
-        Some(pid) => interrupt(pid)?,
+        Some(pid) => {
+            interrupt(pid)?;
+            crate::background::asked_to_stop(pid);
+        }
     }
     process.shown["state"] = json!("stopping");
     Ok(process.shown.clone())

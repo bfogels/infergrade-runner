@@ -151,7 +151,7 @@ pub(crate) fn start_desktop_private_benchmark(
     use_case: String,
     tier: String,
 ) -> Result<Value, String> {
-    let work = crate::background::WorkGuard::begin_exclusive()?;
+    let mut work = crate::background::WorkGuard::begin_exclusive()?;
     let args = start_arguments(
         &model_path,
         &use_case,
@@ -177,6 +177,7 @@ pub(crate) fn start_desktop_private_benchmark(
         .spawn()
         .map_err(|_| "Could not start private benchmark.")?;
     let pid = child.pid();
+    work.done_by(pid);
     process.child = Some(child);
     process.work = Some(work);
     process.snapshot =
@@ -287,6 +288,7 @@ pub(crate) fn stop_desktop_private_benchmark(
         return Err("The private benchmark changed. No other process was stopped.".into());
     }
     interrupt(expected_pid)?;
+    crate::background::asked_to_stop(expected_pid);
     Ok(json!({"status":"stop_requested","pid":expected_pid}))
 }
 /// Ask one of our own processes to end. On Windows this ends its whole tree by force.

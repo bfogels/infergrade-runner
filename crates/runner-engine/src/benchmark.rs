@@ -5,6 +5,7 @@ use std::env;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const MAX_PROCESS_STREAM_BYTES: usize = 4 * 1024 * 1024;
@@ -311,11 +312,54 @@ fn spawn_with_transient_retry<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io
     }
 }
 
+static ENDING: AtomicBool = AtomicBool::new(false);
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// The app ends now: a runtime that this process runs is ended, and no other is started.
+pub fn end_native_runs() {
+    ENDING.store(true, Ordering::SeqCst);
+}
+
+/// Whether a runtime that this process started still runs.
+pub fn native_run_active() -> bool {
+    RUNNING.load(Ordering::SeqCst) > 0
+}
+
+/// Counted before anything is started, so that whoever ends the runs sees each of them.
+struct Running;
+
+impl Running {
+    fn begin() -> Self {
+        RUNNING.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn run_process_with_timeout(
-    mut command: Command,
+    command: Command,
     timeout: Duration,
     extra_sensitive_values: &[String],
 ) -> Result<ProcessRun, String> {
+    run_process_until(command, timeout, extra_sensitive_values, &ENDING)
+}
+
+fn run_process_until(
+    mut command: Command,
+    timeout: Duration,
+    extra_sensitive_values: &[String],
+    ending: &AtomicBool,
+) -> Result<ProcessRun, String> {
+    const ENDED: &str = "Runner is quitting, so the native runtime was ended.";
+    let _running = Running::begin();
+    if ending.load(Ordering::SeqCst) {
+        return Err(ENDED.into());
+    }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn_with_transient_retry(|| command.spawn())
         .map_err(|error| format!("could not invoke native runtime: {error}"))?;
@@ -336,6 +380,11 @@ fn run_process_with_timeout(
             .map_err(|error| format!("could not wait for native runtime: {error}"))?
         {
             break status;
+        }
+        if ending.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ENDED.into());
         }
         if started_at.elapsed() >= timeout {
             let _ = child.kill();
@@ -1293,6 +1342,31 @@ fn native_first_run_hardware_summary() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_native_run_ends_with_the_app_and_none_starts_after_that() {
+        let sleeps = || {
+            let mut command = Command::new("sleep");
+            command.arg("30");
+            command
+        };
+        let ending = AtomicBool::new(false);
+        let began = Instant::now();
+        let ended = std::thread::scope(|scope| {
+            let run = scope.spawn(|| {
+                run_process_until(sleeps(), DEFAULT_NATIVE_RUNTIME_TIMEOUT, &[], &ending)
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(native_run_active());
+            ending.store(true, Ordering::SeqCst);
+            run.join().expect("the run's thread")
+        });
+        assert!(ended.is_err_and(|words| words.contains("quitting")));
+        let refused = run_process_until(sleeps(), DEFAULT_NATIVE_RUNTIME_TIMEOUT, &[], &ending);
+        assert!(refused.is_err_and(|words| words.contains("quitting")));
+        assert!(began.elapsed() < Duration::from_secs(10));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

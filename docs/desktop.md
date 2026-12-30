@@ -43,10 +43,12 @@ time beside ordinary benchmarks. That needs a Mac with Apple silicon, or Linux o
 
 Both options are in Settings and off by default.
 
-- **Keep running in background:** closing the window hides it, and the tray icon brings it back. While work is running,
-  Quit is refused. On Linux this needs a desktop with a tray.
+- **Keep running in background:** closing the window hides it, and the tray icon brings it back. On Linux this needs a desktop with a tray.
 - **Open at login** opens the app. It does not start a benchmark by itself. If you move the app, remove the old login
   entry in the system's settings first.
+
+While Runner listens or works, Quit is refused, and so is closing the window unless that only hides it. Quit from the macOS Dock, logging out and shutting
+down cannot be refused. The app then asks its work to stop and waits up to 20 seconds, so that a capability index run goes back to the queue.
 
 ## Models
 

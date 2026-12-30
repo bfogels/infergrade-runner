@@ -327,7 +327,7 @@ pub(crate) fn start_runner_listener(
     api_url: String,
     typed_token: Option<String>,
 ) -> Result<Value, String> {
-    let work_guard = background::WorkGuard::begin()?;
+    let mut work_guard = background::WorkGuard::begin()?;
     let mut child_slot = state
         .child
         .lock()
@@ -402,6 +402,7 @@ pub(crate) fn start_runner_listener(
     if let Ok(mut index) = state.index.lock() {
         *index = index_jobs;
     }
+    work_guard.done_by(pid);
     *child_slot = Some(child);
     *work_slot = Some(work_guard);
     drop(work_slot);
@@ -559,6 +560,7 @@ fn request_listener_stop(state: &ListenerProcess, expected_pid: u32) -> Result<V
             return Err("Could not request listener interruption. Runner remains open.".into());
         }
     }
+    background::asked_to_stop(pid);
     Ok(json!({"status":"stop_requested","pid":pid}))
 }
 
