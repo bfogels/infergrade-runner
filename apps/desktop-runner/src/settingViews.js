@@ -50,6 +50,7 @@ export function renderStorage({ saved, pending, error } = {}) {
 const INDEX_WORDS = {
   not_listening: "Runner takes them while it listens.",
   next_start: "Runner takes them from the next time that you choose Start listening.",
+  asking: "Waiting for your Hub’s first answer about capability index runs.",
   waiting: "Listening for a capability index run from your Hub.",
   stopping: "Stopping. The run goes back to the queue first.",
   clearing: "Ending the hold…",
@@ -87,7 +88,7 @@ export function indexLines(state) {
   const words = state.state === "drive_missing" && driveName(state.folder)
     ? `The drive ${driveName(state.folder)} is not connected, so no capability index runs are taken. Ordinary benchmarks go on.` : INDEX_WORDS[state.state];
   const back = state.state === "drive_missing" || state.state === "folder_missing" ? state.taken ? "Runner looks again every minute." : "When it is back, stop and start listening." : "";
-  return [words, back, state.state === "waiting" && state.last, later].filter(Boolean);
+  return [words, back, ["waiting", "drive_missing", "folder_missing", "folder_away"].includes(state.state) && state.last, later].filter(Boolean);
 }
 const clearHold = (state, off) => `<button type="button" data-index-clear ${state?.state === "hold" && state.hold.name ? "" : "hidden"} ${off ? "disabled" : ""}>I checked. End the hold…</button>`;
 export function renderIndexJobs({ state, pending, error } = {}) {

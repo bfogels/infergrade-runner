@@ -17,6 +17,7 @@ from infergrade import capability_index_job as index_job
 from infergrade import experimental_jobs, transport
 from infergrade import public_harness as lane
 from infergrade.admission import claim_admission
+from infergrade.kept_folder import can_be_made
 
 from .hold import Hold
 from .status import RunnerStatus
@@ -28,6 +29,8 @@ PRESENCE_SECONDS = 30.0
 WORKING = "Running a capability index job."
 NONE_TAKEN = "no capability index jobs are taken: "
 TAKEN_AGAIN = "capability index jobs are taken again"
+TAKEN = "the Hub gives capability index jobs to this machine"  # said at its first answer, and not before
+FOLDER_AWAY = NONE_TAKEN + "the folder for models is not there, or its drive is not connected: %s"
 NOTICE = ("Runner does not delete the models that it downloads for index jobs. Programs that a model writes are run to test them, in Runner's sandbox and nowhere else. "
           "To take ordinary jobs only, start with --no-capability-index.")
 
@@ -60,6 +63,8 @@ class _Queue(experimental_jobs.Queue):
                     index["options"] = {**index["options"], "ready": False}
                 offer = {**offer, "ready": [], **({"capability_index": index} if index else {})}
             job = super().claim(claim_id, offer)
+        if not finish_only:  # to a machine that is not ready the Hub says nothing of what it would give
+            self.jobs.answered()
         if job is None:
             return None
         folder = self.jobs.state / str(job.get("job_id"))
@@ -81,7 +86,7 @@ class IndexJobs:
         self.queue = _Queue(self, api_url, api_token)
         self.hold = Hold(state, say, self.queue)
         self.working = threading.Event()  # a job was taken and is not finished
-        self.finish_only = self.had_claim = self.announced = False
+        self.finish_only = self.had_claim = self.announced = self.given = False
         self.next_look = self.checked_until = 0.0
         self.said: Optional[str] = None  # why there are no index jobs, as it was last said
 
@@ -131,7 +136,8 @@ class IndexJobs:
         if reason == experimental_jobs.ACCESS_REFUSED:
             self._no_access(403)
         else:
-            self._say_again()  # the queue answered
+            if reason == index_job.index_run().FOLDER_GONE:  # known now, and not only at the next look
+                self._say_once(FOLDER_AWAY % self.machine.files)
             self._wait(0.0 if status == "completed" else WAIT_SECONDS if status in ("busy", "released") else IDLE_SECONDS)
         if status == "busy":
             self.seldom("capability index jobs wait: %s" % reason)
@@ -139,17 +145,17 @@ class IndexJobs:
 
     def _folder_is_away(self) -> bool:
         """Whether the folder for models is gone, as with a drive that was taken out. A folder of its name on another disk is not it: a model
-        written there would fill the wrong one."""
+        written there would fill the wrong one. Runner's own folder is made by the first job that needs it, so here it may still be missing."""
         files = self.machine.files
         with contextlib.suppress(OSError):
             if self.disk is None:
-                if self.machine.own_files:
-                    files.mkdir(parents=True, exist_ok=True)
+                if self.machine.own_files and can_be_made(files):
+                    return False
                 self.disk = os.lstat(files).st_dev
             now = os.lstat(files)  # a link that was put in its place is not the folder
             if stat.S_ISDIR(now.st_mode) and now.st_dev == self.disk:
                 return False
-        self._say_once(NONE_TAKEN + "the folder for models is not there, or its drive is not connected: %s" % files)
+        self._say_once(FOLDER_AWAY % files)
         return True
 
     def _can_run(self) -> bool:
@@ -182,10 +188,13 @@ class IndexJobs:
             self.said = line
             self.say(line)
 
-    def _say_again(self) -> None:
+    def answered(self) -> None:
+        """The queue has answered a machine that is ready for a job: this account and machine get them."""
         if self.said is not None:
-            self.said = None
             self.say(TAKEN_AGAIN)
+        elif not self.given:
+            self.say(TAKEN)
+        self.said, self.given = None, True
 
     def _wait(self, seconds: float) -> Dict[str, Any]:
         self.next_look = time.monotonic() + seconds

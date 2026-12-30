@@ -27,6 +27,10 @@ const NONE_TAKEN: &str = "no capability index jobs are taken: ";
 /// For a listener that takes ordinary jobs only.
 const WITHOUT: &str = "--no-capability-index";
 const TAKEN_AGAIN: &str = "capability index jobs are taken again";
+/// The first answer of the Hub to this listener. Until then nobody knows whether this account has them.
+const TAKEN: &str = "the Hub gives capability index jobs to this machine";
+/// In the line of a job that went back because of it.
+const FOLDER_GONE: &str = "the folder for models is gone";
 const HOLD_ENDED: &str = "the hold has ended: benchmarks are taken again";
 /// The benchmarks by the names that the index gives them. A test in Python compares them.
 const BENCHMARKS: &[&str] = &[
@@ -285,6 +289,8 @@ pub(crate) struct IndexJobs {
     chosen: Option<Place>,
     /// Whether it takes index jobs.
     taken: bool,
+    /// Whether the Hub has said that it gives them to this machine.
+    given: bool,
     /// Where they are kept, also while it takes none. A hold is looked for and ended there.
     state: Option<PathBuf>,
     why: Option<Why>,
@@ -329,14 +335,45 @@ fn benchmark_in(line: &str) -> Option<(u32, u32, Option<&'static str>)> {
     Some((number, whole, name))
 }
 
-/// `  NAME: 1.2 of 21.7 GB`, of a file that is fetched. The name stays here.
+/// What a fetched file is called in the window: a model by its file's name, which holds the model's, and the server by what it is.
+fn file_word(name: &str) -> String {
+    let good = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+    if name.ends_with(".tar.gz") {
+        "llama.cpp".into()
+    } else if !name.is_empty() && name.len() <= 200 && name.bytes().all(good) {
+        name.into()
+    } else {
+        "a file".into()
+    }
+}
+
+/// `fetching NAME, 21.7 GB`, before the first byte.
+fn fetching_in(line: &str) -> Option<String> {
+    let (name, size) = line
+        .strip_prefix("fetching ")?
+        .strip_suffix(" GB")?
+        .rsplit_once(", ")?;
+    let size: f64 = size.parse().ok()?;
+    let word = file_word(name);
+    // A small file is said as 0.0 GB.
+    Some(if (0.05..1e6).contains(&size) {
+        format!("Downloading {word}, {size:.1} GB.")
+    } else {
+        format!("Downloading {word}.")
+    })
+}
+
+/// `  NAME: 1.2 of 21.7 GB`, of a file that is fetched.
 fn fetched_in(line: &str) -> Option<String> {
-    let (_, sizes) = line.strip_suffix(" GB")?.rsplit_once(": ")?;
+    let (name, sizes) = line.strip_suffix(" GB")?.rsplit_once(": ")?;
     let (there, whole) = sizes.split_once(" of ")?;
     let (there, whole): (f64, f64) = (there.parse().ok()?, whole.parse().ok()?);
-    (0.0..1e6)
-        .contains(&whole)
-        .then(|| format!("Downloading a file: {there:.1} of {whole:.1} GB."))
+    (0.0..1e6).contains(&whole).then(|| {
+        format!(
+            "Downloading {}: {there:.1} of {whole:.1} GB.",
+            file_word(name)
+        )
+    })
 }
 
 /// The process ids of Runner's own sentence: `Check and end PID 12, 34 first.`
@@ -429,16 +466,22 @@ impl IndexJobs {
         } else if let Some(reason) = line.strip_prefix(NONE_TAKEN) {
             let known = REASONS.iter().find(|(part, _)| reason.contains(part));
             self.why = Some(known.map_or(Why::Other, |(_, why)| *why));
-        } else if line == TAKEN_AGAIN {
+        } else if line == TAKEN_AGAIN || line == TAKEN {
             self.why = None;
+            self.given = true;
         } else if let Some(job) = job_in(line) {
             (self.why, self.hold) = (None, None);
+            self.given = true;
             self.job = Some(job);
             self.line = Some("Preparing the run.".into());
         } else if let Some((_, ended)) = ENDINGS.iter().find(|(start, _)| line.starts_with(start)) {
             self.job = None;
             self.line = None;
-            self.last = Some(ended);
+            self.last = Some(if line.contains(FOLDER_GONE) {
+                "The folder for models went away during the last run, so the run went back to the queue."
+            } else {
+                ended
+            });
         } else if let Some(job) = self.job.as_mut() {
             // The lines of an ordinary benchmark look alike, and the listener has one job at a time.
             if let Some(benchmark) = benchmark_in(line) {
@@ -454,6 +497,7 @@ impl IndexJobs {
                 .iter()
                 .find(|(start, _)| line.starts_with(start))
                 .map(|(_, shown)| shown.to_string())
+                .or_else(|| fetching_in(line))
                 .or_else(|| fetched_in(line))
             {
                 self.line = Some(shown);
@@ -466,6 +510,7 @@ impl IndexJobs {
         self.job = None;
         self.line = None;
         self.why = None;
+        self.given = false;
     }
 
     fn state_word(&self, chosen: Option<&Place>, listening: bool, stopping: bool) -> &'static str {
@@ -487,7 +532,8 @@ impl IndexJobs {
                 (None, Some(Why::NoPython)) => "no_python",
                 (None, Some(Why::NoBuild)) => "no_build",
                 (None, Some(Why::NotPaired | Why::Other)) => "not_taken",
-                (None, None) => "waiting",
+                (None, None) if self.given => "waiting",
+                (None, None) => "asking",
             };
         }
         match (chosen.and_then(Place::missing), self.why) {
@@ -668,8 +714,11 @@ mod tests {
         fn started(&self, chosen: Option<Place>, id: Option<&str>) -> (Vec<String>, IndexJobs) {
             IndexJobs::started_with(&self.home, chosen, id)
         }
+        /// One that the Hub has answered.
         fn listener(&self) -> IndexJobs {
-            self.started(None, Some("runner_one")).1
+            let mut index = self.started(None, Some("runner_one")).1;
+            index.hear(TAKEN);
+            index
         }
         fn shown(&self, index: &IndexJobs, listening: bool) -> Value {
             index.status(&self.own(), None, listening, false)
@@ -698,11 +747,7 @@ mod tests {
                 &shown["folder"]["path"],
                 &shown["folder"]["missing"]
             ),
-            (
-                &json!("waiting"),
-                &json!(bench.own().to_str()),
-                &Value::Null
-            )
+            (&json!("asking"), &json!(bench.own().to_str()), &Value::Null)
         );
         #[cfg(unix)]
         assert!(shown["folder"]["free_bytes"].as_u64().is_some());
@@ -783,8 +828,12 @@ mod tests {
         );
         for (line, field, value) in [
             ("job xjob-0123456789abcdef: capability-index, tier Standard, batch 2, model spark-x2.6-4b", "/state", json!("running")),
-            ("fetching m.gguf, 21.7 GB", "/job", json!({"tier": "Standard", "batch": 2, "model": "spark-x2.6-4b", "benchmark": null, "answered": null})),
-            ("  secret-name.gguf: 1.2 of 21.7 GB", "/line", json!("Downloading a file: 1.2 of 21.7 GB.")),
+            ("fetching spark-x2.6-4b-q4.gguf, 21.7 GB", "/line", json!("Downloading spark-x2.6-4b-q4.gguf, 21.7 GB.")),
+            ("fetching llama-b13714-cuda.tar.gz, 0.8 GB", "/line", json!("Downloading llama.cpp, 0.8 GB.")),
+            ("fetching llama-b13714-metal.tar.gz, 0.0 GB", "/line", json!("Downloading llama.cpp.")),
+            ("fetching /Users/ada/m.gguf, 2.0 GB", "/line", json!("Downloading a file, 2.0 GB.")),
+            ("using the model file already in /Users/ada", "/job", json!({"tier": "Standard", "batch": 2, "model": "spark-x2.6-4b", "benchmark": null, "answered": null})),
+            ("  spark-x2.6-4b-q4.gguf: 1.2 of 21.7 GB", "/line", json!("Downloading spark-x2.6-4b-q4.gguf: 1.2 of 21.7 GB.")),
             ("[2 of 4] GPQA Diamond, gpqa-diamond-50-v1", "/job/benchmark", json!({"number": 2, "of": 4, "name": "GPQA Diamond"})),
             ("   31 of 50 items answered", "/job/answered", json!({"count": 31, "of": 50})),
             ("   reply limit 32768: 21 of 50 items, 4 at once", "/job/answered", Value::Null),
@@ -833,6 +882,44 @@ mod tests {
             index.hear(TAKEN_AGAIN);
             assert_eq!(bench.shown(&index, true)["state"], "waiting");
         }
+    }
+
+    #[test]
+    fn it_waits_for_a_run_only_once_the_hub_has_answered() {
+        let bench = Bench::new();
+        let (_, mut index) = bench.started(None, Some("runner_one"));
+        let state = |index: &IndexJobs| bench.shown(index, true)["state"].clone();
+        assert_eq!(state(&index), "asking");
+        index.hear("offers capability-index jobs that name their model");
+        assert_eq!(state(&index), "asking");
+        index.hear(&format!("{NONE_TAKEN}the Hub does not give them to this account or machine (HTTP 403). Ordinary jobs go on"));
+        assert_eq!(state(&index), "not_given");
+        index.hear(TAKEN_AGAIN);
+        assert_eq!(state(&index), "waiting");
+        index.ended(); // the next listener has not been answered yet
+        assert_eq!(state(&index), "asking");
+        index.hear(TAKEN);
+        assert_eq!(state(&index), "waiting");
+    }
+
+    #[test]
+    fn a_folder_that_went_away_during_a_run_is_said_at_once_with_what_became_of_the_run() {
+        let bench = Bench::new();
+        let mut index = bench.listener();
+        index.hear("job xjob-0123456789abcdef: capability-index, tier Standard, model m");
+        index.hear("fetching m.gguf, 2.0 GB");
+        index.hear("gave job xjob-0123456789abcdef back to the queue: the folder for models is gone, or another one is in its place, so nothing more was written. Connect its drive or put the folder back, and start again");
+        index.hear("no capability index jobs are taken: the folder for models is not there, or its drive is not connected: /Volumes/ada");
+        let shown = bench.shown(&index, true);
+        assert_eq!(
+            (&shown["state"], &shown["job"]),
+            (&json!("folder_away"), &Value::Null)
+        );
+        assert!(shown["last"]
+            .as_str()
+            .unwrap()
+            .contains("went away during the last run"));
+        assert!(!shown.to_string().contains("ada"));
     }
 
     #[test]
@@ -938,8 +1025,8 @@ mod tests {
         );
         index.begin_clearing("0123456789abcdef").unwrap();
         index.end_clearing("0123456789abcdef", true, "").unwrap();
-        assert_eq!(bench.shown(&index, true)["state"], "waiting");
-        // No disk has taken it yet, so there is nothing to end.
+        assert_eq!(bench.shown(&index, true)["state"], "asking"); // a new listener, which the Hub has not answered yet
+                                                                  // No disk has taken it yet, so there is nothing to end.
         index.hear("this machine is on hold: words. Check and end PID 7 first. The hold could not be written down: words");
         let shown = bench.shown(&index, true);
         assert_eq!(shown["hold"], json!({"pids": [7], "name": null}));

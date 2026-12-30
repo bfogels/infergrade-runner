@@ -42,8 +42,15 @@ class WordsTests(unittest.TestCase):
         parts = re.findall(r'\(\s*"([^"]+)",\s*Why::', table("REASONS"))
         self.assertEqual((len(starts), len(parts)), (10, 7))
         self.assertEqual([part for part in starts + parts if part not in said and part.replace("Python ", "%s") not in said], [])
-        for name, words in (("HOLD", "this machine is on hold: "), ("NONE_TAKEN", index_queue.NONE_TAKEN), ("TAKEN_AGAIN", index_queue.TAKEN_AGAIN), ("HOLD_ENDED", hold.ENDED)):
+        for name, words in (("HOLD", "this machine is on hold: "), ("NONE_TAKEN", index_queue.NONE_TAKEN), ("TAKEN_AGAIN", index_queue.TAKEN_AGAIN), ("HOLD_ENDED", hold.ENDED), ("TAKEN", index_queue.TAKEN)):
             self.assertIn('const %s: &str = "%s";' % (name, words), APP)
+
+    def test_the_lines_of_a_download_and_of_a_lost_folder_are_the_ones_that_the_app_reads(self):
+        said = (PACKAGE / "capability_index.py").read_text(encoding="utf-8")
+        for line in ('say("fetching %s, %.1f GB" % (', 'say("  %s: %.1f of %.1f GB" % (', 'FOLDER_GONE = "the folder for models is gone,'):
+            self.assertIn(line, said)
+        self.assertIn('const FOLDER_GONE: &str = "the folder for models is gone";', APP)
+        self.assertIn(re.search(r'\("([^"]+)", Why::FolderAway\)', table("REASONS"))[1], index_queue.FOLDER_AWAY)
 
     def test_every_benchmark_of_the_index_has_its_name_in_the_app(self):
         found = json.loads((ROOT / "runtime/capability_index" / (definition.CURRENT + ".json")).read_text(encoding="utf-8"))
@@ -131,7 +138,12 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual([(sent[0], sent[1]) for sent in self.asked("/v1/experimental-jobs/claim")], [("/v1/experimental-jobs/claim", "Bearer " + TOKEN)])
                 self.assertNotIn(TOKEN, "".join(lines))
                 process.send_signal(signal.SIGINT)  # as the app stops it
-                process.wait(timeout=30)
+                self.assertEqual(process.wait(timeout=30), 130)
+                until = time.monotonic() + 10
+                while lines[-1] != "Runner stopped, as it was asked to.\n" and time.monotonic() < until:
+                    time.sleep(0.05)
+                self.assertEqual(lines[-1], "Runner stopped, as it was asked to.\n")
+                self.assertFalse([line for line in lines if "Traceback" in line or "KeyboardInterrupt" in line])
 
     def test_what_the_app_starts_a_listener_with_where_it_takes_none(self):
         self.assertIn('const WITHOUT: &str = "--no-capability-index";', APP)

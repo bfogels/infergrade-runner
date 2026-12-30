@@ -523,7 +523,6 @@ class ListenerTests(RealRunHere):
         own = self.index_jobs()
         own.machine = own.machine._replace(own_files=True)
         self.assertFalse(own._folder_is_away())
-        self.assertTrue(self.files.is_dir())
 
     def test_a_folder_that_goes_during_an_index_job_gives_it_back_and_ordinary_jobs_go_on(self):
         self.ordinary = [{"run_id": "run_%d" % at} for at in range(3)]
@@ -536,6 +535,67 @@ class ListenerTests(RealRunHere):
         self.assertEqual((self.hub.status, self.order.count("ordinary ran"), self.files.exists(), self.asked), ("queued", 3, False, []), self.said)
         self.assertTrue([line for line in self.said if line.startswith("gave job ") and index.FOLDER_GONE in line])
         self.assertTrue([line for line in self.said if line.startswith(index_queue.NONE_TAKEN + "the folder for models is not there")])
+
+    def test_runners_own_folder_is_made_by_the_first_job_and_not_before(self):
+        self.files, (model, content) = self.work / "deep" / "own", (self.linked(), b"GGUF, a file that a job names")
+
+        def own():
+            made = self.index_jobs()
+            made.machine = made.machine._replace(own_files=True)
+            return made
+        for answer in ((403, {}), (200, {"job": None})):  # an account without index jobs, and one with nothing queued
+            made = own()
+            made.queue.call = lambda path, payload, answer=answer: answer
+            self.assertEqual(self.listen(made), "stopped")
+            self.assertFalse(self.files.parent.exists())
+
+        def fetched(named, files, say):
+            self.assertTrue((files / ".fetch.lock").is_file())
+            (files / "m.gguf").write_bytes(content)
+            return str(files / "m.gguf"), model["sha256"]
+        with mock.patch.object(index, "model_file", fetched):
+            self.assertEqual(self.listen(own(), max_jobs=1)["completed_jobs"], 1, self.said)
+        self.assertTrue((self.files / "m.gguf").is_file())
+
+    def test_that_the_hub_gives_them_is_said_at_its_first_answer_and_not_before(self):
+        order = []
+        for answer, words in (((200, {"job": None}), [index_queue.TAKEN]), ((403, {}), [index_queue.NONE_TAKEN + "the Hub does not give them to this account or machine (HTTP 403). Ordinary jobs go on"])):
+            made = self.index_jobs()
+            made.queue.call = lambda path, payload, answer=answer: order.append("asked") or answer
+            made.say = lambda line: order.append(line)
+            del order[:]
+            self.assertEqual(self.listen(made), "stopped")
+            self.assertEqual([one for one in order[order.index("asked"):] if one != "asked"], words)
+            self.assertNotIn(index_queue.TAKEN, order[:order.index("asked")])
+        made.queue.call, made.next_look = lambda path, payload: (200, {"job": None}), 0.0  # it does now
+        self.listen(made)
+        self.assertEqual((order[-1], order.count(index_queue.TAKEN)), (index_queue.TAKEN_AGAIN, 0))
+
+    def test_a_lost_folder_is_said_with_the_job_and_not_only_at_the_next_look(self):
+        def prepare(panels, say, cache=None, python=None):
+            self.files.rename(self.work / "taken out")
+            return {}
+        made = self.index_jobs()
+        with mock.patch.object(index, "prepare", prepare), mock.patch.object(index_queue, "WAIT_SECONDS", 1000.0):
+            self.assertEqual(self.listen(made), "stopped")
+        gave = next(at for at, line in enumerate(self.said) if line.startswith("gave job "))
+        self.assertEqual(self.said[gave + 1], index_queue.FOLDER_AWAY % self.files)
+        (self.work / "taken out").rename(self.files)
+        made.next_look = 0.0
+        self.assertEqual(self.listen(made, max_jobs=1)["completed_jobs"], 1)
+        self.assertIn(index_queue.TAKEN_AGAIN, self.said[gave:])
+
+    def test_a_stop_ends_with_one_line_and_a_fault_is_still_shown(self):
+        line = ["--api-url", API, "--execution-mode", "local_native", "--worker-id", "w", "--api-token", TOKEN]
+        with mock.patch.object(cli, "prepare_native_listener_runtime"):
+            for command in ("start", "worker"):
+                with mock.patch.object(cli, "run_worker_loop", side_effect=KeyboardInterrupt), contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.assertEqual(cli.main([command, *line]), 130)
+                self.assertEqual(said.getvalue(), "Runner stopped, as it was asked to.\n")
+                with mock.patch.object(cli, "run_worker_loop", side_effect=ZeroDivisionError), self.assertRaises(ZeroDivisionError):
+                    cli.main([command, *line])
+        with mock.patch.object(cli.public_harness, "command", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            cli.main(["public-benchmark", "prepare"])
 
     def test_ctrl_c_gives_the_index_job_back_and_ends_the_listener(self):
         self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))

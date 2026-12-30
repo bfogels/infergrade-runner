@@ -119,6 +119,12 @@ test("the page says what is missing, and has no switch", () => {
   assert.doesNotMatch(renderIndexJobs({ state: status({ folder: { ...folder, path: "/Volumes/<img src=x>" } }), error: "<b>" }), /<img|<b>/);
 });
 
+test("a folder that went away during a run is said together with what became of the run", () => {
+  const last = "The folder for models went away during the last run, so the run went back to the queue.";
+  for (const state of ["drive_missing", "folder_missing", "folder_away"]) assert.ok(indexLines(status({ state, last })).includes(last), state);
+  assert.match(card(status({ state: "folder_away", last })), /went back to the queue/);
+});
+
 test("where the index cannot run the card says so in one line", () => {
   const none = renderIndexJobs({ state: status({ supported: false, taken: false, state: "not_listening" }) });
   assert.match(none, /cannot run the capability index/);
@@ -140,6 +146,8 @@ test("Home tells once what these runs do, and then shows a run and what waits fo
   }
   for (const state of [undefined, null, status(), status({ state: "next_start" }), status({ state: "not_listening", taken: false })]) assert.equal(card(state), "");
   assert.equal(card(status({ state: "not_listening", taken: false }), false), "");
+  // Before the Hub has answered nobody knows whether this account has them, so nothing is told.
+  assert.equal(card(status({ state: "asking" }), false), "");
   assert.match(card(held), /On hold/);
   assert.match(card(status({ state: "running", job })), /31 of 50 questions answered/);
   assert.match(card(status({ state: "drive_missing" })), /data-index-settings/);
@@ -166,7 +174,7 @@ test("the page and the native side agree on states and commands", () => {
   const native = read("../src-tauri/src/index_jobs.rs"), app = read("../src-tauri/src/lib.rs"), page = read("./indexJobs.js"), views = read("./settingViews.js");
   const words = native.slice(native.indexOf("fn state_word"), native.indexOf("fn status(&self"));
   const states = new Set([...words.matchAll(/"([a-z_]+)"/g)].map(([, state]) => state));
-  assert.equal(states.size, 15);
+  assert.equal(states.size, 16);
   for (const state of states) {
     assert.ok(page.includes(`"${state}"`), state);
     if (!["hold", "running"].includes(state)) assert.ok(views.includes(`  ${state}: "`), state);

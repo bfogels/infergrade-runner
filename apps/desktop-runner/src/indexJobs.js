@@ -10,7 +10,7 @@ const LOOK_EVERY = 5000;
 const TOLD_KEY = "infergrade.runner.index-runs-told";
 const told = () => window.localStorage.getItem(TOLD_KEY) === "yes";
 const UNCONFIRMED = "Could not confirm capability index jobs. Try again.";
-const STATES = new Set(["not_listening", "next_start", "waiting", "running", "stopping", "hold", "clearing", "drive_missing", "folder_missing",
+const STATES = new Set(["not_listening", "next_start", "asking", "waiting", "running", "stopping", "hold", "clearing", "drive_missing", "folder_missing",
   "folder_away", "not_paired", "not_given", "no_python", "no_build", "not_taken"]);
 
 export function indexJobsState(value) {

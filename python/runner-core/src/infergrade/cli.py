@@ -864,8 +864,22 @@ def _native_runtime_error(exc: NativeRuntimeCommandError) -> int:
     return 1
 
 
+LISTENS = ("start", "worker")  # these go on until somebody stops them
+
+
 def main(argv: Optional[list] = None) -> int:
     """Run the InferGrade CLI."""
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        given = list(argv) if argv is not None else sys.argv[1:]
+        if next((word for word in given if not word.startswith("-")), None) not in LISTENS:
+            raise
+        print("Runner stopped, as it was asked to.", file=sys.stderr, flush=True)  # the ordinary end of a listener, and no fault
+        return 130
+
+
+def _main(argv: Optional[list] = None) -> int:
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
     parser = build_parser(show_advanced="--all" in raw_argv)
     args = parser.parse_args(argv)

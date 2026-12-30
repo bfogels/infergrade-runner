@@ -15,6 +15,7 @@ incremental changes only — see the git history.
   A folder for models that you name with `--files`, also of `capability-index run` and the experimental worker, has to be there and is never made. If it goes away or is replaced while a run downloads, the run stops and writes nothing in its place.
 - **The desktop app takes capability index runs while it listens.** Settings shows the folder for models with its free room, what runs and how far, a drive that is missing, and what to do when a program that a model wrote
   may still be running. Home says once what these runs do.
+- **Stopping a listener prints one line** in place of a Python traceback, and ends with status 130. Runner's own folder for index models is made by the first index job and not before.
 
 - **LiveCodeBench is graded in Linux's own sandbox on Linux 5.13 to 5.18,** which is Ubuntu 22.04 with the kernel it ships. Those kernels have Landlock version 1, which lets a sandboxed
   process move no file into another folder, and the benchmark tool moves its settings that way before each problem. So every problem ended there with `grading_failed`, after the
