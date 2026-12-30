@@ -7,11 +7,23 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **A worker offers only released definitions of the capability index to the Hub,** which is v0.2, and a draft where one is named with `--offer-draft`. A job that names an earlier candidate fails with that reason.
+  By hand, `--index` still takes the last candidate, and its finished runs are read as before.
+
+## 0.4.4
+
+- **Before updating**, finish any benchmark you need to continue with the same Runner and server. Keep the original folder
+  for your records. Use a new folder for a new v0.2 run.
+- **Model links and diagnostics.** Ordinary model downloads now strip credentials, queries and fragments from saved
+  addresses and protect download errors that could repeat them. Use public links. Keep older reports made with private
+  links out of uploads and sharing. Updating does not rewrite those files or remove earlier uploads.
+- **Linux desktop.** Updated the D-Bus libraries used by notifications and single-instance handling.
+
 - **Capability index v0.2 is the default of `capability-index` and of the experimental worker.** Its tiers are Standard (160 questions) and Complete (416), typed after
   `--tier-name`. A model is asked at the highest reasoning effort that its maker documents, and `--thinking off` is a way of asking of its own. Runs at different levels are never pooled, and replies that the
   limit cut off are counted beside every score. Every single-reply question is asked once with a reply limit of 32,768 tokens, on every machine, so runs of one model are one setup whatever the memory held that day and
   with or without `--one-queue`. A line that says `--tier standard` and names no index is refused with what to type. `--index capability-index-v1.0-candidate.16` asks the last
-  candidate by hand as before. A worker offers v0.2 alone, and a job that names a candidate fails with that reason.
+  candidate as before, and jobs that name it run as before. A worker offers both.
 - **The capability index's llama.cpp build, b13714, has servers for Linux on x86_64,** with an NVIDIA card and without, beside the one for Apple Silicon. So a worker there offers the index. A machine for which the build has no server
   still offers none and says why.
 - **An index report shows how its run was asked.** Its setup has the context of each benchmark, the types of the KV cache, the server build beside the one that Runner pins, where and how it sampled,
@@ -49,8 +61,10 @@ incremental changes only — see the git history.
   comparison used that count. The report also says whether the number at once was measured by this run or kept from before it, and when.
 - **`capability-index plan` says what holds on this machine.** Its hours are at a speed and it says whose, this model's own on this machine where a run beside it measured it, and they are no longer called the most.
   It names the number at once that `run` would take from a kept measurement, and only the downloads that are still missing (`--files` as for `run`).
-- **Index results are public once the Hub's public index is open, and Runner says so.** Until then only the account that sent them can see them. `capability-index deliver` says it before anything is sent and waits for a yes (`--yes` for scripts), and a worker that offers
-  the index says it when it starts, or at the latest before it sends an index report. A run that is not delivered sends nothing.
+- **Check visibility before sending a result.** When the Hub's public index is enabled, eligible new v0.2 jobs and
+  deliveries are public by default. Earlier private jobs stay private unless the owner publishes them.
+  `capability-index deliver` asks for confirmation (`--yes` for scripts). An experimental worker sends completed
+  index results automatically. Running a local benchmark by hand does not deliver it.
 - **Capability index on Apple Silicon.** A run now asks as many questions at once as the Mac's free memory holds, at most
   16, where it asked one at a time. It counts only memory that no program needs, keeps an eighth of the Mac's memory
   (at least 2 GiB) for everything else, and says in the report what decided the number. `--slots` still sets it by hand.
