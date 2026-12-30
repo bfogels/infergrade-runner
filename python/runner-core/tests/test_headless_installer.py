@@ -11,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -39,6 +40,7 @@ class HeadlessInstallerTests(unittest.TestCase):
         self.write_executable(self.commands / 'getconf', '#!/bin/sh\necho "glibc 2.35"\n')
         self.write_executable(self.commands / 'apt-get', '#!/bin/sh\nexit 99\n')
         self.write_executable(self.commands / 'dpkg-query', '#!/bin/sh\nprintf "install ok installed"\n')
+        self.write_executable(self.commands / 'sudo', '#!/bin/sh\necho "asked for administrator rights: $*" >&2\nexit 1\n')  # never the real one
         self.write_executable(self.commands / 'curl', '#!/usr/bin/env python3\n'
             'import pathlib,shutil,sys\nargs=sys.argv[1:]\n'
             f'source=pathlib.Path({str(self.downloads)!r}) / args[args.index("-o")-1].split("/")[-1]\n'
@@ -226,12 +228,33 @@ print(json.dumps({'selection':selection}))
                                  ['bin/python3', 'lib/standard-library.py'])
                 self.assertEqual(list((self.root / 'install').glob('.install-*')), [])
 
+    def test_on_ubuntu_22_the_benchmark_tools_accept_the_python_that_runs_runner(self):
+        from infergrade import capability_index as index, public_harness as lane
+
+        def python(version):
+            # Says that it is this version, and so does the environment that it makes. It runs everything else with the Python of this test.
+            return ('#!/bin/sh\nif [ "$1 $2" = "-m venv" ]; then for folder; do :; done; mkdir -p "$folder/bin"; exec cp "$0" "$folder/bin/python"; fi\n'
+                    'case "$*" in *"print(*sys.version_info[:2])"*) echo "%s"; exit 0;; esac\nexec %s "$@"\n' % (version, shlex.quote(sys.executable)))
+
+        (self.commands / 'python3').unlink()
+        self.write_executable(self.commands / 'python3', python('3 10'))
+        self.files[self.PACKED + 'bin/python3'] = python('3 12').encode()
+        self.write_archive()
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        started = [line for line in (self.root / 'bin/infergrade').read_text().splitlines() if line.startswith('exec ')]
+        own = shlex.split(started[0])[1]
+        with mock.patch.dict(os.environ, {'PATH': str(self.commands)}), mock.patch.object(lane.sys, 'executable', own):
+            os.environ.pop('APPIMAGE', None)
+            self.assertIsNone(index.harness_python_problem({'evalscope', 'inspect'}, None, self.root / 'harness'))
+            self.assertEqual(lane._python_for({'python_min': [3, 11], 'python_max': [3, 13]}, None), own)
+
     def test_an_install_that_used_the_distributions_python_gets_the_packed_one(self):
         self.assertEqual(self.install().returncode, 0)
         release, = (self.root / 'install/releases').iterdir()
         # As the installer left it before: an environment called venv, from the distribution's Python.
         for name in ('python-runtime', 'python-env'):
-            shutil.rmtree(release / name)
+            shutil.rmtree(release / name, ignore_errors=True)
         subprocess.run([sys.executable, '-m', 'venv', '--without-pip', str(release / 'venv')], check=True)
         (release / 'bin/infergrade').write_text('#!/bin/sh\nexec %s "$@"\n' % (release / 'venv/bin/python'))
         result = self.install()

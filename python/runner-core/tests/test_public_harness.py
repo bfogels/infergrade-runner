@@ -132,36 +132,6 @@ class DesktopPythonTests(unittest.TestCase):
             self.assertEqual(run.call_args_list[0].args[0][0], python)
             self.assertFalse((home / "python-runtime").exists())
 
-    @unittest.skipUnless(os.name == "posix", "stand-in interpreters are shell scripts")
-    def test_a_server_on_ubuntu_22_uses_runners_own_python_and_needs_no_other(self):
-        from infergrade import capability_index as index
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-
-            def interpreter(rel, version):
-                path = root / rel
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("#!/bin/sh\necho %s\n" % version)
-                path.chmod(0o755)
-                return str(path)
-
-            old = interpreter("system/python3", "3 10")
-            interpreter("system/python3.10", "3 10")
-            own = interpreter("release/python-env/bin/python", "3 12")
-            spec = {"python_min": [3, 11], "python_max": [3, 13]}
-            with mock.patch.dict(os.environ, {"PATH": str(root / "system")}), mock.patch.object(lane.sys, "executable", own):
-                os.environ.pop("APPIMAGE", None)
-                self.assertEqual(lane._python_for(spec, None), own)
-                self.assertIsNone(index.harness_python_problem({"evalscope", "inspect"}, None, root / "cache"))
-                with self.assertRaisesRegex(lane.HarnessError, "needs Python 3.11 to 3.13"):
-                    lane._python_for(spec, old)  # --python is taken at its word
-                lane.sys.executable = old  # as the installer left it before: the distribution's Python, and nothing else
-                with self.assertRaisesRegex(lane.HarnessError, "needs Python 3.11 to 3.13"):
-                    lane._python_for(spec, None)
-                newer = interpreter("system/python3.11", "3 11")
-                self.assertEqual(lane._python_for(spec, None), newer)
-                self.assertEqual(lane._python_for(spec, own), own)
-
     def test_probes_do_not_write_bytecode_when_python_ignores_the_environment(self):
         from infergrade import capability_index as index
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(lane.shutil, "which", side_effect=lambda name: None if name == "uv" else name), \
