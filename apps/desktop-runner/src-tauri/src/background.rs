@@ -10,6 +10,11 @@ use tauri::{AppHandle, Emitter, Manager};
 /// How long an end that cannot be refused waits for what still works: a logout must not hang. A choice, not a measurement.
 const LAST_WAIT: Duration = Duration::from_secs(20);
 const LAST_LOOK: Duration = Duration::from_millis(50);
+/// When that wait is over. It is one wait, also where the end is asked for twice.
+static LAST_CALL: OnceLock<Instant> = OnceLock::new();
+/// How long the window's thread has to end the app in its own way after that.
+#[cfg(unix)]
+const LAST_WORD: Duration = Duration::from_secs(3);
 
 #[derive(Debug, PartialEq)]
 enum CloseAction {
@@ -182,6 +187,16 @@ fn stop_workers(
         std::thread::sleep(LAST_LOOK);
     }
 }
+fn stop_all_work() {
+    let until = *LAST_CALL.get_or_init(|| Instant::now() + LAST_WAIT);
+    infergrade_runner_engine::end_native_runs();
+    stop_workers(
+        lifecycle(),
+        crate::private_benchmark::interrupt,
+        infergrade_runner_engine::native_run_active,
+        until.saturating_duration_since(Instant::now()),
+    );
+}
 /// `kill`, and the end of a session on Linux. Without this the app would be gone at once, and the listener would go on without it.
 #[cfg(unix)]
 fn end_when_told(app: AppHandle) {
@@ -194,7 +209,12 @@ fn end_when_told(app: AppHandle) {
         if let Ok(mut state) = lifecycle().lock() {
             state.ordered = true;
         }
+        // The window's thread can be held up, as by a question of the Keychain, so this does not wait for it: neither with the
+        // work nor with the end.
+        let _ = tauri::async_runtime::spawn_blocking(stop_all_work).await;
         app.exit(128 + libc::SIGTERM);
+        tokio::time::sleep(LAST_WORD).await;
+        std::process::exit(128 + libc::SIGTERM);
     });
 }
 pub(crate) struct MaintenanceGuard;
@@ -420,13 +440,7 @@ pub(crate) fn run_event(app: &AppHandle, event: tauri::RunEvent) {
         }
         // Nothing works any more after an exit that was asked for. The Dock's Quit and a logout ask nobody.
         tauri::RunEvent::Exit => {
-            infergrade_runner_engine::end_native_runs();
-            stop_workers(
-                lifecycle(),
-                crate::private_benchmark::interrupt,
-                infergrade_runner_engine::native_run_active,
-                LAST_WAIT,
-            );
+            stop_all_work();
         }
         _ => {}
     }
