@@ -2107,6 +2107,53 @@ def _server_evidence(log: Path, start: int = 0, end: Optional[int] = None) -> Di
             "samplers": [dict(sampler) for sampler in sorted(samplers, key=repr)]}
 
 
+ASKED_AGAIN = "asked_again_at_the_time_limit"  # in an attempt's `server_logged`, only where it is not 0
+_CLOCK = re.compile(rb"(\d+)\.(\d\d)\.(\d{3})\.(\d{3}) ")  # how llama-server begins a line: minutes, seconds, thousandths, millionths since its start
+_LAUNCHED = re.compile(rb"slot launch_slot_: id +\d+ \| task (\d+) \| processing task")
+_CANCELLED, _ABOUT_A_TASK = re.compile(rb"stop: cancel task, id_task = (\d+)"), re.compile(rb"slot +[^|\n]*\| task (\d+) \|")
+# A harness counts from when it sends a request, and the server from when it gives it a place, a moment later. So a little less than the whole limit is enough.
+_NEARLY = 0.97
+
+
+def asked_again(log: Path, limit_seconds: float, start: int = 0) -> int:
+    """How many requests the harness gave up at the request time limit, to ask the same question again, by llama-server's own log from `start` on.
+
+    The server writes "cancel task" for every request whose client went away, also when a run is stopped or killed. So that line alone counts for nothing. A request
+    counts where the log also shows that it had run for the whole limit, by the server's clock, and that the server went on with other work afterwards. The harnesses
+    ask again after such a timeout (EvalScope by its client, Inspect by --max-retries), and their own logs are no better evidence: Inspect's says nothing of it at the
+    level that we ask for, and the client's "Retrying request" does not say why. Too few are counted where the log cannot show it: a request that waited in the server
+    before it got a place, and in one queue with other benchmarks, where a benchmark's part of the log leaves out what was not answered."""
+    if not log.is_file():
+        return 0
+    began: Dict[bytes, float] = {}
+    count, late = 0, set()  # `late`: given up at the limit, and nothing seen after it yet
+    with log.open("rb") as lines:
+        lines.seek(start)
+        for line in lines:
+            if b"load_model: loading model" in line:  # another start of the server: its clock and its tasks begin again
+                began, late = {}, set()
+                continue
+            clock, launched, cancelled = _CLOCK.match(line), _LAUNCHED.search(line), _CANCELLED.search(line)
+            now = int(clock.group(1)) * 60 + int(clock.group(2)) + int(clock.group(3)) / 1000 if clock else None
+            if launched and now is not None:
+                began[launched.group(1)] = now
+            elif cancelled:
+                since = began.pop(cancelled.group(1), None)
+                if since is not None and now is not None and now - since >= _NEARLY * limit_seconds:
+                    late.add(cancelled.group(1))
+                continue
+            about = _ABOUT_A_TASK.search(line) if late else None
+            if about and about.group(1) not in late:
+                count, late = count + len(late), set()
+    return count
+
+
+def _server_logged(request: Mapping[str, Any], log: Path, start: int) -> Dict[str, Any]:
+    """An attempt's `server_logged`. One without a request that was asked again keeps its exact fields."""
+    again = asked_again(log, request["limits"]["request_timeout_seconds"], start)
+    return {**_without_lengths(_server_evidence(log, start)), **({ASKED_AGAIN: again} if again else {})}
+
+
 def _active_samplers(settings: Mapping[str, float]) -> Set[str]:
     """Names, as llama-server logs them, of the samplers these settings switch on."""
     on = {"top-k": settings["top_k"] > 0, "top-p": settings["top_p"] < 1, "min-p": settings["min_p"] > 0,
@@ -2293,7 +2340,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 offset = attempt.get("server_log_start")
                 if attempt is not attempts[-1] or type(offset) is not int or not 0 <= offset <= log_start or (attempt.get("asked") and not server_log.is_file()):
                     raise HarnessError("cannot recover the killed attempt's server log")
-                attempt["server_logged"] = _without_lengths(_server_evidence(server_log, offset))
+                attempt["server_logged"] = _server_logged(request, server_log, offset)
                 if attempt.get(card_sampling.FIELD):
                     attempt[card_sampling.FIELD].update(card_sampling.read(server_log.read_bytes()[offset:] if server_log.is_file() else b""))
             attempt["outcome"] = "killed"
@@ -2533,7 +2580,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         if lent:
             lent.write_log()
         attempt.update(outcome=reason or "failed", wall_seconds=round(time.monotonic() - started, 3), server=seen,
-                       server_logged=_without_lengths(_server_evidence(server_log, log_start)) if managed else None, machine_peak=peak, machine_after=machine_sample())
+                       server_logged=_server_logged(request, server_log, log_start) if managed else None, machine_peak=peak, machine_after=machine_sample())
         if on_card:
             attempt[card_sampling.FIELD].update(card_sampling.read(server_log.read_bytes()[log_start:] if server_log.is_file() else b""))
         if container:

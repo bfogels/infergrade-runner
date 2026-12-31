@@ -132,7 +132,7 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # index's own, which is the one it is read with; the setup's `definition`, where that is recorded; the index's `regrade_once_differed`; a row's
 # `items_sha256`, `scoring_version`, `lane_sha256` and `model_sha256`, `disputed` where its grades are in doubt, `sandbox` for SciCode too, and `sampling`
 # for agent tasks too. `earlier_regrade_differed_on` can stand on any benchmark's row, is null where the number is not known, and such a row is
-# not verified (`regrade_once_differed`). Another reason is `model_not_recorded`. `sampling.counts_as` says with which runs a
+# not verified (`regrade_once_differed`). Other reasons are `model_not_recorded` and `request_timeout_retry`. `sampling.counts_as` says with which runs a
 # row's sampling is matched, and is part of what makes two runs the same setup: `as_the_processor`, `card_sampler_not_plain`, or null for none.
 # Added with capability-index-v1.0-candidate.13, as new fields: a row's `reply_limits_count_as`, the last reply limit in tokens, by which runs are
 # matched, beside the real `reply_limits_asked`. In a comparison's file each run has its own `index` and `scores`, a benchmark is left out only
@@ -3015,6 +3015,9 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     for row in rows:
         if row["note"]:
             notes[row["note"]] = notes.get(row["note"], 0) + 1
+    again = sum((attempt.get("server_logged") or {}).get(lane.ASKED_AGAIN, 0) for attempt in report["attempts"])
+    if again:
+        notes[ASKED_AGAIN] = again
     result.update(
         state=report["state"], answered=len(rows), reply_limit=limit, reply_ceiling=ceiling,
         reply_limits_asked=batches.limits_path(identity),  # null where the lane asked again and its record does not say with which limits
@@ -3203,8 +3206,8 @@ def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
     """Why a measured score is not verified: each reason as a word for a program and a sentence for a reader. Empty: it is verified.
 
     Measured means that the harness graded the replies and the lane reported a score. Verified is more: an offline regrade
-    of exactly this report's saved answers gave the same grades (`component_result` reads it) and none before it gave others, and no answer is known to
-    hold thinking text, which the harness grades as part of the answer. A benchmark without an offline regrade is measured
+    of exactly this report's saved answers gave the same grades (`component_result` reads it) and none before it gave others, no answer is known to
+    hold thinking text, which the harness grades as part of the answer, and no question is known to have been asked again because its request ran out of time. A benchmark without an offline regrade is measured
     and never verified. Whether a score is counted in the index is another question, answered in `component_result`.
     """
     regrade, found = one.get("regrade"), []
@@ -3226,6 +3229,8 @@ def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
         found.append((ONCE_DIFFERED, once_differed_words(one)))
     if one.get("thinking_in_answers"):
         found.append(("thinking_in_answers", thinking_words(one)))
+    if (one.get("harness_notes") or {}).get(ASKED_AGAIN):  # only where the lane saw the request run into the limit (`asked_again`), never for a cancelled one alone
+        found.append((TIMEOUT_RETRY, TIMEOUT_RETRY_WORDS))
     return [{"reason": reason, "words": words} for reason, words in found]
 
 
@@ -3240,6 +3245,17 @@ def not_verified_words(entries: Iterable[Mapping[str, Any]]) -> str:
 def cut_off_at(one: Mapping[str, Any]) -> str:
     """The reply limit that a row's `cut_off` is about, in tokens: the last one. `reply_limit` is the first, and what ran out there was asked again."""
     return format(one.get("reply_ceiling") or one["reply_limit"], ",")
+
+
+ASKED_AGAIN = "requests that reached the request time limit and were asked again"  # in `harness_notes`, with their number
+
+
+TIMEOUT_RETRY, TIMEOUT_RETRY_WORDS = "request_timeout_retry", "a question was asked again after its request reached the time limit"  # in `not_verified`. The number is in a remark
+
+
+def asked_again_words(count: int) -> str:
+    """A number and fixed words: it leaves the machine as one of the remarks."""
+    return "%d request%s reached the request time limit and %s asked again" % (count, *(("", "was") if count == 1 else ("s", "were")))
 
 
 def remarks(one: Mapping[str, Any]) -> List[str]:
@@ -3277,6 +3293,8 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("%s, so the score rests on the run's own grading alone" % next(why["words"] for why in unverified(one) if why["reason"].startswith("regrade")))
     if "earlier_regrade_differed_on" in one:
         said.append(once_differed_words(one))
+    if one["harness_notes"].get(ASKED_AGAIN):
+        said.append(asked_again_words(one["harness_notes"][ASKED_AGAIN]))
     if one.get("error") is None:
         said.append("NOT COUNTED: one %s alone is too little for an error, so it cannot enter the index" % unit_of(one["component"]))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):

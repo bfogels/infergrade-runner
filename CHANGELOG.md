@@ -11,6 +11,9 @@ incremental changes only — see the git history.
   measurement. A measurement that fails is made once more, then the completed rounds decide, or it is one at a time: never the most that memory holds. `plan` warns about a `--slots` number that
   does not fit in memory, or that the kept speeds say is too high for the time of one reply. On NVIDIA cards the number is chosen as before, and the report says that time was not checked.
 
+- **An index report says when questions were asked again after an hour.** Where the server's log shows that requests ran into the time limit, the benchmark's remarks have their number, and its score is
+  not verified (`request_timeout_retry`). The score, its interval and every count stay as they are. Requests that end because a run is stopped are not counted.
+
 - **The contract bundle carries a settings rule and its test vectors** (contract 0.3.44). Experimental, and no run uses it. `settings_rule` v1 reads the sampler and the level of reasoning for a model file
   from what its maker publishes: `generation_config.json`, the file's own header and the chat templates, each as a document at a pinned commit. It contacts no host and renders no template. A source that says
   something wrong is invalid and ends the rule, and levels count only where the maker's template holds the effort selector to one set of words and the file's own header template says the same.

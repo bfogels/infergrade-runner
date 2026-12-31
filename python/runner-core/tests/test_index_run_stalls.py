@@ -6,6 +6,7 @@ to end within that time, the same questions are asked over and over. No model ru
 import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import time
@@ -14,8 +15,10 @@ from unittest import mock
 
 from infergrade import capability_index as index
 from infergrade import capability_index_at_once as at_once
+from infergrade import capability_index_job as index_job
 from infergrade import public_harness as lane
 from own_harness_cache import use_own_harness_cache
+import test_capability_index as made
 import test_public_harness as harness_tests
 
 REPLY = 32768  # the reply limit of index v0.2
@@ -248,7 +251,10 @@ class AskedAgainTests(harness_tests.RunTests):
     locals().update({name: None for name in dir(harness_tests.RunTests) if name.startswith("test_")})
 
     # The line that llama-server writes when a client hangs up. It writes no "eval time" for such a reply, so counting those does not find it.
-    HANGS_UP = '    def log_start(self, body, slot=0, task=0):\n        print("0.24.586.320 W srv          stop: cancel task, id_task = 990", flush=True)\n'
+    LINE = '        print("%s", flush=True)\n'
+    CANCELLED = LINE % "0.54.586.320 W srv          stop: cancel task, id_task = 990"
+    # Before it the request's start, by the server's clock as long ago as the stand-in's requests may take.
+    HANGS_UP = LINE % "0.24.586.320 I slot launch_slot_: id  0 | task 990 | processing task, is_child = 0" + CANCELLED
 
     def said(self, folder, hung_up):
         """What the report says about its attempt and its items, without clocks, machine readings and digests."""
@@ -259,19 +265,157 @@ class AskedAgainTests(harness_tests.RunTests):
             binary = Path(request["server"]["binary"])
             text = binary.read_text()
             self.assertEqual(text.count("    def log_start(self, body, slot=0, task=0):\n"), 1)
-            binary.write_text(text.replace("    def log_start(self, body, slot=0, task=0):\n", self.HANGS_UP))
+            binary.write_text(text.replace("    def log_start(self, body, slot=0, task=0):\n", "    def log_start(self, body, slot=0, task=0):\n" + hung_up))
             request["server"]["binary_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
         self.out = work / "out"
         report = self.run_lane(request)
-        self.assertEqual("cancel task" in (self.out / "private/server.log").read_text(), hung_up)
+        self.assertEqual("cancel task" in (self.out / "private/server.log").read_text(), bool(hung_up))
         attempt, = report["attempts"]
         return (report["state"], {key: value for key, value in attempt.items() if key not in ("started_unix", "wall_seconds", "machine_before", "machine_after", "machine_peak", "server")},
                 [{key: value for key, value in item.items() if key != "seconds"} for item in report["items"]])
 
     def test_a_report_says_that_requests_were_given_up_while_the_server_wrote(self):
-        clean, again = self.said("clean", False), self.said("again", True)
+        clean, again = self.said("clean", None), self.said("again", self.HANGS_UP)
         self.assertEqual((clean[0], again[0]), ("complete", "complete"))
         self.assertNotEqual(clean, again, "the server's log has requests that were cancelled, and the report reads like that of a run without any")
+        # Nothing else of the report is another one: no score, no count of questions, attempts or replies.
+        self.assertEqual(again[1]["server_logged"].pop(lane.ASKED_AGAIN), 4)
+        self.assertEqual(json.dumps(clean, sort_keys=True), json.dumps(again, sort_keys=True))
+
+    def test_a_cancelled_request_alone_is_no_retry(self):
+        self.assertEqual(self.said("clean", None), self.said("cancelled", self.CANCELLED))
+
+
+class ServerLogTests(unittest.TestCase):
+    """Lines in the form that llama-server b13368 and b13714 write, of made-up requests."""
+    LIMIT = 3600
+    LOADS = "0.01.298.254 I srv    load_model: loading model '/m.gguf'\n"
+    EXIT = "%s I srv    operator(): operator(): cleaning up before exit...\n"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.log = Path(temporary.name) / "server.log"
+
+    @staticmethod
+    def starts(minute, task, slot=0):
+        return "%d.00.000.000 I slot launch_slot_: id %2d | task %d | processing task, is_child = 0\n" % (minute, slot, task)
+
+    @staticmethod
+    def cancels(minute, task, second=0):
+        return "%d.%02d.317.346 W srv          stop: cancel task, id_task = %d\n" % (minute, second, task)
+
+    @staticmethod
+    def writes(minute, task, slot=0):
+        return "%d.30.182.137 I slot print_timing: id %2d | task %d | n_gen =    257, tg =  42.51 t/s, tg_3s =  42.52 t/s\n" % (minute, slot, task)
+
+    def count(self, *lines, start=0):
+        self.log.write_text("".join(lines))
+        return lane.asked_again(self.log, self.LIMIT, start)
+
+    def test_requests_given_up_at_the_limit_are_counted(self):
+        self.assertEqual(self.count(self.LOADS, self.starts(2, 7), self.starts(62, 9, 1), self.cancels(62, 7), self.writes(62, 9, 1)), 1)  # the new one can start first
+        self.assertEqual(self.count(self.LOADS, self.starts(2, 7), self.starts(2, 8, 1), self.cancels(62, 7), self.cancels(62, 8), self.starts(62, 9), self.starts(62, 10, 1),
+                                    self.cancels(122, 9), self.starts(122, 11), self.writes(122, 11)), 3)
+
+    def test_a_run_that_is_stopped_or_killed_has_none(self):
+        """The no-retry control. As in saved logs of runs that were stopped: every open request is cancelled within a moment, and the server ends."""
+        open_ones = [self.LOADS, self.starts(20, 7), self.starts(35, 8, 1), self.starts(59, 9, 2), self.writes(59, 9, 2)]
+        stop = [self.cancels(61, 7), self.cancels(61, 8), self.cancels(61, 9)]
+        self.assertEqual(self.count(*open_ones, *stop, self.EXIT % "61.00.320.499"), 0)
+        # Killed and continued in the same log: the server's clock and its tasks begin again.
+        self.assertEqual(self.count(*open_ones, *stop, self.EXIT % "61.00.320.499", self.LOADS, self.starts(1, 7), self.writes(2, 7), self.cancels(3, 9), self.writes(4, 7)), 0)
+        self.assertEqual(self.count(*open_ones, self.LOADS, self.cancels(119, 8), self.starts(119, 12), self.writes(119, 12)), 0)
+        # Also where a request happens to be as old as the limit at the stop: nothing is asked after it.
+        self.assertEqual(self.count(self.LOADS, self.starts(1, 7), self.cancels(61, 7), self.EXIT % "61.00.320.499", self.LOADS, self.starts(1, 1), self.writes(1, 1)), 0)
+
+    def test_a_cancel_line_alone_proves_nothing(self):
+        self.assertEqual(self.count(self.LOADS, self.cancels(62, 7), self.starts(62, 8), self.writes(62, 8)), 0)  # it never got a place
+        self.assertEqual(self.count(self.LOADS, self.starts(2, 7), self.cancels(30, 7), self.starts(30, 8), self.writes(30, 8)), 0)  # long before the limit
+        self.assertEqual(self.count(), 0)
+
+    def test_each_attempt_has_its_own_part(self):
+        first = self.LOADS + self.starts(2, 7) + self.cancels(62, 7) + self.starts(62, 8) + self.writes(62, 8)
+        self.assertEqual(self.count(first, self.LOADS, self.starts(1, 7), start=len(first)), 0)
+
+
+class WhatLeavesTheMachineTests(unittest.TestCase):
+    """Runner's own filter for a report that is sent, on every sentence that these faults added."""
+
+    def sent(self, report, users=("fast", "time", "one", "speed")):
+        return index_job.without_local_folders(report, [Path("/Users/somebody/runs")], users)
+
+    def rows(self, log=None, count=0, attempts=1):
+        """The rows of a whole tier, each verified by itself. GPQA Diamond's attempts say what the lane makes of this server log, or this count."""
+        tier, panels = next(iter(index.TIERS.items()))
+        found = []
+        with tempfile.TemporaryDirectory() as folder:
+            if log is not None:
+                (Path(folder) / "server.log").write_text(log)
+                count = lane.asked_again(Path(folder) / "server.log", index.REQUEST_SECONDS)
+            for component, panel in panels.items():
+                report = made.report_of(component, panel)
+                if component == "gpqa_diamond":
+                    last, = report["attempts"]
+                    last["server_logged"] = {"generations": 50, **({lane.ASKED_AGAIN: count} if count else {})}
+                    report["attempts"] = [{"outcome": "interrupted", "wall_seconds": 0.0, "server_logged": {"generations": 20}}] * (attempts - 1) + [last]
+                for number, attempt in enumerate(report["attempts"]):
+                    attempt["started_unix"] = 1766000000 + number
+                made.left_by_the_lane(Path(folder) / component, report)
+                found.append(index.component_result(component, panel, Path(folder) / component, {"outcome": "finished", "regrade": "matches", "problem": None}, tier=tier))
+        return found
+
+    def test_a_confirmed_retry_is_a_note_a_remark_and_a_reason_against_verified_and_changes_no_number(self):
+        clean = self.rows()
+        self.assertTrue(all(row["verified"] and row["score"] is not None for row in clean))
+        before = index.index_of(clean)
+        self.assertEqual((before["verified"], before["not_verified"]), (True, []))
+        said = {1: "1 request reached the request time limit and was asked again", 3: "3 requests reached the request time limit and were asked again"}
+        why = {"reason": "request_timeout_retry", "words": "a question was asked again after its request reached the time limit"}
+        for count, words in said.items():
+            rows = self.rows(count=count)
+            now, row = index.index_of(rows), next(one for one in rows if one["component"] == "gpqa_diamond")
+            self.assertEqual((row["verified"], row["not_verified"], row["counted"]), (False, [why], True))
+            self.assertEqual((now["verified"], now["not_verified"]), (False, [{"component": "gpqa_diamond", "name": "GPQA Diamond", **why}]))
+            sent = {"index": now, "components": rows}
+            self.assertEqual(self.sent(json.loads(json.dumps(sent))), json.loads(json.dumps(sent)))
+            # Without the note, the remark and the reason everything is as it was: scores, intervals, counts, attempts.
+            self.assertEqual(row["harness_notes"].pop(index.ASKED_AGAIN), count)
+            row["remarks"].remove(words)
+            row.update(verified=True, not_verified=[])
+            self.assertEqual(json.dumps(rows, sort_keys=True), json.dumps(clean, sort_keys=True))
+            changed = {name for name in now if json.dumps(now[name], sort_keys=True) != json.dumps(before[name], sort_keys=True)}
+            self.assertLessEqual({"verified", "not_verified"}, changed)
+            self.assertLessEqual(changed, {"verified", "not_verified", "read_before", "first_things"})
+
+    def test_cancelled_requests_without_a_retry_and_a_continued_run_stay_verified(self):
+        lines = ServerLogTests
+        stopped = lines.LOADS + lines.starts(20, 7) + lines.starts(59, 8, 1) + lines.writes(59, 8, 1) + lines.cancels(60, 7) + lines.cancels(60, 8) + lines.EXIT % "60.01.320.499"
+        continued = stopped + lines.LOADS + lines.starts(1, 7) + lines.writes(1, 7) + lines.starts(5, 9) + lines.writes(5, 9)
+        self.assertEqual(json.dumps(self.rows(log=stopped)), json.dumps(self.rows()))
+        rows = self.rows(log=continued, attempts=2)
+        self.assertEqual((index.index_of(rows)["verified"], [row["verified"] for row in rows]), (True, [True] * len(rows)))
+        self.assertTrue(all(index.ASKED_AGAIN not in row["harness_notes"] for row in rows))
+        late = lines.LOADS + lines.starts(2, 7) + lines.cancels(62, 7) + lines.starts(62, 8) + lines.writes(62, 8)
+        self.assertFalse(index.index_of(self.rows(log=late))["verified"])  # and the real thing, by the same way
+
+    def test_every_new_sentence_passes_the_filter_as_it_is_and_holds_only_fixed_words_and_numbers(self):
+        request = {"limits": {"output_tokens_per_item": REPLY, "request_timeout_seconds": index.REQUEST_SECONDS}}
+        said = [at_once.choice_in_time({count: [speed] for count, speed in table.items()}, sorted({1, max(table)}), request)[3] for table in (
+            {1: 24, 3: 50, 4: 66}, {1: 5, 3: 6, 4: 7}, {1: 12, 3: 13, 4: 14})]
+        failed = [{"not_measured": "/Users/somebody/x broke off", at_once.AGAIN: True}, {"not_measured": "machine studio.local is busy"}]
+        fallbacks = []
+        for given in (failed, failed[1:], [{**failed[0], "tried": at_once.shown({1: [24.0], 2: [40.0]}), "seconds": 1.0}, failed[1]]):
+            with mock.patch.object(at_once, "measured", side_effect=[dict(one) for one in given]):
+                fallbacks.append(at_once.best_known(request, 2, {}, Path(), lambda _line: None))
+        for words in [*said, *(found["words"] for found in fallbacks)]:
+            self.assertNotRegex(words, r"[/\\@]|somebody|studio")
+            report = {"components": [{"at_once_chosen": {"used": 1, "because": at_once.NO_READING, "measurement": {"words": words, "not_measured": at_once.NOT_ON_THIS_BACKEND}}}]}
+            self.assertEqual(self.sent(report), report, words)
+        for found in fallbacks:  # what an error said stays here
+            report = self.sent({"components": [{"at_once_chosen": at_once.settled_by({"asked": 2}, found)}]})
+            self.assertEqual(report["components"][0]["at_once_chosen"]["measurement"]["not_measured"], index_job.MEASUREMENT_FAILED)
+            self.assertNotIn("somebody", json.dumps(report))
 
 
 if __name__ == "__main__":
