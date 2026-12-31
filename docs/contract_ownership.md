@@ -45,6 +45,20 @@ Runner publishes contract bundles that include:
 
 These bundles are the unit the Hub should pin to.
 
+A bundle also carries the experimental settings rule, which the manifest names in
+`settings_rule`: the rule's `version`, its test vectors (`vector_schema`,
+`vector_files`), and one copy of the module that implements it, at the fixed place
+`schemas/settings_rule/<version>/settings_rule.py` (`module`), copied byte for byte
+from `module_source`. `sha256` gives the SHA-256 of the module's copy, of the vector
+schema and of each vector file, and the export refuses to write a bundle in which one
+of them is not the file's own.
+
+The copy is data, like the vectors. Its digest says which bytes were reviewed. It
+gives nobody leave to run them, and neither does a bundle or its manifest: a consumer
+that uses the copy pins the rule's version, the Runner revision, the module's digest
+and each vector file's digest for itself, in a reviewed place of its own, and checks
+them before use. Runner never runs the bundle's copy. It uses its own module.
+
 ## Versioning Model
 
 The contract and Runner package use independent version sequences. A schema

@@ -7,6 +7,12 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **The contract bundle carries a settings rule and its test vectors** (contract 0.3.44). Experimental, and no run uses it. `settings_rule` v1 reads the sampler and the level of reasoning for a model file
+  from what its maker publishes: `generation_config.json`, the file's own header and the chat templates, each as a document at a pinned commit. It contacts no host and renders no template. A source that says
+  something wrong is invalid and ends the rule, and levels count only where the maker's template holds the effort selector to one set of words and the file's own header template says the same.
+  `schemas/settings_rule/v1/` holds more than 400 cases with their documents. The bundle carries them, and one copy of the module itself, each with its SHA-256 in the contract manifest: the digest names the
+  reviewed bytes and gives nobody leave to run them. No definition, no listed model and no stored result changes.
+
 - **A capability index job can name a model that is split into several files.** Experimental. Such a job has a split manifest, `infergrade.split_manifest.v1`: each part by its link at one fixed revision, its SHA-256 and its
   size, in order, up to 32 of them, with one split manifest digest over all. Runner fetches each part as it fetches a single file, goes on where a download stopped, and starts no server until every part lies under its own
   name in the set's own folder and was checked there. A file with other data at a part's name is refused and left as it is. The report has the manifest without the links, in the place of a file's SHA-256. A claim says
