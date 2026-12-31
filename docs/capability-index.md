@@ -128,8 +128,9 @@ INDEX     51.9   (95% interval 46.4 to 57.4)   416 questions · all counted comp
 - **An asterisk means an estimate.** A counted benchmark is missing, and the report names it. Every Standard index has one.
 - **`answered` and `ran out`** say how many replies reached an answer and how many hit the reply limit. 62% with 68%
   answered says something else about a model than 62% with all answered.
-- **Verified** means that an offline regrade gave the same grades, no answer holds thinking text, and no question had
-  to be asked again because its request reached the time limit. The report counts such requests. A score that is not
+- **Verified** means that an offline regrade gave the same grades, no answer holds thinking text, and no question is known
+  to have been asked again because its request reached the time limit. The report counts such requests, and those that only may have
+  been asked again. A score that is not
   verified is counted like any other, and the report says what is missing. Only a regrade that gave other grades, or a
   report that contradicts its own files, takes a score out. For programs, which are run again under time limits, other grades
   leave the score in and not verified.

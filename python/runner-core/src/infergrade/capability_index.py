@@ -3043,9 +3043,10 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     for row in rows:
         if row["note"]:
             notes[row["note"]] = notes.get(row["note"], 0) + 1
-    again = sum((attempt.get("server_logged") or {}).get(lane.ASKED_AGAIN, 0) for attempt in report["attempts"])
-    if again:
-        notes[ASKED_AGAIN] = again
+    for word, note in ((lane.ASKED_AGAIN, ASKED_AGAIN), (lane.MAYBE_AGAIN, MAYBE_AGAIN)):
+        found = sum((attempt.get("server_logged") or {}).get(word, 0) for attempt in report["attempts"])
+        if found:
+            notes[note] = found
     result.update(
         state=report["state"], answered=len(rows), reply_limit=limit, reply_ceiling=ceiling,
         reply_limits_asked=batches.limits_path(identity),  # null where the lane asked again and its record does not say with which limits
@@ -3257,7 +3258,7 @@ def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
         found.append((ONCE_DIFFERED, once_differed_words(one)))
     if one.get("thinking_in_answers"):
         found.append(("thinking_in_answers", thinking_words(one)))
-    if (one.get("harness_notes") or {}).get(ASKED_AGAIN):  # only where the lane saw the request run into the limit (`asked_again`), never for a cancelled one alone
+    if (one.get("harness_notes") or {}).get(ASKED_AGAIN):  # only where the lane saw the same request come back (`given_up_at_the_limit`), never for one that was only cancelled, whenever that was
         found.append((TIMEOUT_RETRY, TIMEOUT_RETRY_WORDS))
     return [{"reason": reason, "words": words} for reason, words in found]
 
@@ -3275,7 +3276,8 @@ def cut_off_at(one: Mapping[str, Any]) -> str:
     return format(one.get("reply_ceiling") or one["reply_limit"], ",")
 
 
-ASKED_AGAIN = "requests that reached the request time limit and were asked again"  # in `harness_notes`, with their number
+ASKED_AGAIN = "requests that reached the request time limit and were asked again, at least"  # in `harness_notes`, with their number
+MAYBE_AGAIN = "requests that were cancelled at the request time limit and may have been asked again"  # the same, of which nothing more is known. No word against `verified`
 
 
 TIMEOUT_RETRY, TIMEOUT_RETRY_WORDS = "request_timeout_retry", "a question was asked again after its request reached the time limit"  # in `not_verified`. The number is in a remark
@@ -3283,7 +3285,12 @@ TIMEOUT_RETRY, TIMEOUT_RETRY_WORDS = "request_timeout_retry", "a question was as
 
 def asked_again_words(count: int) -> str:
     """A number and fixed words: it leaves the machine as one of the remarks."""
-    return "%d request%s reached the request time limit and %s asked again" % (count, *(("", "was") if count == 1 else ("s", "were")))
+    return "at least %d request%s reached the request time limit and %s asked again" % (count, *(("", "was") if count == 1 else ("s", "were")))
+
+
+def maybe_again_words(count: int) -> str:
+    """The same, and no word that says that they were."""
+    return "%d request%s cancelled at the request time limit; %s may have been asked again" % (count, *((" was", "it") if count == 1 else ("s were", "they")))
 
 
 def remarks(one: Mapping[str, Any]) -> List[str]:
@@ -3323,6 +3330,8 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append(once_differed_words(one))
     if one["harness_notes"].get(ASKED_AGAIN):
         said.append(asked_again_words(one["harness_notes"][ASKED_AGAIN]))
+    if one["harness_notes"].get(MAYBE_AGAIN):
+        said.append(maybe_again_words(one["harness_notes"][MAYBE_AGAIN]))
     if one.get("error") is None:
         said.append("NOT COUNTED: one %s alone is too little for an error, so it cannot enter the index" % unit_of(one["component"]))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):

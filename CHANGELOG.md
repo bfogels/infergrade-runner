@@ -11,8 +11,8 @@ incremental changes only — see the git history.
   measurement. A measurement that fails is made once more, then the completed rounds decide, or it is one at a time: never the most that memory holds. `plan` warns about a `--slots` number that
   does not fit in memory, or that the kept speeds say is too high for the time of one reply. On NVIDIA cards the number is chosen as before, and the report says that time was not checked.
 
-- **An index report says when questions were asked again after an hour.** Where the server's log shows that requests ran into the time limit, the benchmark's remarks have their number, and its score is
-  not verified (`request_timeout_retry`). The score, its interval and every count stay as they are. Requests that end because a run is stopped are not counted.
+- **An index report says when questions were asked again after an hour.** Where the server's log shows that a request ran into the time limit and the same prompt came back, the benchmark's remarks say how many at least, and its
+  score is not verified (`request_timeout_retry`). Where it shows only the time limit, the remarks say that these may have been asked again, and nothing else changes. The score, its interval and every count stay as they are. Requests that end because a run is stopped are not counted.
 
 - **An index run keeps how long its replies took** in `reply-speeds.json` in its folder: the longest, the most tokens and the slowest long reply, beside the measured speed for one. It is in no report and is not sent.
 

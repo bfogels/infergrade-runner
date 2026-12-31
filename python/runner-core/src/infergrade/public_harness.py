@@ -2107,7 +2107,8 @@ def _server_evidence(log: Path, start: int = 0, end: Optional[int] = None) -> Di
             "samplers": [dict(sampler) for sampler in sorted(samplers, key=repr)]}
 
 
-ASKED_AGAIN = "asked_again_at_the_time_limit"  # in an attempt's `server_logged`, only where it is not 0
+ASKED_AGAIN = "asked_again_at_the_time_limit"  # in an attempt's `server_logged`, only where it is not 0: at least so many, each shown by the same prompt coming back
+MAYBE_AGAIN = "cancelled_at_the_time_limit"  # and in the same way those of which the log does not show that. It is evidence of a time limit, and of no retry
 _CLOCK = re.compile(rb"(\d+)\.(\d\d)\.(\d{3})\.(\d{3}) ")  # how llama-server begins a line: minutes, seconds, thousandths, millionths since its start
 _LAUNCHED = re.compile(rb"slot launch_slot_: id +(\d+) \| task (\d+) \| processing task")
 _PROMPT = re.compile(rb"\| task (\d+) \| new prompt, [^\n]*task\.n_tokens = (\d+)")
@@ -2118,52 +2119,47 @@ _CANCELLED = re.compile(rb"stop: cancel task, id_task = (\d+)")
 _NEARLY = 0.97
 
 
-# How long before a cancellation the retry of that request can have been launched. llama-server looks once a second whether a waiting client is still there
-# (HTTP_POLLING_SECONDS in its source, b13368 and b13714), and a client can ask again sooner than that.
-_RETRY_BEFORE_SECONDS = 1.0
-# How long the server has to go on after the cancellation before such a launch counts. A harness that asks again does so within this time, so a launch of
-# another question would not have stayed the only one with a prompt of that length.
-_RETRY_SHOWS_SECONDS = 30.0
+# How long after the cancellation the same prompt still is its retry. The longest wait of the pinned harnesses before they ask again is EvalScope's: 10, 20, 40, then
+# 80 seconds (`retry_call`, with its 5 attempts and interval of 10). Its client's own and Inspect's are under 10. The place that the request had is free by then.
+_RETRY_WITHIN_SECONDS = 90.0
+# At a stop every open request is cancelled and the server ends, in the saved logs within 3.4 s. One that goes on for longer than this was not stopped.
+_STOPS_WITHIN_SECONDS = 10.0
 
 
-def asked_again(log: Path, limit_seconds: float, start: int = 0) -> int:
-    """At least how many requests the harness gave up at the request time limit and then asked again, by llama-server's own log from `start` on.
+def given_up_at_the_limit(log: Path, limit_seconds: float, start: int = 0) -> Tuple[int, int]:
+    """(how many requests at least the harness gave up at the request time limit and then asked again, how many more were cancelled at that limit), by llama-server's
+    own log from `start` on. The first number is a fact about the run, and the second is not one about retries.
 
-    The server writes "cancel task" for every request whose client went away, also when a run is stopped, and the next launch can be of another question. So a request
-    counts only where the log shows that it had run for the whole limit, by the server's clock, and that a later one is the same request. It shows that in two ways:
+    The server writes "cancel task" for every request whose client went away, also when a run is stopped, and what is launched next can be another question: also one
+    with as long a prompt, with the same beginning, or in the same moment. So a request counts as asked again only with all of these:
 
-    - **after the cancellation**, by the prompt itself. The place still holds the cancelled request's tokens, and the server says that every token of the new
-      prompt is the same as they are from the start, and the new prompt is as long as the cancelled one. Then the two are the same, token for token;
-    - **in the second before it**, when the place was still busy and nothing was compared: by the prompt's length, if no other request in this log has that length but
-      ones that were given up too, and the server went on for long enough afterwards. In a run that was not stopped and answered every question this is certain as well,
-      because the question that was given up must be in the log once more. In a stopped one it could be wrong only where the harness did not ask again at all.
+    - it was cancelled after it had run for the whole limit, by the server's clock;
+    - within the time in which the harnesses ask again the server launched a request, and compared its prompt before with what its idle places held. Of the place that the cancelled request had last it wrote that
+      all n of the n tokens are the same (`server_slot_sched::select`: the common prefix of the place's tokens and the new prompt, of the new prompt's length);
+    - and the cancelled request's prompt was n tokens long too. The place holds that prompt and then what was written to it, so the two prompts are the same, token for token.
 
-    The harnesses' own logs are no better evidence: Inspect's says nothing of a retry at the level that we ask for, and the client's "Retrying request" names no
-    request. In doubt nothing is counted: a retry just before the cancellation where another question has a prompt of the same length, one whose place was taken by another
-    question first, a request that waited in the server before it got a place, and in one queue with other benchmarks, where a benchmark's part of the log leaves
-    out what was not answered. Only the number leaves this function."""
+    All of them would also be true of another question with exactly the same prompt, asked within that time after the first was given up for good. No benchmark of the Standard tier has two.
+    "At least", because the server compares nothing where the place is still busy or was given to another request first, and in a part of a log that one queue shares
+    out. In saved logs a quarter of the launches have no such line. No saved log has a real retry at the limit: that one looks like this follows from the server's
+    source (b13368 and b13714) and was not seen. The harnesses' own logs are no better: Inspect's says nothing at the level that we ask for, and the client's
+    "Retrying request" names no request. Only the two numbers leave this function."""
     if not log.is_file():
-        return 0
-    count, tasks, holder = 0, {}, {}  # type: ignore[var-annotated] - by task: when it was launched and given up, and its prompt's length. By place: its last task
-    whole: Set[Tuple[bytes, int]] = set()  # the places whose tokens begin with the whole of the prompt that is launched next, and its length
+        return 0, 0
+    again = maybe = 0
+    tasks: Dict[bytes, Dict[str, Any]] = {}  # when each was launched and given up, and its prompt's length
+    holder: Dict[bytes, bytes] = {}  # the last task of each place
+    whole: Set[Tuple[bytes, int]] = set()  # the places that hold the whole of the prompt that is launched next, from its start on, and its length
     now = 0.0
 
-    def settled() -> int:
-        """Those that only the whole of this start of the server shows: given up, with the retry in the second before."""
-        found = 0
-        for name, one in tasks.items():
-            if one["late"] is None or one["again"] or one["tokens"] is None or now - one["late"] < _RETRY_SHOWS_SECONDS:
-                continue
-            alike = [(other, seen) for other, seen in tasks.items() if other != name and seen["tokens"] == one["tokens"]]
-            before = [other for other, seen in alike if 0 <= one["late"] - seen["at"] <= _RETRY_BEFORE_SECONDS]
-            found += len(before) == 1 and sum(seen["late"] is None for _other, seen in alike) <= 1
-        return found
+    def without_a_sign() -> int:
+        return sum(one["late"] is not None and not one["again"] and now - one["late"] > _STOPS_WITHIN_SECONDS for one in tasks.values())
 
     with log.open("rb") as lines:
         lines.seek(start)
         for line in lines:
-            if b"load_model: loading model" in line:  # another start of the server: its clock and its tasks begin again
-                count, tasks, holder, whole, now = count + settled(), {}, {}, set(), 0.0
+            if b"load_model: loading model" in line:  # another start of the server: its clock, its places and its tasks begin again
+                maybe += without_a_sign()
+                tasks, holder, whole, now = {}, {}, set(), 0.0
                 continue
             clock = _CLOCK.match(line)
             if not clock:
@@ -2175,10 +2171,10 @@ def asked_again(log: Path, limit_seconds: float, start: int = 0) -> int:
                     whole.add((compared.group(1), int(compared.group(3))))
             elif launched:
                 same = [tasks[holder[place]] for place, tokens in whole if place in holder and tasks[holder[place]]["tokens"] == tokens]
-                given_up = [one for one in same if one["late"] is not None and not one["again"]]
-                if given_up:
+                given_up = [one for one in same if one["late"] is not None and not one["again"] and now - one["late"] <= _RETRY_WITHIN_SECONDS]
+                if given_up:  # one launch stands for one request
                     max(given_up, key=lambda one: one["late"])["again"] = True
-                    count += 1
+                    again += 1
                 tasks[launched.group(2)] = {"at": now, "late": None, "tokens": None, "again": False}
                 holder[launched.group(1)], whole = launched.group(2), set()
             elif prompt and prompt.group(1) in tasks:
@@ -2186,13 +2182,13 @@ def asked_again(log: Path, limit_seconds: float, start: int = 0) -> int:
             elif cancelled and cancelled.group(1) in tasks:
                 one = tasks[cancelled.group(1)]
                 one["late"] = now if now - one["at"] >= _NEARLY * limit_seconds else None
-    return count + settled()
+    return again, maybe + without_a_sign()
 
 
 def _server_logged(request: Mapping[str, Any], log: Path, start: int) -> Dict[str, Any]:
-    """An attempt's `server_logged`. One without a request that was asked again keeps its exact fields."""
-    again = asked_again(log, request["limits"]["request_timeout_seconds"], start)
-    return {**_without_lengths(_server_evidence(log, start)), **({ASKED_AGAIN: again} if again else {})}
+    """An attempt's `server_logged`. One without a request that reached the time limit keeps its exact fields."""
+    again, maybe = given_up_at_the_limit(log, request["limits"]["request_timeout_seconds"], start)
+    return {**_without_lengths(_server_evidence(log, start)), **({ASKED_AGAIN: again} if again else {}), **({MAYBE_AGAIN: maybe} if maybe else {})}
 
 
 _REPLY = re.compile(rb"print_timing: [^\n]*\| +eval time = +([\d.]+) ms / +(\d+) tokens")
