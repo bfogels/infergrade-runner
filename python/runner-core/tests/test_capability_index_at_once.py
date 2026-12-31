@@ -200,7 +200,7 @@ class ServerTests(Machine):
         request = self.request()
         with mock.patch.object(at_once, "GRACE_SECONDS", 0), mock.patch.object(lane, "competing_benchmark", return_value=True), \
                 mock.patch.object(lane, "readiness_problem", lambda _sample, competing: "another local model server or benchmark is running" if competing else None):
-            self.assertEqual(self.measure(request), {"not_measured": "another local model server or benchmark is running"})
+            self.assertEqual(self.measure(request), {"not_measured": "another local model server or benchmark is running", at_once.AGAIN: at_once.BUSY})
         (self.work / "cache").mkdir()
         with lane.file_lock(self.work / "cache/benchmark.lock"):
             self.assertEqual(self.measure(request), {"not_measured": "Another public benchmark run is active."})

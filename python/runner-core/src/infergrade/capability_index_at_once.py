@@ -27,7 +27,7 @@ that one more place makes every step much slower. Where that happens depends on 
   same readings and this run's own limits. Kept readings are judged again with the limits of the run that uses them. Where no number has the time, it is 1.
 - **When it ends.** When two rounds after each other give the same number, after three rounds or more. If that does not happen the machine
   was too unsteady, and nothing is kept.
-- **When it fails** (`best_known`). After a passing fault it is made once more, within the same time for the whole. If that does not end either, the rounds that
+- **When it fails** (`best_known`). After a passing fault, or where the machine was busy, it is made once more, within the same time for the whole. If that does not end either, the rounds that
   were completed decide, and without any it is 1: nobody knows then how fast this machine is, and the most that memory holds can stand still for hours.
 
 The result is kept beside the prepared harnesses and used again until something that it depends on changes (`key_of`).
@@ -61,7 +61,7 @@ NO_READING = "no_usable_speed_reading"  # the `because` of a 1 that stands where
 # Said in the place of why nothing was measured, for a machine that this measurement is not made on. The number is the memory rule's.
 NOT_ON_THIS_BACKEND = "speed is not measured on this backend, so the time that one reply may take was not checked"
 LIMITED, EVEN_ONE, UNCERTAIN = "limited by the time one reply may take", "Even one at a time", "How long one reply takes here is not known"  # in `words`, see `notice`
-AGAIN = "may_be_repeated"  # beside `not_measured`, for `best_known` alone: a passing fault. It takes the word out
+AGAIN, FAULT, BUSY = "may_be_repeated", "fault", "busy"  # beside `not_measured`, for `best_known` alone: a passing fault, or a busy machine. It takes the word out
 
 # PROVISIONAL. The most of a request's time limit that one whole reply may take by the estimate below. It is the lowest ratio seen so far, on the backend that is
 # measured, between a long reply's real speed over its whole length and the speed that this measurement gave for one reply: 0.485, of 18 replies of 15,000 tokens or
@@ -352,11 +352,11 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
     readings: Dict[int, List[float]] = {}
     earlier: Mapping[int, List[float]] = {}
 
-    def nothing(why: str, again: bool = False) -> Dict[str, Any]:
+    def nothing(why: str, again: Optional[str] = None) -> Dict[str, Any]:
         """No number, and the whole rounds that there are."""
         rounds = {count: speeds for count, speeds in {**earlier, **{count: speeds for count, speeds in readings.items() if speeds}}.items() if count in needed(counts)}
         return {"not_measured": why, **({"tried": shown(rounds), "readings_are": RANKS_ONLY, "seconds": round(time.monotonic() - began, 1)} if rounds else {}),
-                **({"measured": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kept": False} if any(readings.values()) else {}), **({AGAIN: True} if again else {})}
+                **({"measured": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kept": False} if any(readings.values()) else {}), **({AGAIN: again} if again else {})}
     try:
         key = key_of(request, machine, settings)
         found = {} if afresh else _kept(folder, key)
@@ -369,7 +369,7 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
         if trying:
             problem = busy()
             if problem:
-                return nothing(problem)
+                return nothing(problem, again=BUSY)
             cache.mkdir(parents=True, exist_ok=True, mode=0o700)
             say("measuring how many at once this server writes fastest: %s. Each place writes a text of its own, with its own seed. A setup measurement, not a result about the model. Its readings are %s" % (", ".join(map(str, needed(trying))), RANKS_ONLY))
             with contextlib.ExitStack() as stack:
@@ -392,7 +392,7 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
                 if stop.reason:
                     raise lane.HarnessError("interrupted while the server was measured")
             if not settled:
-                return nothing("the readings did not settle on one number in %d s: %s (tokens a second %s)" % (time.monotonic() - began, in_words(readings), RANKS_ONLY), again=True)
+                return nothing("the readings did not settle on one number in %d s: %s (tokens a second %s)" % (time.monotonic() - began, in_words(readings), RANKS_ONLY), again=FAULT)
             found = {"key": key, "readings_are": RANKS_ONLY, "readings": {**(found.get("readings") or {}), **readings}, "seconds": round(time.monotonic() - began, 1), "measured": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
             with contextlib.suppress(OSError):  # a result that cannot be kept is still a result
                 folder.mkdir(exist_ok=True, mode=0o700)
@@ -405,35 +405,36 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
     except lane.HarnessError as error:
         if str(error).startswith("interrupted"):
             raise
-        return nothing(str(error).replace("; see private/server.log", ""), again=not isinstance(error, lane.NoRoom))  # the memory gate's no is no passing fault
+        return nothing(str(error).replace("; see private/server.log", ""), again=None if isinstance(error, lane.NoRoom) else FAULT)  # the memory gate's no is no passing fault
     except RuntimeError as error:  # the lane's lock
         return nothing(str(error))
     except (OSError, ValueError, urllib.error.URLError) as error:
-        return nothing("the measurement could not be made (%s)" % type(error).__name__, again=True)
+        return nothing("the measurement could not be made (%s)" % type(error).__name__, again=FAULT)
 
 
 def best_known(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any], cache: Path, say: Callable[[str], None], *, afresh: bool = False, locked: bool = False,
                gate: Optional[Callable[[int, int], lane.Go]] = None) -> Dict[str, Any]:
-    """`measured`, and always with a number in `used`. Where it fails by a passing fault it is made once more, in what is left of the time for the whole: not
-    after a stop, not where the memory gate or a busy machine kept it from starting, and not when the time is over. Then the whole rounds of both decide, the
+    """`measured`, and always with a number in `used`. Where it fails by a passing fault, or the machine was busy, it is made once more, in what is left of the time for
+    the whole: not after a stop, not where the memory gate kept it from starting, and not when the time is over. Then the whole rounds of both decide, the
     later reading where a number has two, and without any it is 1. `words` says which of these happened."""
     began, heard = time.monotonic(), lane._Stop.heard
     until = began + SETTINGS["seconds"]
     first = found = measured(request, ceiling, machine, cache, say, afresh=afresh, locked=locked, gate=gate, until=until)
-    twice = "used" not in first and bool(first.pop(AGAIN, False)) and time.monotonic() < until
+    causes = [first.pop(AGAIN, None)]
+    twice = "used" not in first and causes[0] is not None and time.monotonic() < until
     if twice:
         if lane._Stop.heard != heard:
             raise lane.HarnessError("interrupted while the server was measured")
         say("the speed measurement failed (%s) and is made once more" % first["not_measured"])
         found = measured(request, ceiling, machine, cache, say, afresh=afresh, locked=locked, gate=gate, until=until)
-        found.pop(AGAIN, None)
+        causes.append(found.pop(AGAIN, None))
     if "used" in found:
         return {**found, "words": found["words"] + ". The speed measurement failed once and was repeated"} if twice else found
-    failed = "The speed measurement failed twice" if twice else "The speed measurement gave no number"
+    failed = ("The speed measurement failed twice" if twice else "The speed measurement gave no number") + (", because the machine was busy" if set(causes) == {BUSY} else "")
     readings = {one["at_once"]: one["readings"] for part in (first, found) for one in part.get("tried", ())}
     counts = _whole(counts_to_try(ceiling), readings)
     if not counts:
-        return {**found, "used": 1, "ceiling": ceiling, "words": "%s%s; using 1. %s" % (failed, " with no complete round" if twice else " and no complete round", UNCERTAIN)}
+        return {**found, "used": 1, "ceiling": ceiling, "words": "%s%s; using 1. %s" % (failed, ("" if BUSY in causes else " with no complete round") if twice else "" if BUSY in causes else " and no complete round", UNCERTAIN)}
     used, apart, against, time_words = choice_in_time(readings, counts, request)
     return {**first, **found, "used": used, "ceiling": ceiling, "seconds": round(time.monotonic() - began, 1), "tried": shown(readings), "readings_are": RANKS_ONLY, "told_apart_from": round(apart, 4), "against": against,
             "words": "%s; using %d from the rounds that completed. %s" % (failed, used, time_words or against_words(used, against))}

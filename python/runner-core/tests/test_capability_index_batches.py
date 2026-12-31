@@ -752,7 +752,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
                 code, said, _, _ = run(name, free=15200.0)
                 self.assertEqual((code, self.bursts, self.requests[0].get("concurrency", 1)), (0, [], 1), said)
                 why = self.read(name)["components"][0]["at_once_chosen"]
-                words = "The speed measurement gave no number and no complete round; using 1. How long one reply takes here is not known"
+                words = "The speed measurement failed twice, because the machine was busy; using 1. How long one reply takes here is not known"
                 self.assertEqual((why["used"], why["because"], why["measurement"]),
                                  (1, index.at_once_measured.NO_READING, {"not_measured": "another local model server or benchmark is running", "ceiling": 9, "words": words}))
                 self.assertIn(words + " (another local model server or benchmark is running).", said)

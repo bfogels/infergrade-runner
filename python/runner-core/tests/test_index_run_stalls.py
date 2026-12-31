@@ -184,7 +184,7 @@ class TheTimeOfOneReplyTests(HowManyAtOnceTests):
         self.assertEqual(why["measurement"]["words"], "The speed measurement failed twice with no complete round; using 1. How long one reply takes here is not known")
         self.assertIn(why["measurement"]["words"], " ".join(self.said))
 
-    def test_nothing_is_repeated_after_a_stop_a_refusal_for_memory_a_busy_machine_or_when_the_time_is_over(self):
+    def test_nothing_is_repeated_after_a_stop_a_refusal_for_memory_or_when_the_time_is_over(self):
         def tried(burst=None, **patched):
             calls, plain = [], at_once.measured
 
@@ -199,15 +199,6 @@ class TheTimeOfOneReplyTests(HowManyAtOnceTests):
         def no_room(*_):
             raise lane.NoRoom("16 questions at once need more")
         self.assertEqual(tried(gate=no_room), (1, 1))
-        for problem in ("memory pressure is elevated or unknown (level 2)", "another local model server or benchmark is running"):
-            with mock.patch.object(at_once, "GRACE_SECONDS", 0):
-                self.said = []
-                with mock.patch.object(at_once, "busy", return_value=problem):
-                    calls = []
-                    plain = at_once.measured
-                    with mock.patch.object(at_once, "measured", lambda *given, **named: calls.append(1) or plain(*given, **named)):
-                        used, _ = index.fastest_under("metal", 16, BY_MEMORY, self.request, {}, self.work / "cache", self.said.append, [], gate=None)
-                self.assertEqual((used, len(calls)), (1, 1))
 
         def slow(*_):
             time.sleep(0.05)
@@ -220,6 +211,20 @@ class TheTimeOfOneReplyTests(HowManyAtOnceTests):
             raise OSError("the server went away")
         with mock.patch.object(lane._Stop, "heard", 0), self.assertRaisesRegex(lane.HarnessError, "^interrupted"):
             tried(stopped)
+
+    def test_a_busy_machine_is_tried_once_more_and_then_asked_one_at_a_time(self):
+        for problem in ("memory pressure is elevated or unknown (level 2)", "another local model server or benchmark is running"):
+            for looks, wanted, words in (([problem, None], 16, "16 at once was the fastest, also with one place idle. The speed measurement failed once and was repeated"),
+                                         ([problem, problem], 1, "The speed measurement failed twice, because the machine was busy; using 1. How long one reply takes here is not known")):
+                with self.subTest((problem, wanted)):
+                    self.setUp()
+                    said, seen = [], iter(looks)  # a third look would be an error
+                    with mock.patch.object(lane, "leashed", lambda *_: contextlib.nullcontext()), mock.patch.object(lane, "_wait_ready"), mock.patch.object(lane, "_free_port", return_value=1), \
+                            mock.patch.object(at_once, "burst", steady(SMALL_AND_FAST)), mock.patch.object(at_once, "busy", side_effect=lambda: next(seen)):
+                        used, why = index.fastest_under("metal", 16, BY_MEMORY, self.request, {}, self.work / "cache", said.append, [], gate=None)
+                    self.assertEqual((used, why["measurement"]["words"], list(seen)), (wanted, words, []))
+                    self.assertIn(words, " ".join(said))
+                    self.assertNotIn(at_once.AGAIN, why["measurement"])
 
     def test_a_backend_that_is_not_measured_keeps_what_memory_holds_and_says_that_time_was_not_checked(self):
         used, why = self.under(16, self.failing(SMALL_AND_FAST, lambda _number: True)[0], kind="cuda")
