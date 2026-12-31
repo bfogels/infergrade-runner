@@ -158,13 +158,12 @@ async fn action(app: &AppHandle, args: Vec<String>, trim: bool) -> Result<Value,
             command = command.env(name, value);
         }
     }
-    let (mut events, child) = command
-        .env(
-            "INFERGRADE_CONFIG_DIR",
-            crate::runner_config_dir().map_err(|_| "Storage controls are unavailable.")?,
-        )
-        .spawn()
-        .map_err(|_| "Could not start Storage controls.")?;
+    let command = command.env(
+        "INFERGRADE_CONFIG_DIR",
+        crate::runner_config_dir().map_err(|_| "Storage controls are unavailable.")?,
+    );
+    let (mut events, child) =
+        crate::background::start(command).map_err(|_| "Could not start Storage controls.")?;
     let mut terminated = false;
     let result = tokio::time::timeout(std::time::Duration::from_secs(45), async {
         let mut output = Vec::new();

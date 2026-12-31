@@ -2,7 +2,6 @@
 
 import re
 import socket
-import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
 from infergrade import __version__, one_benchmark, transport
@@ -11,6 +10,7 @@ from infergrade.cache_control import cache_read_lease
 from infergrade.doctor import collect_runner_diagnostics
 from infergrade.cleanup_hold import REASON as ON_HOLD
 from infergrade.pairing import load_runner_profile
+from infergrade.stop_latch import LATCH
 
 from .events import emit_desktop_event, redact_desktop_event_text
 from .job import execute_run_job
@@ -58,6 +58,7 @@ def run_worker_loop(
         instance_type_id=instance_type_id,
         snapshot=runner_snapshot,
     )
+    LATCH.check()  # the start can take minutes, and whoever asked for it can be gone
     # Both calls must succeed before Desktop can announce a connected runner.
     transport.register_runner(
         api_url=api_url,
@@ -101,11 +102,12 @@ def run_worker_loop(
     while True:
         if max_jobs is not None and processed >= max_jobs:
             break
+        LATCH.check()
         if index_jobs is not None and index_jobs.has_claim() and index_turn():  # an index job that is not settled comes before anything new
             continue
         if hold is not None and hold.on():  # what may still run would disturb a job of any kind
             _report_listening(runner, "No new job from the Hub is started: %s." % ON_HOLD, emit_progress)
-            time.sleep(max(poll_interval_seconds, 0.1))
+            LATCH.pause(max(poll_interval_seconds, 0.1))
             continue
         try:
             result = run_worker_once(
@@ -132,7 +134,7 @@ def run_worker_loop(
                 emit_progress("Hub connection interrupted: %s Retrying quietly." % error_summary)
             last_claim_error_summary = error_summary
             _report_listening(runner, "Last claim failed: %s" % error_summary)
-            time.sleep(max(poll_interval_seconds, 0.1))
+            LATCH.pause(max(poll_interval_seconds, 0.1))
             continue
         if last_claim_error_summary is not None:
             if emit_progress:
@@ -149,7 +151,7 @@ def run_worker_loop(
                 else "Runner is listening for more work."
             )
             _report_listening(runner, message, emit_progress)
-            time.sleep(max(poll_interval_seconds, 0.1))
+            LATCH.pause(max(poll_interval_seconds, 0.1))
             continue
         processed += 1
         if result.get("completed"):
@@ -195,6 +197,7 @@ def run_worker_once(
             if emit_progress and emit_idle_status:
                 emit_progress("%s Queued jobs keep their place." % held_back_by)
             return {"claimed": False, "worker_id": resolved_worker_id, "held_back_by": held_back_by}
+        LATCH.check()
         claimed = transport.claim_run_job(
             api_url,
             worker_id=resolved_worker_id,

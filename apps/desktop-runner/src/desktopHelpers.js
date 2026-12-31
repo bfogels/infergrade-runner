@@ -913,15 +913,18 @@ export function userSafeStartFailure(message = "") {
   return "Listening could not start. The reason is in Activity, under Live Runner logs.";
 }
 
+// How long the native side waits for a listener to end. An index run ends its tools and its model server first.
+export const stopTakes = (indexRunning) => indexRunning ? "This can take up to a minute and a half." : "This can take up to half a minute.";
+
 // What Settings says about this machine's connection: a line, and one below it. Both come from what is
 // known now, so neither can outlast the reason for it.
 export function connectionLines({
   pairingRead = "pending", paired = false, connectedBefore = false, refused = false, listening = false, starting = false,
   installing = false, engineFailure = "", offline = "", listenerEnded = "", trouble = "", held = false, label = "",
-  stopping = false, stopFailed = false, paused = false, replaced = false,
+  stopping = false, stopFailed = false, paused = false, replaced = false, indexRunning = false,
 } = {}) {
   const reconnect = "To use this machine again, choose Connect in browser.";
-  if (stopping) return ["Stopping listening. This can take up to half a minute.", ""];
+  if (stopping) return [`Stopping listening. ${stopTakes(indexRunning)}`, ""];
   if (stopFailed) return ["Listening did not stop yet. Try again in a moment. The reason is in Activity, under Live Runner logs.", ""];
   if (refused) return ["This machine’s connection to InferGrade has ended.", reconnect];
   if (!paired) {

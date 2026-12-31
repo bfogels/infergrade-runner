@@ -30,6 +30,7 @@ from . import capability_index_job as index_job, cleanup_hold, cuda_device_polic
 from .atomic_json import write_json_atomic
 from .kept_folder import KeptFolder
 from .process_locks import file_lock
+from .stop_latch import LATCH
 
 JOB_VERSION = 1
 TYPES = ("endpoint-performance", "public-benchmark", index_job.JOB_TYPE)
@@ -497,12 +498,13 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
     With `usable` (--only-ready) the Hub hears only of work that could really run here now.
     OnHold while a program that a model wrote may still run here: then nothing is claimed.
     """
+    LATCH.check()
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     if threading.current_thread() is not threading.main_thread():
         raise JobError("the worker must run in the main thread, or it could not be stopped")
     with file_lock(state / "worker.lock", blocking=False, busy_message="another experimental worker uses this folder"), contextlib.ExitStack() as folders:
         pending = state / "claim.json"
-        claim_id = offered_devices = None
+        claim_id = offered_devices = record = None
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
             record = lane._load(pending)
             claim_id = record["claim_id"]
@@ -530,6 +532,12 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
             write_json_atomic(str(pending), {"claim_id": claim_id, "devices": offered_devices}, durable=True)  # kept until this claim is settled
         elif usable:
             ready = []  # the Hub continues an earlier claim anyway, and gives nothing new to one that it does not know
+        try:
+            LATCH.check()  # what is above can take a while
+        except KeyboardInterrupt:
+            if record is None:  # it was written down just now, and the Hub never heard of it
+                pending.unlink()
+            raise
         # Beside the names, what a capability index job has to fit here. A Hub that does not read it works as before.
         claimed = queue.claim(claim_id, {"types": types, "setups": sorted(offered), "ready": [name for name in ready if name],
                                          **index_job.offer(types, offered, machine, "" in ready)})
@@ -704,6 +712,7 @@ def command(args: argparse.Namespace, api_url: str) -> int:
     try:
         if getattr(args, "clear_hold", False):
             return clear_hold(state, lane.default_cache(), None if args.clear_hold is True else args.clear_hold)
+        LATCH.begin()
         # This CLI runs in its own process. Keep transport precedence, but
         # consume all three variables before any helper inherits the environment.
         run_token = os.environ.pop("INFERGRADE_RUN_TOKEN", "").strip()
@@ -751,9 +760,9 @@ def command(args: argparse.Namespace, api_url: str) -> int:
                 seldom("waiting for jobs")
             if outcome.get("status") in ("busy", "released"):
                 seldom("waiting: %s" % outcome["reason"])
-                time.sleep(max(60.0, args.poll_seconds))
+                LATCH.pause(max(60.0, args.poll_seconds))
             elif outcome.get("status") != "completed":
-                time.sleep(max(1.0, args.poll_seconds))
+                LATCH.pause(max(1.0, args.poll_seconds))
     except KeyboardInterrupt:
         return 130
     except (RuntimeError, OSError) as error:
