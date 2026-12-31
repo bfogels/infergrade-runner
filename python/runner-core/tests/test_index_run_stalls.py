@@ -352,13 +352,14 @@ class AskedAgainTests(harness_tests.RunTests):
     locals().update({name: None for name in dir(harness_tests.RunTests) if name.startswith("test_")})
 
     # The line that llama-server writes when a client hangs up. It writes no "eval time" for such a reply, so counting those does not find it.
-    LINE = '        print("%s", flush=True)\n'
-    CANCELLED = LINE % "0.54.586.320 W srv          stop: cancel task, id_task = 990"
+    # Each of the stand-in's requests brings another one with it, which has a number of its own as in a real log.
+    LINE = '        print("%s" %% (%d + len(self.HUNG)), flush=True)\n'
+    CANCELLED = LINE % ("0.54.586.320 W srv          stop: cancel task, id_task = %d", 1000)
     # Before it the request's start, by the server's clock as long ago as the stand-in's requests may take. After it the same prompt again, token for token.
-    HANGS_UP = (LINE % "0.24.586.320 I slot launch_slot_: id  0 | task 990 | processing task, is_child = 0"
-                + LINE % "0.24.590.320 I slot   operator(): id  0 | task 990 | new prompt, n_ctx_slot = 4096, n_keep = 0, task.n_tokens = 648" + CANCELLED
-                + LINE % "0.55.086.320 I slot       select: id  0 | task -1 |  - checking sim = 1.000 (648/648) > 0.100"
-                + LINE % "0.55.086.420 I slot launch_slot_: id  0 | task 991 | processing task, is_child = 0")
+    HANGS_UP = (LINE % ("0.24.586.320 I slot launch_slot_: id  0 | task %d | processing task, is_child = 0", 1000)
+                + LINE % ("0.24.590.320 I slot   operator(): id  0 | task %d | new prompt, n_ctx_slot = 4096, n_keep = 0, task.n_tokens = 648", 1000) + CANCELLED
+                + '        print("0.55.086.320 I slot       select: id  0 | task -1 |  - checking sim = 1.000 (648/648) > 0.100", flush=True)\n'
+                + LINE % ("0.55.086.420 I slot launch_slot_: id  0 | task %d | processing task, is_child = 0", 2000))
 
     def said(self, folder, hung_up):
         """What the report says about its attempt and its items, without clocks, machine readings and digests."""
@@ -369,7 +370,7 @@ class AskedAgainTests(harness_tests.RunTests):
             binary = Path(request["server"]["binary"])
             text = binary.read_text()
             self.assertEqual(text.count("    def log_start(self, body, slot=0, task=0):\n"), 1)
-            binary.write_text(text.replace("    def log_start(self, body, slot=0, task=0):\n", "    def log_start(self, body, slot=0, task=0):\n" + hung_up))
+            binary.write_text(text.replace("    def log_start(self, body, slot=0, task=0):\n", "    HUNG = []\n\n    def log_start(self, body, slot=0, task=0):\n        self.HUNG.append(1)\n" + hung_up))
             request["server"]["binary_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
         self.out = work / "out"
         report = self.run_lane(request)
@@ -383,7 +384,7 @@ class AskedAgainTests(harness_tests.RunTests):
         self.assertEqual((clean[0], again[0]), ("complete", "complete"))
         self.assertNotEqual(clean, again, "the server's log has requests that were cancelled, and the report reads like that of a run without any")
         # Nothing else of the report is another one: no score, no count of questions, attempts or replies.
-        self.assertEqual(again[1]["server_logged"].pop(lane.ASKED_AGAIN), 4)
+        self.assertEqual([again[1]["server_logged"].pop(word) for word in (lane.NEAR_LIMIT, lane.ASKED_AGAIN)], [4, 4])
         self.assertEqual(json.dumps(clean, sort_keys=True), json.dumps(again, sort_keys=True))
 
     def test_a_cancelled_request_alone_is_no_retry(self):
@@ -430,17 +431,17 @@ class ServerLogTests(unittest.TestCase):
         self.log = Path(temporary.name) / "server.log"
 
     def count(self, *lines, start=0):
-        """(asked again at least, only cancelled at the limit)"""
+        """(cancelled near the limit, the same prompt asked again after that)"""
         self.log.write_text("".join(lines))
-        return lane.given_up_at_the_limit(self.log, self.LIMIT, start)
+        return lane.cancelled_near_the_limit(self.log, self.LIMIT, start)
 
     def test_a_retry_is_told_by_its_whole_prompt(self):
-        self.assertEqual(self.count(self.FIRST, self.OTHERS, cancels(3700, 7), asks(3700.6, 10, 0, 640, idle=[(0, 640)])), (1, 0))
+        self.assertEqual(self.count(self.FIRST, self.OTHERS, cancels(3700, 7), asks(3700.6, 10, 0, 640, idle=[(0, 640)])), (1, 1))
         # In another place, with a second free one beside it.
         self.assertEqual(self.count(self.FIRST, asks(150, 5, 3, 641), at(200, "I slot      release: id  3 | task 5 | stop processing: n_tokens = 26, truncated = 0"), cancels(3700, 7),
-                                    asks(3700.6, 10, 3, 640, idle=[(0, 640), (3, 112)])), (1, 0))
+                                    asks(3700.6, 10, 3, 640, idle=[(0, 640), (3, 112)])), (1, 1))
         # Given up again, and asked a third time.
-        self.assertEqual(self.count(self.FIRST, cancels(3700, 7), asks(3701, 10, 0, 640, idle=[(0, 640)]), cancels(7301, 10), asks(7302, 11, 0, 640, idle=[(0, 640)])), (2, 0))
+        self.assertEqual(self.count(self.FIRST, cancels(3700, 7), asks(3701, 10, 0, 640, idle=[(0, 640)]), cancels(7301, 10), asks(7302, 11, 0, 640, idle=[(0, 640)])), (2, 2))
 
     def test_another_question_is_no_retry_however_much_it_is_alike(self):
         """As long a prompt, all but its last token the same, a prompt that goes on from the whole of the first, one that is only its beginning, and in the same moment."""
@@ -448,7 +449,7 @@ class ServerLogTests(unittest.TestCase):
             for before, launched in ((asks(3699.5, 10, 2, tokens), cancels(3700, 7)), (cancels(3700, 7), asks(3700.5, 10, 2, tokens, idle=[(0, same)]))):
                 with self.subTest((tokens, same, before[:9])):
                     lines = [self.FIRST, asks(2000, 8, 1, 555), before, launched]
-                    self.assertEqual(self.count(*lines, writes(3800, 10, 2)), (0, 1))  # the run goes on: nobody knows
+                    self.assertEqual(self.count(*lines, writes(3800, 10, 2)), (1, 0))  # the run goes on: nobody knows
                     # The run is stopped just after it, and continued in the same log.
                     self.assertEqual(self.count(*lines, cancels(3702, 8, 10), ends(3702.1)), (0, 0))
                     self.assertEqual(self.count(*lines, cancels(3702, 8, 10), ends(3702.1), LOADS, asks(2, 1, 0, 640), asks(2, 2, 1, tokens), writes(500, 1)), (0, 0))
@@ -458,18 +459,18 @@ class ServerLogTests(unittest.TestCase):
         for unrelated in (701, 640):
             for lines in ([asks(3699.5, 10, 2, unrelated), cancels(3700, 7)], [cancels(3700, 7), asks(3700.2, 10, 2, unrelated, idle=[(0, 112)])]):
                 with self.subTest((unrelated, len(lines[0]))):
-                    self.assertEqual(self.count(self.FIRST, asks(2000, 8, 1, 555), *lines, asks(3700.6, 11, 0, 640, idle=[(0, 640)]), writes(3800, 11), cancels(3900, 8, 10, 11), ends(3900.1)), (1, 0))
+                    self.assertEqual(self.count(self.FIRST, asks(2000, 8, 1, 555), *lines, asks(3700.6, 11, 0, 640, idle=[(0, 640)]), writes(3800, 11), cancels(3900, 8, 10, 11), ends(3900.1)), (1, 1))
 
     def test_two_given_up_with_one_retry_and_one_unrelated_question_count_once(self):
         both = [self.FIRST, asks(100.5, 8, 1, 555), cancels(3700.5, 7, 8)]
-        self.assertEqual(self.count(*both, asks(3701, 10, 0, 640, idle=[(0, 640), (1, 112)]), asks(3701, 11, 1, 702, idle=[(1, 112)]), writes(3800, 10)), (1, 1))
-        self.assertEqual(self.count(*both, asks(3701, 10, 0, 640, idle=[(0, 640), (1, 112)]), asks(3701, 11, 1, 555, idle=[(1, 555)]), writes(3800, 10)), (2, 0))
+        self.assertEqual(self.count(*both, asks(3701, 10, 0, 640, idle=[(0, 640), (1, 112)]), asks(3701, 11, 1, 702, idle=[(1, 112)]), writes(3800, 10)), (2, 1))
+        self.assertEqual(self.count(*both, asks(3701, 10, 0, 640, idle=[(0, 640), (1, 112)]), asks(3701, 11, 1, 555, idle=[(1, 555)]), writes(3800, 10)), (2, 2))
 
     def test_what_the_server_did_not_compare_stays_unknown(self):
         early = asks(3699.4, 10, 3, 640)  # in the second before the cancellation the old place is still busy
-        self.assertEqual(self.count(self.FIRST, self.OTHERS, early, cancels(3700, 7), writes(3800, 10, 3)), (0, 1))
+        self.assertEqual(self.count(self.FIRST, self.OTHERS, early, cancels(3700, 7), writes(3800, 10, 3)), (1, 0))
         taken = asks(3700.1, 11, 0, 555, idle=[(0, 112)]) + at(3705, "I slot      release: id  0 | task 11 | stop processing: n_tokens = 26, truncated = 0")
-        self.assertEqual(self.count(self.FIRST, cancels(3700, 7), taken, asks(3706, 12, 0, 640, idle=[(0, 112)]), writes(3800, 12)), (0, 1))
+        self.assertEqual(self.count(self.FIRST, cancels(3700, 7), taken, asks(3706, 12, 0, 640, idle=[(0, 112)]), writes(3800, 12)), (1, 0))
 
     def test_the_false_counts_that_a_review_found(self):
         near = [LOADS, asks(140, 7, 0, 640), asks(2000, 8, 1, 555), asks(3699.5, 9, 2, 640)]  # the first is 3,560 s old at 3,700 s
@@ -477,9 +478,9 @@ class ServerLogTests(unittest.TestCase):
         for name, lines, wanted in (
                 ("the server ends before it writes the second cancel", [*near, cancels(3700, 7), ends(3700.1)], (0, 0)),
                 ("the second cancel comes 1.2 s later", [*near, cancels(3700, 7), cancels(3701.2, 9), ends(3701.3)], (0, 0)),
-                ("given up for good, and another question 40 minutes later", [self.FIRST, cancels(3700, 7), asks(6100, 9, 0, 700, idle=[(0, 112)]), writes(6200, 9)], (0, 1)),
-                ("as long a prompt half a second before, and the run goes on", [*alike, writes(4000, 9, 1)], (0, 1)),
-                ("the same, and the run is stopped 31 s later", [*alike, cancels(3691, 9), ends(3691.1)], (0, 1))):
+                ("given up for good, and another question 40 minutes later", [self.FIRST, cancels(3700, 7), asks(6100, 9, 0, 700, idle=[(0, 112)]), writes(6200, 9)], (1, 0)),
+                ("as long a prompt half a second before, and the run goes on", [*alike, writes(4000, 9, 1)], (1, 0)),
+                ("the same, and the run is stopped 31 s later", [*alike, cancels(3691, 9), ends(3691.1)], (1, 0))):
             with self.subTest(name):
                 self.assertEqual(self.count(*lines), wanted)
 
@@ -487,7 +488,7 @@ class ServerLogTests(unittest.TestCase):
         def resent(later):
             return self.count(self.FIRST, cancels(3700, 7), asks(3700 + later, 10, 0, 640, idle=[(0, 640)]), writes(9000, 10))
         window = lane._RETRY_WITHIN_SECONDS
-        self.assertEqual([resent(later) for later in (0.4, 80, window - 1, window + 1, 2400)], [(1, 0), (1, 0), (1, 0), (0, 1), (0, 1)])
+        self.assertEqual([resent(later) for later in (0.4, 80, window - 1, window + 1, 2400)], [(1, 1), (1, 1), (1, 1), (1, 0), (1, 0)])
 
     def test_a_run_that_is_stopped_or_killed_has_none(self):
         """The no-retry control. As in saved logs of runs that were stopped: every open request is cancelled within a moment, and the server ends."""
@@ -505,12 +506,12 @@ class ServerLogTests(unittest.TestCase):
         again = asks(3701, 10, 0, 640, idle=[(0, 640)])
         self.assertEqual(self.count(LOADS, cancels(3700, 7), again, writes(3800, 10)), (0, 0))  # it never got a place
         self.assertEqual(self.count(self.FIRST, cancels(1000, 7), again, writes(3800, 10)), (0, 0))  # long before the limit, though the prompt comes back
-        self.assertEqual(self.count(self.FIRST, cancels(3700, 7), writes(3800, 8)), (0, 1))
+        self.assertEqual(self.count(self.FIRST, cancels(3700, 7), writes(3800, 8)), (1, 0))
         self.assertEqual(self.count(), (0, 0))
 
     def test_each_attempt_has_its_own_part(self):
         first = self.FIRST + cancels(3700, 7) + asks(3701, 8, 0, 640, idle=[(0, 640)])
-        self.assertEqual((self.count(first), self.count(first, LOADS, asks(5, 7, 0, 640), start=len(first))), ((1, 0), (0, 0)))
+        self.assertEqual((self.count(first), self.count(first, LOADS, asks(5, 7, 0, 640), start=len(first))), ((1, 1), (0, 0)))
 
 
 class ReplySpeedTests(unittest.TestCase):
@@ -542,19 +543,19 @@ class WhatLeavesTheMachineTests(unittest.TestCase):
     def sent(self, report, users=("fast", "time", "one", "speed")):
         return index_job.without_local_folders(report, [Path("/Users/somebody/runs")], users)
 
-    def rows(self, log=None, count=0, attempts=1, maybe=0):
+    def rows(self, log=None, count=0, attempts=1, near=0):
         """The rows of a whole tier, each verified by itself. GPQA Diamond's attempts say what the lane makes of this server log, or this count."""
         tier, panels = next(iter(index.TIERS.items()))
         found = []
         with tempfile.TemporaryDirectory() as folder:
             if log is not None:
                 (Path(folder) / "server.log").write_text(log)
-                count, maybe = lane.given_up_at_the_limit(Path(folder) / "server.log", index.REQUEST_SECONDS)
+                near, count = lane.cancelled_near_the_limit(Path(folder) / "server.log", index.REQUEST_SECONDS)
             for component, panel in panels.items():
                 report = made.report_of(component, panel)
                 if component == "gpqa_diamond":
                     last, = report["attempts"]
-                    last["server_logged"] = {"generations": 50, **({lane.ASKED_AGAIN: count} if count else {}), **({lane.MAYBE_AGAIN: maybe} if maybe else {})}
+                    last["server_logged"] = {"generations": 50, **({lane.NEAR_LIMIT: near} if near else {}), **({lane.ASKED_AGAIN: count} if count else {})}
                     report["attempts"] = [{"outcome": "interrupted", "wall_seconds": 0.0, "server_logged": {"generations": 20}}] * (attempts - 1) + [last]
                 for number, attempt in enumerate(report["attempts"]):
                     attempt["started_unix"] = 1766000000 + number
@@ -567,8 +568,9 @@ class WhatLeavesTheMachineTests(unittest.TestCase):
         self.assertTrue(all(row["verified"] and row["score"] is not None for row in clean))
         before = index.index_of(clean)
         self.assertEqual((before["verified"], before["not_verified"]), (True, []))
-        said = {1: "at least 1 request reached the request time limit and was asked again", 3: "at least 3 requests reached the request time limit and were asked again"}
-        why = {"reason": "request_timeout_retry", "words": "a question was asked again after its request reached the time limit"}
+        said = {1: "in at least 1 case the same prompt was asked again after a cancellation near the request time limit",
+                3: "in at least 3 cases the same prompt was asked again after a cancellation near the request time limit"}
+        why = {"reason": "request_timeout_retry", "words": "the same prompt was asked again after a cancellation near the request time limit"}
         for count, words in said.items():
             rows = self.rows(count=count)
             now, row = index.index_of(rows), next(one for one in rows if one["component"] == "gpqa_diamond")
@@ -602,10 +604,10 @@ class WhatLeavesTheMachineTests(unittest.TestCase):
         row, = [one for one in rows if one["component"] == "gpqa_diamond"]
         self.assertEqual((index.index_of(rows)["verified"], row["verified"], row["not_verified"]), (True, True, []))
         self.assertEqual(self.sent({"components": json.loads(json.dumps(rows))}), {"components": json.loads(json.dumps(rows))})
-        self.assertEqual(row["harness_notes"].pop(index.MAYBE_AGAIN), 1)
-        row["remarks"].remove("1 request was cancelled at the request time limit; it may have been asked again")
+        self.assertEqual(row["harness_notes"].pop(index.NEAR_LIMIT), 1)
+        row["remarks"].remove("1 request was cancelled near the request time limit")
         self.assertEqual(json.dumps(rows, sort_keys=True), json.dumps(clean, sort_keys=True))
-        self.assertEqual(index.maybe_again_words(3), "3 requests were cancelled at the request time limit; they may have been asked again")
+        self.assertEqual(index.near_limit_words(3), "3 requests were cancelled near the request time limit")
         retried = opened + asks(3699.5, 10, 2, 641) + cancels(3700, 7) + asks(3700.6, 11, 0, 640, idle=[(0, 640)]) + writes(3800, 11)
         self.assertFalse(index.index_of(self.rows(log=retried))["verified"])
 
@@ -616,18 +618,32 @@ class WhatLeavesTheMachineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "server.log"
             path.write_text(log)
-            logged = lane._server_logged({"limits": {"request_timeout_seconds": index.REQUEST_SECONDS}}, path, 0)
-        self.assertEqual(logged, {"generations": 0, "output_tokens": 0, "sampler_chains": [], "samplers": [], lane.ASKED_AGAIN: 1})
+            logged, elsewhere = (lane._server_logged({"panel": panel, "limits": {"request_timeout_seconds": index.REQUEST_SECONDS}}, path, 0) for panel in ("gpqa-diamond-50-v1", "mmlu-pro-compare-1000-v1"))
+        nothing = {"generations": 0, "output_tokens": 0, "sampler_chains": [], "samplers": []}
+        self.assertEqual(logged, {**nothing, lane.NEAR_LIMIT: 1, lane.ASKED_AGAIN: 1})
+        self.assertEqual(elsewhere, {**nothing, lane.NEAR_LIMIT: 1})  # a panel in which two questions can have one prompt: only the cancellation is a fact
         clean, rows = self.rows(), self.rows(log=log)
         sent = json.loads(json.dumps(self.sent(json.loads(json.dumps({"index": index.index_of(rows), "components": rows})))))
         row, = [one for one in sent["components"] if one["component"] == "gpqa_diamond"]
         before, = [one for one in clean if one["component"] == "gpqa_diamond"]
         self.assertEqual({name: row[name] for name in row if row[name] != json.loads(json.dumps(before[name]))}, {
-            "harness_notes": {**before["harness_notes"], "requests that reached the request time limit and were asked again, at least": 1}, "verified": False,
-            "remarks": row["remarks"], "not_verified": [{"reason": "request_timeout_retry", "words": "a question was asked again after its request reached the time limit"}]})
-        self.assertEqual([line for line in row["remarks"] if line not in before["remarks"]], ["at least 1 request reached the request time limit and was asked again"])
+            "harness_notes": {**before["harness_notes"], "requests that were cancelled near the request time limit": 1, "times that the same prompt was asked again after that, at least": 1}, "verified": False,
+            "remarks": row["remarks"], "not_verified": [{"reason": "request_timeout_retry", "words": "the same prompt was asked again after a cancellation near the request time limit"}]})
+        self.assertEqual([line for line in row["remarks"] if line not in before["remarks"]], ["1 request was cancelled near the request time limit", "in at least 1 case the same prompt was asked again after a cancellation near the request time limit"])
         for secret in (task, retry, tokens, "cancel task", "launch_slot_", "checking sim", "id_task", "task.n_tokens"):
             self.assertNotIn(str(secret), json.dumps(sent))
+
+    def test_the_panels_of_which_a_returning_prompt_says_something(self):
+        """Every counted one-reply benchmark of the Standard and the Complete tier, and none that is known to hold one prompt twice."""
+        wanted = {panel for panels in index.TIERS.values() for name, panel in panels.items() if name in ("gpqa_diamond", "mmlu_pro", "ifbench", "livecodebench")}
+        self.assertEqual(lane.ONE_PROMPT_EACH, wanted)
+        for panel in wanted:
+            items = lane.load_panel(panel)["item_ids"]
+            self.assertEqual(len(items), len(set(items)), panel)
+
+    def test_no_sentence_says_why_a_request_was_cancelled(self):
+        for words in (index.near_limit_words(2), index.asked_again_words(2), index.TIMEOUT_RETRY_WORDS, index.NEAR_LIMIT, index.ASKED_AGAIN):
+            self.assertNotRegex(words, "reached|timed out|because|may have")
 
     def test_every_new_sentence_passes_the_filter_as_it_is_and_holds_only_fixed_words_and_numbers(self):
         request = {"limits": {"output_tokens_per_item": REPLY, "request_timeout_seconds": index.REQUEST_SECONDS}}

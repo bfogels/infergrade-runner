@@ -2107,8 +2107,12 @@ def _server_evidence(log: Path, start: int = 0, end: Optional[int] = None) -> Di
             "samplers": [dict(sampler) for sampler in sorted(samplers, key=repr)]}
 
 
-ASKED_AGAIN = "asked_again_at_the_time_limit"  # in an attempt's `server_logged`, only where it is not 0: at least so many, each shown by the same prompt coming back
-MAYBE_AGAIN = "cancelled_at_the_time_limit"  # and in the same way those of which the log does not show that. It is evidence of a time limit, and of no retry
+NEAR_LIMIT = "cancelled_near_the_time_limit"  # in an attempt's `server_logged`, only where it is not 0
+ASKED_AGAIN = "same_prompt_again_after_that"  # and after how many of those at least the same prompt was asked again. Only for these panels:
+# No two questions of these have one prompt, and their harness sends one request for each. Both were looked up in whole saved runs of each panel. A panel that is not
+# here can have two (the 1,000 questions of MMLU-Pro have three such pairs), so there a prompt that comes back says nothing.
+ONE_PROMPT_EACH = frozenset(("gpqa-diamond-50-v1", "mmlu-pro-compare-batch-1-v1", "ifbench-30-v1", "livecodebench-v6-30-v1",
+                             "gpqa-diamond-100-v1", "mmlu-pro-compare-batches-1-2-v1", "ifbench-batches-1-3-v1", "livecodebench-v6-90-v1"))
 _CLOCK = re.compile(rb"(\d+)\.(\d\d)\.(\d{3})\.(\d{3}) ")  # how llama-server begins a line: minutes, seconds, thousandths, millionths since its start
 _LAUNCHED = re.compile(rb"slot launch_slot_: id +(\d+) \| task (\d+) \| processing task")
 _PROMPT = re.compile(rb"\| task (\d+) \| new prompt, [^\n]*task\.n_tokens = (\d+)")
@@ -2126,39 +2130,44 @@ _RETRY_WITHIN_SECONDS = 90.0
 _STOPS_WITHIN_SECONDS = 10.0
 
 
-def given_up_at_the_limit(log: Path, limit_seconds: float, start: int = 0) -> Tuple[int, int]:
-    """(how many requests at least the harness gave up at the request time limit and then asked again, how many more were cancelled at that limit), by llama-server's
-    own log from `start` on. The first number is a fact about the run, and the second is not one about retries.
+def cancelled_near_the_limit(log: Path, limit_seconds: float, start: int = 0) -> Tuple[int, int]:
+    """(how many requests were cancelled near the request time limit, after how many of these at least the same prompt was asked again), by llama-server's own log
+    of one attempt, which begins at `start`. Neither number says why.
 
-    The server writes "cancel task" for every request whose client went away, also when a run is stopped, and what is launched next can be another question: also one
-    with as long a prompt, with the same beginning, or in the same moment. So a request counts as asked again only with all of these:
+    **Cancelled.** The server writes "cancel task" for every request whose client went away, also when a run is stopped. So one counts only after it had run for
+    nearly the whole limit by the server's clock, and only where the server went on afterwards.
 
-    - it was cancelled after it had run for the whole limit, by the server's clock;
-    - within the time in which the harnesses ask again the server launched a request, and compared its prompt before with what its idle places held. Of the place that the cancelled request had last it wrote that
-      all n of the n tokens are the same (`server_slot_sched::select`: the common prefix of the place's tokens and the new prompt, of the new prompt's length);
-    - and the cancelled request's prompt was n tokens long too. The place holds that prompt and then what was written to it, so the two prompts are the same, token for token.
+    **The same prompt again.** What is launched next can be another question, also one with as long a prompt, with the same beginning, or in the same moment. So a
+    launch counts only with all of these, in one start of the server:
 
-    All of them would also be true of another question with exactly the same prompt, asked within that time after the first was given up for good. No benchmark of the Standard tier has two.
+    - the server compared the new prompt with the place that the cancelled request had, and all n of its n tokens are the same (`server_slot_sched::select`: the
+      common prefix of the place's tokens and the whole new prompt, and that prompt's length);
+    - nothing else was launched in that place since, and the cancelled request's own prompt was n tokens long as well. From its launch on the place holds the start
+      of that prompt, then all of it, then what was written to it (`pre_decode`: `keep_first`, `push_back`). Context shift, which would change that, is off;
+    - it came within the time in which the harnesses ask again. Each launch counts for one request.
+
+    Then the two prompts are the same, token for token. That it is the same question follows only where no two questions have one prompt: see `ONE_PROMPT_EACH`.
     "At least", because the server compares nothing where the place is still busy or was given to another request first, and in a part of a log that one queue shares
-    out. In saved logs a quarter of the launches have no such line. No saved log has a real retry at the limit: that one looks like this follows from the server's
+    out. In saved logs a quarter of the launches have no such line. No saved log has a real retry near the limit: that one looks like this follows from the server's
     source (b13368 and b13714) and was not seen. The harnesses' own logs are no better: Inspect's says nothing at the level that we ask for, and the client's
     "Retrying request" names no request. Only the two numbers leave this function."""
     if not log.is_file():
         return 0, 0
-    again = maybe = 0
+    near = again = 0
     tasks: Dict[bytes, Dict[str, Any]] = {}  # when each was launched and given up, and its prompt's length
     holder: Dict[bytes, bytes] = {}  # the last task of each place
     whole: Set[Tuple[bytes, int]] = set()  # the places that hold the whole of the prompt that is launched next, from its start on, and its length
     now = 0.0
 
-    def without_a_sign() -> int:
-        return sum(one["late"] is not None and not one["again"] and now - one["late"] > _STOPS_WITHIN_SECONDS for one in tasks.values())
+    def went_on() -> int:
+        """Those of this start of the server that no stop cancelled."""
+        return sum(one["late"] is not None and (one["again"] or now - one["late"] > _STOPS_WITHIN_SECONDS) for one in tasks.values())
 
     with log.open("rb") as lines:
         lines.seek(start)
         for line in lines:
             if b"load_model: loading model" in line:  # another start of the server: its clock, its places and its tasks begin again
-                maybe += without_a_sign()
+                near += went_on()
                 tasks, holder, whole, now = {}, {}, set(), 0.0
                 continue
             clock = _CLOCK.match(line)
@@ -2182,13 +2191,13 @@ def given_up_at_the_limit(log: Path, limit_seconds: float, start: int = 0) -> Tu
             elif cancelled and cancelled.group(1) in tasks:
                 one = tasks[cancelled.group(1)]
                 one["late"] = now if now - one["at"] >= _NEARLY * limit_seconds else None
-    return again, maybe + without_a_sign()
+    return near + went_on(), again
 
 
 def _server_logged(request: Mapping[str, Any], log: Path, start: int) -> Dict[str, Any]:
-    """An attempt's `server_logged`. One without a request that reached the time limit keeps its exact fields."""
-    again, maybe = given_up_at_the_limit(log, request["limits"]["request_timeout_seconds"], start)
-    return {**_without_lengths(_server_evidence(log, start)), **({ASKED_AGAIN: again} if again else {}), **({MAYBE_AGAIN: maybe} if maybe else {})}
+    """An attempt's `server_logged`. One without a request that was cancelled near the time limit keeps its exact fields."""
+    near, again = cancelled_near_the_limit(log, request["limits"]["request_timeout_seconds"], start)
+    return {**_without_lengths(_server_evidence(log, start)), **({NEAR_LIMIT: near} if near else {}), **({ASKED_AGAIN: again} if again and request["panel"] in ONE_PROMPT_EACH else {})}
 
 
 _REPLY = re.compile(rb"print_timing: [^\n]*\| +eval time = +([\d.]+) ms / +(\d+) tokens")
