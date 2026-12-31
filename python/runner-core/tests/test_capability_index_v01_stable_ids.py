@@ -509,7 +509,7 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
 
         not_now = {"found": None}
         for target, name, value in ((index, "MEASURED_ON", ("metal",)), (escalate, "memory_of", lambda request, cache, say, go=None: seen), (escalate, "free_mac_mib", lambda _seen: 15200.0), (escalate, "mac_memory", lambda enough=None: {"mib": 15200.0, "stands": False}),
-                                    (measured, "burst", lambda _base, _request, count, *_: 100.0 * min(count, 8) - count), (measured, "busy", lambda: not_now["found"]), (measured.lane, "_free_port", lambda: 18080), (measured.lane, "leashed", lambda *_: contextlib.nullcontext()),
+                                    (measured, "burst", lambda _base, _request, count, *_: 100.0 * min(count, 8) - count), (measured, "busy", lambda *_, **__: not_now["found"]), (measured.lane, "_free_port", lambda: 18080), (measured.lane, "leashed", lambda *_: contextlib.nullcontext()),
                                     (measured.lane, "_wait_ready", lambda *_: None), (measured.lane, "default_cache", lambda: self.root / "cache"), (index.queue, "run", queued),
                                     (lane, "run", lambda *given, settle=None, by_this_macs_memory=False, **named: plain(*given, **named))):
             patch = mock.patch.object(target, name, value)

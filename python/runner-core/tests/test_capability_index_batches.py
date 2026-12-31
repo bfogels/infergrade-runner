@@ -621,7 +621,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
             self.context = int(command[command.index("-c") + 1]) // int(command[command.index("-np") + 1])
             yield None
         patches = contextlib.ExitStack()
-        for target, name, value in ((index, "MEASURED_ON", ("metal",)), (measured, "burst", burst), (measured, "busy", lambda: busy), (measured.lane, "_wait_ready", lambda *_: None), (measured.lane, "_free_port", lambda: 1),
+        for target, name, value in ((index, "MEASURED_ON", ("metal",)), (measured, "burst", burst), (measured, "busy", lambda *_, **__: busy), (measured.lane, "_wait_ready", lambda *_: None), (measured.lane, "_free_port", lambda: 1),
                                     (measured.lane, "leashed", leashed), (measured.lane, "default_cache", lambda: self.root / "cache")):
             patches.enter_context(mock.patch.object(target, name, value))
         return patches
@@ -757,6 +757,40 @@ class BatchRunTests(made.CandidateFiveRunTests):
                                  (1, index.at_once_measured.NO_READING, {"not_measured": "another local model server or benchmark is running", "ceiling": 9, "words": words}))
                 self.assertIn(words + " (another local model server or benchmark is running).", said)
                 self.assertNotIn("as many as this Mac's free memory held", said)
+
+    def test_one_at_a_time_after_a_busy_machine_is_no_leave_to_ask_beside_it(self):
+        """The number is a fallback for later. The benchmark waits for the machine by itself, and asks nothing while that is busy."""
+        problem, seen = "another local model server or benchmark is running", []
+        with self.measuring(self.STUDIO):
+            def busy(*_, **__):
+                seen.append(1)  # from here on for the benchmark's own look as well
+                return problem
+            with mock.patch.object(index.at_once_measured, "busy", busy), mock.patch.object(index, "wait_until_free", lambda _say, _shared=False: problem if seen else None):
+                code, said, _, asked = self.on_a_mac("still-busy", free=15200.0)
+        self.assertEqual((code, asked, self.bursts), (2, [], []), said)
+        self.assertIn("; using 1.", said)
+        self.assertIn("the machine stayed busy, so the run ends here", said)
+        self.assertIn(problem, self.read("still-busy", "index-run.json")["notes"]["gpqa_diamond"]["problem"])
+
+    def test_the_numbers_at_once_of_a_row_agree_with_each_other_however_they_came_about(self):
+        """`slots` is what was asked with, `used` is the same number, and neither is above `asked` or what memory held."""
+        def fails(*_):
+            raise lane.HarnessError("the server did not answer")
+        slow = {count: 3.0 + count / 10 for count in self.STUDIO}  # even one is too slow
+        for name, table, burst, busy in (("fast", self.STUDIO, None, None), ("slow", slow, None, None), ("failed", self.STUDIO, fails, None), ("busy", self.STUDIO, None, "another local model server or benchmark is running")):
+            with self.subTest(name), contextlib.ExitStack() as stack:
+                shutil.rmtree(self.root / "cache", ignore_errors=True)  # nothing is kept of the case before
+                stack.enter_context(self.measuring(table, busy=busy))
+                if burst:
+                    stack.enter_context(mock.patch.object(index.at_once_measured, "burst", burst))
+                code, said, _, _ = self.on_a_mac(name, free=15200.0)
+                self.assertEqual(code, 0, said)
+                rows = self.read(name)["components"]
+                self.assertEqual({row["slots"] for row in rows}, {8 if name == "fast" else 1})
+                for row in rows:  # with a cap: `test_a_measurement_is_no_look_at_the_memory` of v0.2
+                    why = row["at_once_chosen"]
+                    self.assertEqual((row["slots"], "capped" in why), (why["used"], False))
+                    self.assertTrue(1 <= why["used"] <= why["measurement"]["ceiling"] <= why["asked"] == 16, why)
 
     def queued(self, output, *extra, mac=False, ends=None, room=99, **named):
         """A run with --one-queue. The queue's own server and harnesses are replaced: each benchmark leaves what the lane would leave."""

@@ -289,14 +289,20 @@ def _kept(folder: Path, key: Mapping[str, Any]) -> Dict[str, Any]:
 
 # The choice ----------------------------------------------------------------------------------------
 
-def busy(shared: bool = False) -> Optional[str]:
-    """Why the machine cannot be measured now, by the lane's own look, or None. Looked for a moment longer only, and never waited for."""
-    until = time.monotonic() + GRACE_SECONDS
+def busy(deadline: float, stopped: Callable[[], Any] = lambda: None, wait: bool = True) -> Optional[str]:
+    """Why the machine cannot be measured now, by the look that the lane makes before it starts a benchmark, or None. With `wait` it is looked at for a moment
+    longer, never past the `deadline` of the whole measurement and not after a stop. Nothing is started here."""
+    until = min(time.monotonic() + GRACE_SECONDS, deadline)
     while True:
-        problem = lane.readiness_problem(lane.machine_sample(), not shared and lane.competing_benchmark())
-        if not problem or time.monotonic() > until:
+        problem = lane.readiness_problem(lane.machine_sample(), lane.competing_benchmark())
+        left = until - time.monotonic()
+        if not problem or not wait or left <= 0 or stopped():
             return problem
-        time.sleep(2)
+        time.sleep(min(2, left))
+
+
+class _Busy(lane.HarnessError):
+    """The machine became busy after it had been ready, before a server was started."""
 
 
 def _whole(counts: Sequence[int], readings: Mapping[int, Sequence[float]]) -> List[int]:
@@ -349,6 +355,7 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
     if len(counts) < 2:
         return {"not_measured": "memory allows one at a time, so there is nothing to choose"}
     folder, began = cache / KEPT, time.monotonic()
+    deadline = began + settings["seconds"] if until is None else until  # for the waits, the loading and the readings together
     readings: Dict[int, List[float]] = {}
     earlier: Mapping[int, List[float]] = {}
 
@@ -367,7 +374,10 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
         trying = [count for count in counts if count not in known]
         trying = sorted({*trying, choice_in_time(earlier, known, request)[0]}) if trying and known else trying
         if trying:
-            problem = busy()
+            with lane._Stop() as waiting:
+                problem = busy(deadline, lambda: waiting.reason)
+            if waiting.reason:
+                raise lane.HarnessError("interrupted while the server was measured")
             if problem:
                 return nothing(problem, again=BUSY)
             cache.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -376,10 +386,20 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
                 if not locked:
                     stack.enter_context(file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."))
                 stop, scratch = stack.enter_context(lane._Stop()), Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="ig-at-once-")))
-                deadline = until or began + settings["seconds"]
+                started: List[int] = []
 
                 @contextlib.contextmanager
                 def server(places: int) -> Any:
+                    # Looked at again right before each start: the lock and the wait before it took time. A server of this measurement that has just ended can leave the
+                    # memory pressure raised for a while, so before a later one it is waited for once more.
+                    unready = busy(deadline, lambda: stop.reason, wait=bool(started))
+                    if stop.reason:
+                        raise lane.HarnessError("interrupted while the server was measured")
+                    if unready:
+                        raise _Busy(unready)
+                    if time.monotonic() >= deadline:
+                        raise lane.HarnessError("the time for the measurement was over before its server was started")
+                    started.append(places)
                     port = lane._free_port()
                     with lane.serving(request, port, places, lane._base_env({"HOME": str(scratch)}), scratch / "server.log", scratch, go=gate(places, request["server"]["context_tokens"]) if gate else None) as process:
                         lane._wait_ready("http://127.0.0.1:%d/health" % port, process, stop, deadline, lambda: None)
@@ -405,7 +425,7 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
     except lane.HarnessError as error:
         if str(error).startswith("interrupted"):
             raise
-        return nothing(str(error).replace("; see private/server.log", ""), again=None if isinstance(error, lane.NoRoom) else FAULT)  # the memory gate's no is no passing fault
+        return nothing(str(error).replace("; see private/server.log", ""), again=None if isinstance(error, lane.NoRoom) else BUSY if isinstance(error, _Busy) else FAULT)  # the memory gate's no is no passing fault
     except RuntimeError as error:  # the lane's lock
         return nothing(str(error))
     except (OSError, ValueError, urllib.error.URLError) as error:
@@ -414,7 +434,8 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
 
 def best_known(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any], cache: Path, say: Callable[[str], None], *, afresh: bool = False, locked: bool = False,
                gate: Optional[Callable[[int, int], lane.Go]] = None) -> Dict[str, Any]:
-    """`measured`, and always with a number in `used`. Where it fails by a passing fault, or the machine was busy, it is made once more, in what is left of the time for
+    """`measured`, and always with a number in `used`. That number starts nothing: the benchmark goes through its own look at the machine, the lane's lock and the
+    memory gate before it runs, whatever was chosen here. Where it fails by a passing fault, or the machine was busy, it is made once more, in what is left of the time for
     the whole: not after a stop, not where the memory gate kept it from starting, and not when the time is over. Then the whole rounds of both decide, the
     later reading where a number has two, and without any it is 1. `words` says which of these happened."""
     began, heard = time.monotonic(), lane._Stop.heard

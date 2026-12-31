@@ -7,7 +7,9 @@ import own_folders  # noqa: F401 - first, so that no test touches the folders of
 import contextlib
 import hashlib
 import json
+import os
 from pathlib import Path
+import signal
 import tempfile
 import time
 import unittest
@@ -212,20 +214,6 @@ class TheTimeOfOneReplyTests(HowManyAtOnceTests):
         with mock.patch.object(lane._Stop, "heard", 0), self.assertRaisesRegex(lane.HarnessError, "^interrupted"):
             tried(stopped)
 
-    def test_a_busy_machine_is_tried_once_more_and_then_asked_one_at_a_time(self):
-        for problem in ("memory pressure is elevated or unknown (level 2)", "another local model server or benchmark is running"):
-            for looks, wanted, words in (([problem, None], 16, "16 at once was the fastest, also with one place idle. The speed measurement failed once and was repeated"),
-                                         ([problem, problem], 1, "The speed measurement failed twice, because the machine was busy; using 1. How long one reply takes here is not known")):
-                with self.subTest((problem, wanted)):
-                    self.setUp()
-                    said, seen = [], iter(looks)  # a third look would be an error
-                    with mock.patch.object(lane, "leashed", lambda *_: contextlib.nullcontext()), mock.patch.object(lane, "_wait_ready"), mock.patch.object(lane, "_free_port", return_value=1), \
-                            mock.patch.object(at_once, "burst", steady(SMALL_AND_FAST)), mock.patch.object(at_once, "busy", side_effect=lambda: next(seen)):
-                        used, why = index.fastest_under("metal", 16, BY_MEMORY, self.request, {}, self.work / "cache", said.append, [], gate=None)
-                    self.assertEqual((used, why["measurement"]["words"], list(seen)), (wanted, words, []))
-                    self.assertIn(words, " ".join(said))
-                    self.assertNotIn(at_once.AGAIN, why["measurement"])
-
     def test_a_backend_that_is_not_measured_keeps_what_memory_holds_and_says_that_time_was_not_checked(self):
         used, why = self.under(16, self.failing(SMALL_AND_FAST, lambda _number: True)[0], kind="cuda")
         self.assertEqual((used, why["used"], why["because"], why["measurement"]), (16, 16, "memory_estimate", {"not_measured": at_once.NOT_ON_THIS_BACKEND}))
@@ -248,6 +236,114 @@ class TheTimeOfOneReplyTests(HowManyAtOnceTests):
         self.assertEqual((lines(4, 4), lines(4, None), lines(4, 2, kind="cuda"), lines(4, None, "WARNING: late", request=False)), ([], [], [], []))
         self.assertEqual(lines(8, 4, "WARNING: late"), ["WARNING: 8 at once does not fit in memory now, by the estimate that Runner goes by: 4 would. The run starts all the same, and stops if memory becomes critical.", "WARNING: late."])
         self.assertIn("not even one at a time fits", lines(1, 1, said=index.NOT_EVEN_ONE + ": x")[0])
+
+
+class BusyMachineTests(HowManyAtOnceTests):
+    """The one more look at a busy machine: one deadline for both looks and any measurement, and no server beside other work."""
+    locals().update({name: None for name in dir(HowManyAtOnceTests) if name.startswith("test_")})
+    PROBLEM = "memory pressure is elevated or unknown (level 2)"
+
+    def measure(self, busy_at, seconds=300.0, look_takes=0.0, looked=lambda _count: None, slept=lambda: None, gate=None, lock_takes=0.0):
+        """What the index makes of a machine that is busy where `busy_at(seconds since the beginning, looks so far)` is true. The clock is made up. Notes each start
+        of a server with its moment, and the deadline that its loading has."""
+        clock, self.looks, self.starts, self.said, self.deadlines = [0.0], 0, [], [], []
+
+        def sleep(length):
+            clock[0] += length
+            slept()
+
+        def look(_sample, _competing):
+            self.looks += 1
+            clock[0] += look_takes
+            looked(self.looks)
+            return self.PROBLEM if busy_at(clock[0], self.looks) else None
+
+        @contextlib.contextmanager
+        def serving(*_, **__):
+            self.starts.append(clock[0])
+            yield None
+
+        @contextlib.contextmanager
+        def lock(*given, **named):
+            clock[0] += lock_takes
+            with plain_lock(*given, **named):
+                yield
+        plain_lock = at_once.file_lock
+        # Only this module's clock: `time` itself stays as it is for the threads and locks of Python.
+        made_up = mock.Mock(monotonic=lambda: clock[0], sleep=sleep, strftime=time.strftime, gmtime=time.gmtime)
+        with mock.patch.object(at_once, "time", made_up), mock.patch.object(lane, "readiness_problem", look), mock.patch.object(at_once, "file_lock", lock), \
+                mock.patch.object(lane, "machine_sample", return_value={}), mock.patch.object(lane, "competing_benchmark", return_value=False), mock.patch.object(lane, "serving", serving), \
+                mock.patch.object(lane, "_wait_ready", lambda _url, _process, _stop, deadline, _tick: self.deadlines.append(deadline)), mock.patch.object(lane, "_free_port", return_value=1), \
+                mock.patch.object(at_once, "burst", steady(SMALL_AND_FAST)), mock.patch.dict(at_once.SETTINGS, {"seconds": seconds}):
+            try:
+                return index.fastest_under("metal", 16, BY_MEMORY, self.request, {}, self.work / "cache", self.said.append, [], gate=gate)
+            finally:
+                self.ended = clock[0]
+
+    def tries(self):
+        return 1 + sum("is made once more" in line for line in self.said)
+
+    def test_a_machine_that_stays_busy_is_waited_for_twice_and_nothing_is_started(self):
+        used, why = self.measure(lambda _seconds, _looks: True)
+        words = "The speed measurement failed twice, because the machine was busy; using 1. How long one reply takes here is not known"
+        self.assertEqual((used, why["because"], why["measurement"]["words"], self.starts, self.ended, self.tries()), (1, at_once.NO_READING, words, [], 2 * at_once.GRACE_SECONDS, 2))
+        self.assertIn(words, " ".join(self.said))
+        self.assertNotIn(at_once.AGAIN, why["measurement"])
+
+    def test_both_waits_have_one_deadline(self):
+        self.measure(lambda _seconds, _looks: True, seconds=200)
+        self.assertEqual((self.ended, self.starts, self.tries()), (200, [], 2))  # 120, and the 80 that are left
+        self.measure(lambda _seconds, _looks: True, seconds=50)
+        self.assertEqual((self.ended, self.starts, self.tries()), (50, [], 1))  # the first wait has used all of it
+
+    def test_a_machine_that_becomes_ready_is_measured_with_what_is_left(self):
+        used, why = self.measure(lambda seconds, _looks: seconds < 150)
+        self.assertEqual((used, self.starts, self.deadlines, self.tries()), (16, [150], [300], 2))
+        self.assertEqual(why["measurement"]["words"], "16 at once was the fastest, also with one place idle. The speed measurement failed once and was repeated")
+
+    def test_no_server_is_started_after_the_deadline(self):
+        # A review's case: one second for the whole, and looks that take 0.8 s each. Busy at the first look and ready at the second, or ready at both.
+        for busy_at in (lambda _seconds, looks: looks == 1, lambda _seconds, _looks: False):
+            self.setUp()
+            used, _ = self.measure(busy_at, seconds=1.0, look_takes=0.8)
+            self.assertEqual((used, self.starts), (1, []))
+        self.setUp()
+        used, _ = self.measure(lambda *_: False, lock_takes=400)  # or something between the look and the start takes all of it
+        self.assertEqual((used, self.starts, self.tries()), (1, [], 1))
+
+    def test_it_is_looked_at_again_right_before_a_server_is_started(self):
+        used, _ = self.measure(lambda _seconds, looks: looks == 2)  # ready at first, busy when the server is due, and ready for the second try
+        self.assertEqual((used, len(self.starts), self.looks, self.tries()), (16, 1, 4, 2))
+        self.setUp()
+        used, why = self.measure(lambda _seconds, looks: looks % 2 == 0)  # busy each time that one is due
+        self.assertEqual((used, self.starts, self.looks), (1, [], 4))
+        self.assertIn("because the machine was busy", why["measurement"]["words"])
+
+    def test_a_stop_in_any_wait_or_look_starts_nothing_and_is_not_tried_again(self):
+        def stop():
+            os.kill(os.getpid(), signal.SIGTERM)
+        # In the first wait, and in the second, which begins after 120 s.
+        for wanted, tries in ((5, 1), (65, 2)):
+            waits = []
+            with self.subTest(wanted), lane._Stop():
+                with self.assertRaisesRegex(lane.HarnessError, "^interrupted"):
+                    self.measure(lambda _seconds, _looks: True, slept=lambda: (waits.append(1), len(waits) == wanted and stop()))  # noqa: B023 - called here and now
+                self.assertEqual((self.starts, len(waits), self.tries()), ([], wanted, tries))
+        # During a look at a machine that is ready: the first one, and the one right before the server's start. Inside another stop, as a later reply limit has it, and outside one.
+        for number in (1, 2):
+            for outer in (lane._Stop, contextlib.nullcontext):
+                with self.subTest((number, outer)), outer():
+                    with self.assertRaisesRegex(lane.HarnessError, "^interrupted"):
+                        self.measure(lambda *_: False, looked=lambda count: count == number and stop())  # noqa: B023
+                    self.assertEqual((self.starts, self.tries()), ([], 1))
+
+    def test_a_refused_admission_and_a_lock_that_is_held_are_not_tried_again(self):
+        def no_room(*_):
+            raise lane.NoRoom("16 questions at once need more")
+        self.assertEqual((self.measure(lambda *_: False, gate=no_room)[0], self.starts, self.tries()), (1, [], 1))
+        with lane.file_lock(self.work / "cache/benchmark.lock"):
+            used, why = self.measure(lambda *_: False)
+        self.assertEqual((used, why["measurement"]["not_measured"], self.starts, self.tries()), (1, "Another public benchmark run is active.", [], 1))
 
 
 class AskedAgainTests(harness_tests.RunTests):

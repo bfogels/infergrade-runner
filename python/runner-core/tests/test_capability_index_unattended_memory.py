@@ -287,7 +287,7 @@ class UnattendedMemory(worker.RealRunHere):
                 raise fails
             return count * 100.0
         with contextlib.ExitStack() as stack:
-            for target, name, value in ((index, "MEASURED_ON", ("metal",)), (measured, "burst", burst), (measured, "busy", lambda: None), (lane, "_free_port", lambda: 18080),
+            for target, name, value in ((index, "MEASURED_ON", ("metal",)), (measured, "burst", burst), (measured, "busy", lambda *_, **__: None), (lane, "_free_port", lambda: 18080),
                                         (lane, "leashed", lambda *_: contextlib.nullcontext()), (lane, "_wait_ready", lambda *_: None)):
                 stack.enter_context(mock.patch.object(target, name, value))
             plain = lane.run
@@ -458,7 +458,7 @@ class UnattendedMemory(worker.RealRunHere):
                   "agent tasks": (1, lambda go: index.agent_tasks._server(request, private, stop, 0.0, go=go).__enter__()),
                   "a second model beside it": (None, lambda go: lane.tau2.customer(request, {}, 18081, private, {}, lambda *_: None, go).__enter__())}
         with contextlib.ExitStack() as stack:
-            for target, name, value in ((lane, "leashed", mock.Mock(side_effect=Started)), (index.at_once_measured, "busy", lambda: None), (index.agent_tasks, "_as_panel", lambda one: one),
+            for target, name, value in ((lane, "leashed", mock.Mock(side_effect=Started)), (index.at_once_measured, "busy", lambda *_, **__: None), (index.agent_tasks, "_as_panel", lambda one: one),
                                         (index.agent_tasks, "_with_pi", lambda _one: False), (lane.tau2, "_taken", lambda _port: False), (index.escalate, "mac_look", lambda: None)):
                 stack.enter_context(mock.patch.object(target, name, value))
             stack.enter_context(lane.every_start_needs_an_answer())
