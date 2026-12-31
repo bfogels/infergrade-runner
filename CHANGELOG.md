@@ -7,6 +7,16 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **An index run weighs the time of one reply when it chooses how many questions to ask at once.** On a Mac it passes over numbers at which a reply of the full limit would probably not end within a request's
+  time. That is an estimate from a short speed measurement, and a long reply can still run out of time. A measurement that fails is made once more, then the completed rounds decide, or it is one at a time: never the most that memory holds. `plan` warns about a `--slots` number that
+  does not fit in memory, or that by the kept speeds may be too high for the time of one reply. On NVIDIA cards the number is chosen as before, and the report says that time was not checked.
+
+- **An index report says when requests were cancelled near the request time limit.** The benchmark's remarks have their number, from the model server's own log. Where that log also shows that the same
+  prompt was asked again, the remarks say so, and the score is not verified (`request_timeout_retry`). The score, its interval and every count stay as they are. Requests that seem to
+  end because a run is stopped are left out, by a rule of thumb: the server ended within seconds of them. It cannot tell every stop.
+
+- **An index run keeps how long its replies took** in `reply-speeds.json` in its folder: the longest, the most tokens and the slowest long reply, beside the measured speed for one. It is in no report and is not sent.
+
 - **The contract bundle carries a settings rule and its test vectors** (contract 0.3.44). Experimental, and no run uses it. `settings_rule` v1 reads the sampler and the level of reasoning for a model file
   from what its maker publishes: `generation_config.json`, the file's own header and the chat templates, each as a document at a pinned commit. It contacts no host and renders no template. A source that says
   something wrong is invalid and ends the rule, and levels count only where the maker's template holds the effort selector to one set of words and the file's own header template says the same.

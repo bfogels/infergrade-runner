@@ -757,7 +757,7 @@ def _said_of_a_measurement(text: str) -> bool:
         locked = tuple(getattr(index_run(), "LOCKED", ()))
     except lane.HarnessError:
         locked = ()
-    if text in (NOTHING_TO_CHOOSE, MEASUREMENT_FAILED, _busy_words({}, True), *locked):
+    if text in (NOTHING_TO_CHOOSE, MEASUREMENT_FAILED, at_once.NOT_ON_THIS_BACKEND, _busy_words({}, True), *locked):
         return True
     level = re.fullmatch(r"[^()]{1,80} \(level ([0-9]{1,3}|None)\)", text)  # macOS's number for its memory pressure, or none where nobody could read it
     if level and text == _busy_words({"system": "Darwin", "pressure_level": level.group(1)}, False):

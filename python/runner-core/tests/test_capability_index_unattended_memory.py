@@ -287,7 +287,7 @@ class UnattendedMemory(worker.RealRunHere):
                 raise fails
             return count * 100.0
         with contextlib.ExitStack() as stack:
-            for target, name, value in ((index, "MEASURED_ON", ("metal",)), (measured, "burst", burst), (measured, "busy", lambda: None), (lane, "_free_port", lambda: 18080),
+            for target, name, value in ((index, "MEASURED_ON", ("metal",)), (measured, "burst", burst), (measured, "busy", lambda *_, **__: None), (lane, "_free_port", lambda: 18080),
                                         (lane, "leashed", lambda *_: contextlib.nullcontext()), (lane, "_wait_ready", lambda *_: None)):
                 stack.enter_context(mock.patch.object(target, name, value))
             plain = lane.run
@@ -297,7 +297,7 @@ class UnattendedMemory(worker.RealRunHere):
     def test_a_number_chosen_before_a_measurement_is_held_against_the_memory_after_it(self):
         many, one = 16000.0, 9000.0  # room for four at once, and for one
         for fails in (None, OSError("the server went away"), lane.HarnessError("the server did not answer")):
-            for left, places in ((many, 4), (one, 1), (SHORT, 0)):
+            for left, places in ((many, 1 if fails else 4), (one, 1), (SHORT, 0)):  # without a reading it is one from the start, and nothing is left to make smaller
                 with self.subTest((fails, left)), self.measuring(fails):
                     self.begin()
                     shutil.rmtree(self.work / "cache", ignore_errors=True)
@@ -310,7 +310,7 @@ class UnattendedMemory(worker.RealRunHere):
                     self.assertEqual((outcome["status"], self.names(), [request.get("concurrency", 1) for _, _, request in self.asked], self.flags(self.sent[0])), ("completed", ORDER, [places] * 4, []), self.said)
                     first = self.sent[0]["components"][0]["at_once_chosen"]
                     self.assertEqual((first["used"], first.get("capped"), "measurement" in first),
-                                     (places, None if places == 4 else {"from": 4, "to": 1, "because": "less_memory_was_free_at_the_start"}, True))
+                                     (places, None if places == 4 or fails else {"from": 4, "to": 1, "because": "less_memory_was_free_at_the_start"}, True))
 
     def numbers(self):
         """With how many at once each server was really started, in order."""
@@ -385,13 +385,13 @@ class UnattendedMemory(worker.RealRunHere):
         def readings(first_fails, all_fail=False):
             def burst(_base, _sampler, count, *_):
                 self.bursts.append(count)
-                if all_fail or first_fails and len(self.bursts) == 1:
+                if all_fail or first_fails and len(self.bursts) <= 2:  # both tries of the first measurement
                     raise OSError("the server went away")
                 return 700.0 if count == 2 else 100.0  # two at once would be fastest
             return burst
 
         self.enough = 16000.0
-        for case, burst, places in (("the first fails", readings(True), 4), ("all fail", readings(False, True), 4), ("all succeed", readings(False), 2)):
+        for case, burst, places in (("the first fails", readings(True), 1), ("all fail", readings(False, True), 1), ("all succeed", readings(False), 2)):
             for stops_after in (0, 1, 2, 3):
                 with self.subTest((case, stops_after)), self.measuring(), mock.patch.object(index.at_once_measured, "burst", burst):
                     self.begin()
@@ -402,7 +402,7 @@ class UnattendedMemory(worker.RealRunHere):
                         self.assertEqual((outcome["reason"], self.numbers()), (stopped_after(stops_after), [places] * stops_after), self.said)
                         # Room for the smaller number alone is no reason to go on with that.
                         self.asked.clear()
-                        self.room = lambda: 9000.0
+                        self.room = lambda: 9000.0 if places > 1 else SHORT  # noqa: B023
                         self.assertEqual((self.once(self.hub)["reason"], self.numbers()), (stopped_after(stops_after), []), self.said)
                         self.assertEqual((self.goes_on(), self.numbers()), (ORDER[stops_after:], [places] * (4 - stops_after)), self.said)
                     else:
@@ -458,7 +458,7 @@ class UnattendedMemory(worker.RealRunHere):
                   "agent tasks": (1, lambda go: index.agent_tasks._server(request, private, stop, 0.0, go=go).__enter__()),
                   "a second model beside it": (None, lambda go: lane.tau2.customer(request, {}, 18081, private, {}, lambda *_: None, go).__enter__())}
         with contextlib.ExitStack() as stack:
-            for target, name, value in ((lane, "leashed", mock.Mock(side_effect=Started)), (index.at_once_measured, "busy", lambda: None), (index.agent_tasks, "_as_panel", lambda one: one),
+            for target, name, value in ((lane, "leashed", mock.Mock(side_effect=Started)), (index.at_once_measured, "busy", lambda *_, **__: None), (index.agent_tasks, "_as_panel", lambda one: one),
                                         (index.agent_tasks, "_with_pi", lambda _one: False), (lane.tau2, "_taken", lambda _port: False), (index.escalate, "mac_look", lambda: None)):
                 stack.enter_context(mock.patch.object(target, name, value))
             stack.enter_context(lane.every_start_needs_an_answer())

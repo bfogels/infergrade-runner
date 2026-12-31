@@ -1204,9 +1204,11 @@ def every_start_needs_an_answer() -> Iterator[None]:
         _HELD.pop()
 
 
-def serving(request: Mapping[str, Any], port: int, places: int, env: Mapping[str, str], log: Path, cwd: Path, *, go: Optional[Go], command: Optional[List[str]] = None, reading: Any = None) -> Any:
+def serving(request: Mapping[str, Any], port: int, places: int, env: Mapping[str, str], log: Path, cwd: Path, *, go: Optional[Go], command: Optional[List[str]] = None, reading: Any = None,
+            last: Callable[[], None] = lambda: None) -> Any:
     """`leashed` for the model server of an index run or of anything that shares its lanes. `go` has to be given: None says that no gate watches this start.
-    The parts of a split model are looked at right before, each where it lies."""
+    The parts of a split model are looked at right before, each where it lies. That and a new look at the memory can take long: `last` is called after them, with
+    nothing between it and the start, and what it raises keeps the server from being started."""
     held = (request.get("model") or {}).get(split_model.FIELD)
     if held:
         check_parts(Path(request["model"]["path"]), held)
@@ -1214,6 +1216,7 @@ def serving(request: Mapping[str, Any], port: int, places: int, env: Mapping[str
         go.spend(places, request["server"]["context_tokens"], reading)
     elif _HELD:
         raise NotCleared("a model server was to be started without a look at the memory")
+    last()
     return leashed(command or server_command(request, port, places), env, log, cwd)
 
 
@@ -2107,6 +2110,114 @@ def _server_evidence(log: Path, start: int = 0, end: Optional[int] = None) -> Di
             "samplers": [dict(sampler) for sampler in sorted(samplers, key=repr)]}
 
 
+NEAR_LIMIT = "cancelled_near_the_time_limit"  # in an attempt's `server_logged`, only where it is not 0
+ASKED_AGAIN = "same_prompt_again_after_that"  # and after how many of those at least the same prompt was asked again. Only for these panels:
+# No two questions of these have one prompt, and their harness sends one request for each. Both were looked up in whole saved runs of each panel. A panel that is not
+# here can have two (the 1,000 questions of MMLU-Pro have three such pairs), so there a prompt that comes back says nothing.
+ONE_PROMPT_EACH = frozenset(("gpqa-diamond-50-v1", "mmlu-pro-compare-batch-1-v1", "ifbench-30-v1", "livecodebench-v6-30-v1",
+                             "gpqa-diamond-100-v1", "mmlu-pro-compare-batches-1-2-v1", "ifbench-batches-1-3-v1", "livecodebench-v6-90-v1"))
+_CLOCK = re.compile(rb"(\d+)\.(\d\d)\.(\d{3})\.(\d{3}) ")  # how llama-server begins a line: minutes, seconds, thousandths, millionths since its start
+_LAUNCHED = re.compile(rb"slot launch_slot_: id +(\d+) \| task (\d+) \| processing task")
+_PROMPT = re.compile(rb"\| task (\d+) \| new prompt, [^\n]*task\.n_tokens = (\d+)")
+# Before a launch the server compares the new prompt with what each idle place holds: how many tokens from the start are the same, of how many the new prompt has.
+_COMPARED = re.compile(rb"slot +select: id +(\d+) \| task -1 \| +- checking sim = [\d.]+ \((\d+)/(\d+)\)")
+_CANCELLED = re.compile(rb"stop: cancel task, id_task = (\d+)")
+# A harness counts from when it sends a request, and the server from when it gives it a place, a moment later. So a little less than the whole limit is enough.
+_NEARLY = 0.97
+
+
+# How long after the cancellation the same prompt still is its retry. The longest wait of the pinned harnesses before they ask again is EvalScope's: 10, 20, 40, then
+# 80 seconds (`retry_call`, with its 5 attempts and interval of 10). Its client's own and Inspect's are under 10. The place that the request had is free by then.
+_RETRY_WITHIN_SECONDS = 90.0
+# A rule of thumb. At a stop every open request is cancelled and the server ends, in the saved logs within 3.4 s. Where it goes on for longer than this it is taken as not
+# stopped. A slower stop would be counted as cancellations, and a server that ends right after a real one hides it.
+_STOPS_WITHIN_SECONDS = 10.0
+
+
+def cancelled_near_the_limit(log: Path, limit_seconds: float, start: int = 0) -> Tuple[int, int]:
+    """(how many requests were cancelled near the request time limit, after how many of these at least the same prompt was asked again), by llama-server's own log
+    of one attempt, which begins at `start`. Neither number says why.
+
+    **Cancelled.** The server writes "cancel task" for every request whose client went away, also when a run is stopped. So one counts only after it had run for
+    nearly the whole limit by the server's clock, and only where the server went on afterwards, which cannot tell every stop.
+
+    **The same prompt again.** What is launched next can be another question, also one with as long a prompt, with the same beginning, or in the same moment. So a
+    launch counts only with all of these, in one start of the server:
+
+    - the server compared the new prompt with the place that the cancelled request had, and all n of its n tokens are the same (`server_slot_sched::select`: the
+      common prefix of the place's tokens and the whole new prompt, and that prompt's length);
+    - nothing else was launched in that place since, and the cancelled request's own prompt was n tokens long as well. From its launch on the place holds the start
+      of that prompt, then all of it, then what was written to it (`pre_decode`: `keep_first`, `push_back`). Context shift, which would change that, is off;
+    - it came within the time in which the harnesses ask again. Each launch counts for one request.
+
+    Then the two prompts are the same, token for token. That it is the same question follows only where no two questions have one prompt: see `ONE_PROMPT_EACH`.
+    "At least", because the server compares nothing where the place is still busy or was given to another request first, and in a part of a log that one queue shares
+    out. In saved logs a quarter of the launches have no such line. No saved log has a real retry near the limit: that one looks like this follows from the server's
+    source (b13368 and b13714) and was not seen. The harnesses' own logs are no better: Inspect's says nothing at the level that we ask for, and the client's
+    "Retrying request" names no request. Only the two numbers leave this function."""
+    if not log.is_file():
+        return 0, 0
+    near = again = 0
+    tasks: Dict[bytes, Dict[str, Any]] = {}  # when each was launched and given up, and its prompt's length
+    holder: Dict[bytes, bytes] = {}  # the last task of each place
+    whole: Set[Tuple[bytes, int]] = set()  # the places that hold the whole of the prompt that is launched next, from its start on, and its length
+    now = 0.0
+
+    def went_on() -> int:
+        """Those of this start of the server that no stop cancelled."""
+        return sum(one["late"] is not None and (one["again"] or now - one["late"] > _STOPS_WITHIN_SECONDS) for one in tasks.values())
+
+    with log.open("rb") as lines:
+        lines.seek(start)
+        for line in lines:
+            if b"load_model: loading model" in line:  # another start of the server: its clock, its places and its tasks begin again
+                near += went_on()
+                tasks, holder, whole, now = {}, {}, set(), 0.0
+                continue
+            clock = _CLOCK.match(line)
+            if not clock:
+                continue
+            now = int(clock.group(1)) * 60 + int(clock.group(2)) + int(clock.group(3)) / 1000
+            compared, launched, prompt, cancelled = _COMPARED.search(line), _LAUNCHED.search(line), _PROMPT.search(line), _CANCELLED.search(line)
+            if compared:
+                if compared.group(2) == compared.group(3):
+                    whole.add((compared.group(1), int(compared.group(3))))
+            elif launched:
+                same = [tasks[holder[place]] for place, tokens in whole if place in holder and tasks[holder[place]]["tokens"] == tokens]
+                given_up = [one for one in same if one["late"] is not None and not one["again"] and now - one["late"] <= _RETRY_WITHIN_SECONDS]
+                if given_up:  # one launch stands for one request
+                    max(given_up, key=lambda one: one["late"])["again"] = True
+                    again += 1
+                tasks[launched.group(2)] = {"at": now, "late": None, "tokens": None, "again": False}
+                holder[launched.group(1)], whole = launched.group(2), set()
+            elif prompt and prompt.group(1) in tasks:
+                tasks[prompt.group(1)]["tokens"] = int(prompt.group(2))
+            elif cancelled and cancelled.group(1) in tasks:
+                one = tasks[cancelled.group(1)]
+                one["late"] = now if now - one["at"] >= _NEARLY * limit_seconds else None
+    return near + went_on(), again
+
+
+def _server_logged(request: Mapping[str, Any], log: Path, start: int) -> Dict[str, Any]:
+    """An attempt's `server_logged`. One without a request that was cancelled near the time limit keeps its exact fields."""
+    near, again = cancelled_near_the_limit(log, request["limits"]["request_timeout_seconds"], start)
+    return {**_without_lengths(_server_evidence(log, start)), **({NEAR_LIMIT: near} if near else {}), **({ASKED_AGAIN: again} if again and request["panel"] in ONE_PROMPT_EACH else {})}
+
+
+_REPLY = re.compile(rb"print_timing: [^\n]*\| +eval time = +([\d.]+) ms / +(\d+) tokens")
+LONG_REPLY = 2000  # tokens. A shorter one says little about how a reply slows as it grows
+
+
+def reply_speeds(log: Path) -> Dict[str, Any]:
+    """The extremes of the replies that llama-server finished, by its own times for writing them, without the reading of the prompt. Empty where it finished none."""
+    replies = [(float(ms) / 1000, int(tokens)) for ms, tokens in _REPLY.findall(log.read_bytes())] if log.is_file() else []
+    if not replies:
+        return {}
+    long = [tokens / seconds for seconds, tokens in replies if tokens >= LONG_REPLY and seconds > 0]
+    return {"replies": len(replies), "longest_reply_seconds": round(max(seconds for seconds, _ in replies), 1), "most_tokens_in_a_reply": max(tokens for _, tokens in replies),
+            "slowest_long_reply_tokens_per_second": round(min(long), 2) if long else None}
+
+
 def _active_samplers(settings: Mapping[str, float]) -> Set[str]:
     """Names, as llama-server logs them, of the samplers these settings switch on."""
     on = {"top-k": settings["top_k"] > 0, "top-p": settings["top_p"] < 1, "min-p": settings["min_p"] > 0,
@@ -2293,7 +2404,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 offset = attempt.get("server_log_start")
                 if attempt is not attempts[-1] or type(offset) is not int or not 0 <= offset <= log_start or (attempt.get("asked") and not server_log.is_file()):
                     raise HarnessError("cannot recover the killed attempt's server log")
-                attempt["server_logged"] = _without_lengths(_server_evidence(server_log, offset))
+                attempt["server_logged"] = _server_logged(request, server_log, offset)
                 if attempt.get(card_sampling.FIELD):
                     attempt[card_sampling.FIELD].update(card_sampling.read(server_log.read_bytes()[offset:] if server_log.is_file() else b""))
             attempt["outcome"] = "killed"
@@ -2533,7 +2644,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         if lent:
             lent.write_log()
         attempt.update(outcome=reason or "failed", wall_seconds=round(time.monotonic() - started, 3), server=seen,
-                       server_logged=_without_lengths(_server_evidence(server_log, log_start)) if managed else None, machine_peak=peak, machine_after=machine_sample())
+                       server_logged=_server_logged(request, server_log, log_start) if managed else None, machine_peak=peak, machine_after=machine_sample())
         if on_card:
             attempt[card_sampling.FIELD].update(card_sampling.read(server_log.read_bytes()[log_start:] if server_log.is_file() else b""))
         if container:

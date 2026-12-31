@@ -509,7 +509,7 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
 
         not_now = {"found": None}
         for target, name, value in ((index, "MEASURED_ON", ("metal",)), (escalate, "memory_of", lambda request, cache, say, go=None: seen), (escalate, "free_mac_mib", lambda _seen: 15200.0), (escalate, "mac_memory", lambda enough=None: {"mib": 15200.0, "stands": False}),
-                                    (measured, "burst", lambda _base, _request, count, *_: 100.0 * min(count, 8) - count), (measured, "busy", lambda: not_now["found"]), (measured.lane, "_free_port", lambda: 18080), (measured.lane, "leashed", lambda *_: contextlib.nullcontext()),
+                                    (measured, "burst", lambda _base, _request, count, *_: 100.0 * min(count, 8) - count), (measured, "busy", lambda *_, **__: not_now["found"]), (measured.lane, "_free_port", lambda: 18080), (measured.lane, "leashed", lambda *_: contextlib.nullcontext()),
                                     (measured.lane, "_wait_ready", lambda *_: None), (measured.lane, "default_cache", lambda: self.root / "cache"), (index.queue, "run", queued),
                                     (lane, "run", lambda *given, settle=None, by_this_macs_memory=False, **named: plain(*given, **named))):
             patch = mock.patch.object(target, name, value)
@@ -534,7 +534,7 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
             said.append(self.said("measure-at-once", "--model", self.root / "model.gguf", "--sampler", "temperature=0.6", "--sampler-source", made.CandidateFiveRunTests.SOURCE, "--files", self.root / "files", *more)[1])
         with mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(escalate, "mac_look", lambda: {"free": 5000.0, "others": 20000.0}):
             said += [self.said("plan", "--index", self.OF, "--tier-name", tier, "--model", "spark-x2.6-4b")[1] for tier in ("standard", "complete")]
-        for sentence in ("With them closed about 16 would fit", "GB can be used now, and other programs hold", "slower than 8 with every place busy, so 8", "How many at once was measured on this machine", "Asked in one queue", "was not measured (another local", "How many at once was given for this run", "does not fit in memory now"):
+        for sentence in ("With them closed about 16 would fit", "GB can be used now, and other programs hold", "slower than 8 with every place busy, so 8", "How many at once was measured on this machine", "Asked in one queue", "The speed measurement failed twice, because the machine was busy; using 1. How long one reply takes here is not known (another local", "How many at once was given for this run", "does not fit in memory now"):
             self.assertTrue(any(sentence in text for text in said), sentence)
         self.assertEqual([line for text in said for line in self.ids_in(text)], [])
 

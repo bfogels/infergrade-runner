@@ -132,7 +132,7 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # index's own, which is the one it is read with; the setup's `definition`, where that is recorded; the index's `regrade_once_differed`; a row's
 # `items_sha256`, `scoring_version`, `lane_sha256` and `model_sha256`, `disputed` where its grades are in doubt, `sandbox` for SciCode too, and `sampling`
 # for agent tasks too. `earlier_regrade_differed_on` can stand on any benchmark's row, is null where the number is not known, and such a row is
-# not verified (`regrade_once_differed`). Another reason is `model_not_recorded`. `sampling.counts_as` says with which runs a
+# not verified (`regrade_once_differed`). Other reasons are `model_not_recorded` and `request_timeout_retry`. `sampling.counts_as` says with which runs a
 # row's sampling is matched, and is part of what makes two runs the same setup: `as_the_processor`, `card_sampler_not_plain`, or null for none.
 # Added with capability-index-v1.0-candidate.13, as new fields: a row's `reply_limits_count_as`, the last reply limit in tokens, by which runs are
 # matched, beside the real `reply_limits_asked`. In a comparison's file each run has its own `index` and `scores`, a benchmark is left out only
@@ -2109,19 +2109,52 @@ def say_what_closing_would_do(fits: int, why: Mapping[str, Any], say: Callable[[
             print("%sThe largest now: %s" % (indent, largest_programs()), flush=True)
 
 
+REPLY_SPEEDS = "reply-speeds.json"  # in the run's folder, and only there: no report has it and nothing sends it
+
+
+def note_reply_speeds(output: Path, component: str, row: Mapping[str, Any], say: Callable[[str], None]) -> None:
+    """Keep and say how long this benchmark's replies really took, beside the speed that the measurement gave for one reply with as many at once. The two
+    together are what `at_once_measured.ROOM` can be set from. One entry for each server log: a later reply limit has its own, and can have its own number at once."""
+    folder, found = output / "runs" / component, []
+    chosen = [row.get("at_once_chosen") or {}, *(rung.get("at_once_chosen") or {} for rung in (row.get("escalation") or {}).get("rungs") or [])]
+    for log in [folder / "private/server.log", *sorted(folder.glob(escalate.RUNGS + "/*/private/server.log"))]:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            seen = lane.reply_speeds(log)
+            if not seen:
+                continue
+            at_once = json.loads((log.parent.parent / "run.json").read_text(encoding="utf-8"))["identity"].get("concurrency", 1)
+            totals = [one["tokens_per_second"] for why in chosen for one in (why.get("measurement") or {}).get("tried") or [] if why.get("used") == at_once == one["at_once"]]
+            measured = round(totals[0] / at_once, 2) if totals else None
+            found.append({"log": log.relative_to(output).as_posix(), **seen, "at_once": at_once, **({"measured_tokens_per_second_for_one_reply": measured} if totals else {})})
+            slowest = seen["slowest_long_reply_tokens_per_second"]
+            say("   replies: the longest took %s s, the most tokens in one %s%s. %d at once%s" % (
+                format(round(seen["longest_reply_seconds"]), ","), format(seen["most_tokens_in_a_reply"], ","),
+                ", the slowest of those from %s tokens on %.1f tokens a second" % (format(lane.LONG_REPLY, ","), slowest) if slowest else "",
+                at_once, ", where the measurement gave %.1f for one reply" % measured if totals else ""))
+    if found:
+        with contextlib.suppress(OSError, ValueError):
+            kept = json.loads((output / REPLY_SPEEDS).read_text(encoding="utf-8")) if (output / REPLY_SPEEDS).is_file() else {}
+            write_json_atomic(str(output / REPLY_SPEEDS), {**kept, component: found})
+
+
 def fastest_under(kind: str, ceiling: int, why: Mapping[str, Any], request: Mapping[str, Any], seen: Mapping[str, Any], cache: Path, say: Callable[[str], None],
                   afresh: List[bool], locked: bool = False, *, gate: Optional[Callable[[int, int], lane.Go]]) -> Tuple[int, Dict[str, Any]]:
     """(how many at once, why): the number that this server writes fastest with on this machine, of those that memory allows. `ceiling` and `why` are the
-    memory rule's own answer, which stands where nothing could be measured. `afresh` holds one True until the first measurement that a person asked for anew."""
-    if kind not in MEASURED_ON or ceiling < 2 or why["because"] == escalate.NO_FIGURES:
+    memory rule's own answer, which stands on a backend that this measurement is not made on. Where it is made and fails, see `best_known`. `afresh` holds one True until the first measurement that a person asked for anew."""
+    if ceiling < 2 or why["because"] == escalate.NO_FIGURES:
         return ceiling, dict(why)
-    found = at_once_measured.measured(request, ceiling, seen, cache, lambda line: say("   " + line), afresh=bool(afresh), locked=locked, gate=gate)
+    if kind not in MEASURED_ON:
+        say("   %s" % at_once_measured.NOT_ON_THIS_BACKEND)
+        return ceiling, at_once_measured.settled_by(why, {"not_measured": at_once_measured.NOT_ON_THIS_BACKEND})
+    found = at_once_measured.best_known(request, ceiling, seen, cache, lambda line: say("   " + line), afresh=bool(afresh), locked=locked, gate=gate)
     if not found.get("kept"):
         afresh.clear()  # what is kept now is the fresh one
-    if "used" not in found:
-        say("   not measured how many at once is fastest: %s. As many as memory holds" % found["not_measured"])
+    if "not_measured" in found:
+        say("   not measured how many at once is fastest: %s" % found["not_measured"])
+    if "tried" not in found:
+        say("   %s" % found["words"])
     else:
-        say("   %s. Tokens a second %s: %s (%s)" % (found["words"], at_once_measured.RANKS_ONLY, at_once_measured.tried_words(found["tried"]), "kept, measured %s" % found["measured"] if found["kept"] else "%.0f s" % found["seconds"]))
+        say("   %s. Tokens a second %s: %s (%s)" % (found["words"], at_once_measured.RANKS_ONLY, at_once_measured.tried_words(found["tried"]), "kept, measured %s" % found["measured"] if found.get("kept") else "%.0f s" % found["seconds"]))
     chosen = at_once_measured.settled_by(why, found)
     return chosen["used"], chosen
 
@@ -3010,6 +3043,10 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     for row in rows:
         if row["note"]:
             notes[row["note"]] = notes.get(row["note"], 0) + 1
+    for word, note in ((lane.NEAR_LIMIT, NEAR_LIMIT), (lane.ASKED_AGAIN, ASKED_AGAIN)):
+        found = sum((attempt.get("server_logged") or {}).get(word, 0) for attempt in report["attempts"])
+        if found:
+            notes[note] = found
     result.update(
         state=report["state"], answered=len(rows), reply_limit=limit, reply_ceiling=ceiling,
         reply_limits_asked=batches.limits_path(identity),  # null where the lane asked again and its record does not say with which limits
@@ -3198,8 +3235,8 @@ def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
     """Why a measured score is not verified: each reason as a word for a program and a sentence for a reader. Empty: it is verified.
 
     Measured means that the harness graded the replies and the lane reported a score. Verified is more: an offline regrade
-    of exactly this report's saved answers gave the same grades (`component_result` reads it) and none before it gave others, and no answer is known to
-    hold thinking text, which the harness grades as part of the answer. A benchmark without an offline regrade is measured
+    of exactly this report's saved answers gave the same grades (`component_result` reads it) and none before it gave others, no answer is known to
+    hold thinking text, which the harness grades as part of the answer, and no prompt is known to have been asked again after a cancellation near the request time limit. A benchmark without an offline regrade is measured
     and never verified. Whether a score is counted in the index is another question, answered in `component_result`.
     """
     regrade, found = one.get("regrade"), []
@@ -3221,6 +3258,8 @@ def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
         found.append((ONCE_DIFFERED, once_differed_words(one)))
     if one.get("thinking_in_answers"):
         found.append(("thinking_in_answers", thinking_words(one)))
+    if (one.get("harness_notes") or {}).get(ASKED_AGAIN):  # only where the lane saw the same prompt come back (`cancelled_near_the_limit`), never for a request that was only cancelled
+        found.append((TIMEOUT_RETRY, TIMEOUT_RETRY_WORDS))
     return [{"reason": reason, "words": words} for reason, words in found]
 
 
@@ -3235,6 +3274,22 @@ def not_verified_words(entries: Iterable[Mapping[str, Any]]) -> str:
 def cut_off_at(one: Mapping[str, Any]) -> str:
     """The reply limit that a row's `cut_off` is about, in tokens: the last one. `reply_limit` is the first, and what ran out there was asked again."""
     return format(one.get("reply_ceiling") or one["reply_limit"], ",")
+
+
+NEAR_LIMIT = "requests that were cancelled near the request time limit"  # in `harness_notes`, with their number. By itself no word against `verified`
+ASKED_AGAIN = "times that the same prompt was asked again after that, at least"
+
+
+TIMEOUT_RETRY, TIMEOUT_RETRY_WORDS = "request_timeout_retry", "the same prompt was asked again after a cancellation near the request time limit"  # in `not_verified`. The number is in a remark
+
+
+def asked_again_words(count: int) -> str:
+    """A number and fixed words: it leaves the machine as one of the remarks. What was seen, and not why."""
+    return "in at least %d case%s the same prompt was asked again after a cancellation near the request time limit" % (count, "" if count == 1 else "s")
+
+
+def near_limit_words(count: int) -> str:
+    return "%d request%s cancelled near the request time limit" % (count, " was" if count == 1 else "s were")
 
 
 def remarks(one: Mapping[str, Any]) -> List[str]:
@@ -3272,6 +3327,10 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("%s, so the score rests on the run's own grading alone" % next(why["words"] for why in unverified(one) if why["reason"].startswith("regrade")))
     if "earlier_regrade_differed_on" in one:
         said.append(once_differed_words(one))
+    if one["harness_notes"].get(NEAR_LIMIT):
+        said.append(near_limit_words(one["harness_notes"][NEAR_LIMIT]))
+    if one["harness_notes"].get(ASKED_AGAIN):
+        said.append(asked_again_words(one["harness_notes"][ASKED_AGAIN]))
     if one.get("error") is None:
         said.append("NOT COUNTED: one %s alone is too little for an error, so it cannot enter the index" % unit_of(one["component"]))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
@@ -3727,14 +3786,23 @@ def text_report(summary: Mapping[str, Any]) -> str:
         lines += ["", "How many at once was measured on this machine, on the model's server alone. That sets up the run and is no result about the model. The tokens a second are "
                   + at_once_measured.RANKS_ONLY + ":"]
         lines += ["  %s: %s" % (", ".join(names), words) for words, names in told_of.items()]
-    unmeasured = {one["at_once_chosen"]["measurement"]["not_measured"]: None for one in summary["components"] if "not_measured" in ((one.get("at_once_chosen") or {}).get("measurement") or {})}
+    noticed: Dict[str, List[str]] = {}
+    for one in summary["components"]:
+        words = None if one in chosen else at_once_measured.notice(one.get("at_once_chosen") or {})  # those of `chosen` are in the lines above
+        if words:
+            if one["at_once_chosen"]["because"] == at_once_measured.NO_READING:  # why, for whoever reads it here. What leaves the machine has it in a field of its own
+                words = "%s (%s)" % (words, one["at_once_chosen"]["measurement"]["not_measured"])
+            noticed.setdefault(words, []).append(one["name"])
+    lines += ["", *("How many at once, %s: %s." % (", ".join(names), words) for words, names in noticed.items())] if noticed else []
+    unmeasured = {one["at_once_chosen"]["measurement"]["not_measured"]: None for one in summary["components"] if "not_measured" in ((one.get("at_once_chosen") or {}).get("measurement") or {})
+                  and one not in chosen and not at_once_measured.notice(one["at_once_chosen"])}  # a report from before a failed measurement left the number to its own rounds, or to 1
     if unmeasured:
         lines += ["", "Which number at once is fastest was not measured (%s), so as many were asked as memory held." % "; ".join(unmeasured)]
     fewer = [one for one in summary["components"] if one not in chosen and not COMPONENTS[one["component"]].get("one_at_a_time") and not COMPONENTS[one["component"]].get("agent")
              and one.get("slots") and one["slots"] < (setup.get("slots") or 1)]
     if fewer and by_this_mac(setup):
         unknown = [one for one in fewer if (one.get("at_once_chosen") or {}).get("because") == escalate.NO_FIGURES]
-        held = [one for one in fewer if one not in unknown and (one.get("at_once_chosen") or {}).get("because") != escalate.AS_BEGUN]
+        held = [one for one in fewer if one not in unknown and (one.get("at_once_chosen") or {}).get("because") not in (escalate.AS_BEGUN, at_once_measured.NO_READING)]
         lines += ["", "Fewer at once than %d, as many as this Mac's free memory held: %s." % (setup["slots"], ", ".join("%s %d" % (one["name"], one["slots"]) for one in held))] if held else []
         lines += ["", "%s: %s." % (MAC_NOT_KNOWN, ", ".join(one["name"] for one in unknown))] if unknown else []
     elif fewer and setup.get("at_once"):
@@ -4464,6 +4532,12 @@ def kept_at_once(fits: int, panels: Mapping[str, str], model: Mapping[str, Any],
     """For `plan`: the number at once that `run` would take from its kept measurement for this model file, server build and machine, where memory holds `fits`. None where
     nothing is kept, or the server is not there yet by which it is kept."""
     several = [name for name in panels if not COMPONENTS[name].get("one_at_a_time") and not COMPONENTS[name].get("agent")]
+    request = kept_request(several, panels, model, limits, ladders, kind, files)
+    return at_once_measured.kept(request, fits, here, lane.default_cache()) if request else None
+
+
+def kept_request(several: Sequence[str], panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]], kind: str, files: Path) -> Optional[Dict[str, Any]]:
+    """The request that `run` would measure with, without starting or fetching anything. None where nothing can be kept for it."""
     if kind not in MEASURED_ON or not several or not split_model.identity_of(model):
         return None
     with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
@@ -4471,13 +4545,28 @@ def kept_at_once(fits: int, panels: Mapping[str, str], model: Mapping[str, Any],
         if note["archive_sha256"] != pin["sha256"]:  # another build was unpacked there, and `run` will not use it
             return None
         found = {"server": str(files / RUNTIMES[kind] / note["server"]), "server_sha256": pin["server_sha256"], "model": str(model.get("path") or files / model["file"]), "model_sha256": model.get("sha256")}
-        return at_once_measured.kept(request_for(several[0], panels[several[0]], model, found, kind, 1, 1, (ladders.get(several[0]) or [limits[several[0]]])[-1], 1.0), fits, here, lane.default_cache())
+        return request_for(several[0], panels[several[0]], model, found, kind, 1, 1, (ladders.get(several[0]) or [limits[several[0]]])[-1], 1.0)
     return None
 
 
+def named_number_lines(slots: int, panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]], kind: str, files: Path, here: Mapping[str, Any]) -> List[str]:
+    """For `plan`, of a number at once that a person named: what speaks against it, by the memory rule and by the time one reply may take, each only where this
+    machine has the figures to judge by. `run` asks with that number all the same."""
+    several = [name for name in panels if not COMPONENTS[name].get("one_at_a_time") and not COMPONENTS[name].get("agent")]
+    said, fits = plan_memory_lines(max(2, slots), panels, model, limits, ladders) if kind == "metal" else ([], None)
+    lines = []
+    if said and said[0].startswith(NOT_EVEN_ONE):
+        lines.append("WARNING: not even one at a time fits in memory now, by the estimate that Runner goes by. The run starts all the same, and stops if memory becomes critical.")
+    elif fits is not None and fits < slots:
+        lines.append("WARNING: %d at once does not fit in memory now, by the estimate that Runner goes by: %d would. The run starts all the same, and stops if memory becomes critical." % (slots, fits))
+    request = kept_request(several, panels, model, limits, ladders, kind, files)
+    late = at_once_measured.time_warning(request, slots, here, lane.default_cache()) if request else None
+    return [*lines, *([late + "."] if late else [])]
+
+
 def kept_number_words(kept: Mapping[str, Any]) -> str:
-    return "%d at once is the number that this server wrote fastest with on this machine (kept, measured %s)%s" % (
-        kept["used"], kept["measured"][:10], ". Memory holds more now, so a run first measures %s as well" % " and ".join(map(str, kept["untried"])) if kept["untried"] else "")
+    return "%s (kept, measured %s)%s" % (
+        kept.get("time") or "%d at once is the number that this server wrote fastest with on this machine" % kept["used"], kept["measured"][:10], ". Memory holds more now, so a run first measures %s as well" % " and ".join(map(str, kept["untried"])) if kept["untried"] else "")
 
 
 def to_download(panels: Mapping[str, str], model: Mapping[str, Any], customer: Optional[Mapping[str, Any]], kind: str, files: Path, cache: Path) -> Tuple[List[str], List[str]]:
@@ -4511,6 +4600,9 @@ def to_download(panels: Mapping[str, str], model: Mapping[str, Any], customer: O
     return missing, data
 
 
+NOT_EVEN_ONE = "Memory: this model does not fit this machine now at this tier"
+
+
 def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]]) -> Tuple[List[str], Optional[int]]:
     """For `plan` on a Mac: how many questions at once fit now, by one look, and how many with other programs closed. A model that was never loaded here has no figures yet.
     With the number that fits, where it is known."""
@@ -4530,7 +4622,7 @@ def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, 
         fits, why = escalate.slots_that_fit(most, context, seen, free)
         closed = escalate.slots_that_fit(most, context, seen, max(0.0, min(seen["working_set_mib"], look["free"] + look["others"] - seen["processor_mib"])))[0]
         words = closing_words(fits, {**why.get("memory", {}), "others_hold_mib": look["others"], "fit_with_others_closed": closed}) or (
-            "Memory: this model does not fit this machine now at this tier: %s" % over_budget(why) if over_budget(why) else "Memory: %d at once fit%s now" % (fits, "s" if fits == 1 else ""))
+            "%s: %s" % (NOT_EVEN_ONE, over_budget(why)) if over_budget(why) else "Memory: %d at once fit%s now" % (fits, "s" if fits == 1 else ""))
         words += ", with %s tokens of context each" % format(context, ",")
     return [words + ".", *(["The largest now: %s" % largest_programs()] if at_a_terminal() else [])], fits
 
@@ -4610,6 +4702,8 @@ def plan(args: argparse.Namespace) -> int:
     if most and kind == "metal":
         for line in memory_said:
             print(line)
+    for line in named_number_lines(args.slots, panels, model, limits, ladders, kind, files, here) if args.slots else ():
+        print(line)
     print("%-18s %-31s %9s %16s %s" % ("component", "panel", "questions", "reply limits", "tokens, rough guess"))
     total, guessed = 0, []
     for component, panel in panels.items():
@@ -5268,6 +5362,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         one = next(item for item in (*summary["components"], *summary["extension"]["components"]) if item["component"] == component)
         say("   %s: %s" % (COMPONENTS[component]["name"], "score %s" % percent(one["score"]).strip() if one["score"] is not None
                            else "no score (%s)" % (one.get("problem") or in_words(one))))
+        note_reply_speeds(output, component, one, say)
         if UNSETTLED in notes[component]:  # before anything else is started: what may still run takes the time and memory of whatever comes next
             pids = ", ".join(map(str, notes[component][UNSETTLED]))
             say("%s %s, then the same command continues." % (NOTHING_ELSE, "Check and end PID %s first" % pids if pids else "Check first that nothing of it still runs"))
@@ -6120,6 +6215,7 @@ def measure_at_once(args: argparse.Namespace) -> int:
     seen = at_once_measured.measured(request, ceiling, machine(kind), cache, say, gate=None, afresh=True, settings={
         "counts": at_once_measured.EVERY if args.every_number else at_once_measured.POWERS, "servers": at_once_measured.ONE_EACH if args.one_server_each else at_once_measured.ONE_SERVER,
         "tokens": args.tokens, "rounds": args.rounds, "most_rounds": args.most_rounds or max(args.rounds, at_once_measured.SETTINGS["most_rounds"]), "seconds": args.seconds}, most=fits)
+    seen.pop(at_once_measured.AGAIN, None)
     if seen.get("tried"):
         say("tokens a second %s:" % at_once_measured.RANKS_ONLY)
     for one in seen.get("tried", []):

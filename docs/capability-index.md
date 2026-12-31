@@ -128,8 +128,10 @@ INDEX     51.9   (95% interval 46.4 to 57.4)   416 questions · all counted comp
 - **An asterisk means an estimate.** A counted benchmark is missing, and the report names it. Every Standard index has one.
 - **`answered` and `ran out`** say how many replies reached an answer and how many hit the reply limit. 62% with 68%
   answered says something else about a model than 62% with all answered.
-- **Verified** means that an offline regrade gave the same grades and no answer holds thinking text. A score that is not
-  verified is counted like any other, and the report says what is missing. Only a regrade that gave other grades, or a
+- **Verified** means that an offline regrade gave the same grades, no answer holds thinking text, and no prompt is known
+  to have been asked again after a cancellation near the request time limit. The report counts such cancellations,
+  without those that seem to come from a stopped run. That is a rule of thumb and cannot tell every stop. A score that is
+  not verified is counted like any other, and the report says what is missing. Only a regrade that gave other grades, or a
   report that contradicts its own files, takes a score out. For programs, which are run again under time limits, other grades
   leave the score in and not verified.
 - **By hand** lists what you set otherwise than the index does, such as a reply limit, a sampler or thinking off.
@@ -172,13 +174,19 @@ run takes, and not what is asked. With several at once a reply cannot be reprodu
 eighth of the Mac's memory, at least 2 GB, for the rest. Then it measures for a minute or two which number is fastest here, because one
 more at once can make a server slower. It keeps that result for the next run, and `--measure-again` repeats it.
 
-- `plan` says how many fit now, and how many with other programs closed.
+The number should also leave one reply enough time. A request that takes longer than an hour is given up, and its question may be asked
+again from the start. So from the same speeds a run estimates how long a reply of the full limit takes, and passes over numbers at which
+that comes near the hour. It is an estimate from a short measurement: a long reply can be slower and still run out of time. If even one at a time is too slow, it asks one at a time and says so. If the measurement fails, it is
+made once more. After that the rounds that were completed decide, and without any the run asks one at a time.
+
+- `plan` says how many fit now, and how many with other programs closed. It warns if a `--slots` number does not fit, or is
+  too high for the time of one reply where this Mac has a kept measurement. The run still uses your number.
 - If not even one fits, a run that you start goes on with a warning, and stops if memory becomes critical. With `--unattended`, as a
   [Hub job](hub-jobs.md#take-jobs) runs it, nothing is started.
 - A run that you continue keeps its number, and waits up to 30 minutes for the memory it needs.
 
 **On NVIDIA cards** the number comes from the cards' free memory. If it cannot be read, it is 4, or 2 for a file of 16 GB or more.
-On a processor alone it is 1.
+On a processor alone it is 1. Speed is not measured there, so the time of one reply is not checked.
 
 **Other ways to save time**
 
