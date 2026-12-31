@@ -2112,16 +2112,21 @@ def say_what_closing_would_do(fits: int, why: Mapping[str, Any], say: Callable[[
 def fastest_under(kind: str, ceiling: int, why: Mapping[str, Any], request: Mapping[str, Any], seen: Mapping[str, Any], cache: Path, say: Callable[[str], None],
                   afresh: List[bool], locked: bool = False, *, gate: Optional[Callable[[int, int], lane.Go]]) -> Tuple[int, Dict[str, Any]]:
     """(how many at once, why): the number that this server writes fastest with on this machine, of those that memory allows. `ceiling` and `why` are the
-    memory rule's own answer, which stands where nothing could be measured. `afresh` holds one True until the first measurement that a person asked for anew."""
-    if kind not in MEASURED_ON or ceiling < 2 or why["because"] == escalate.NO_FIGURES:
+    memory rule's own answer, which stands on a backend that this measurement is not made on. Where it is made and fails, see `best_known`. `afresh` holds one True until the first measurement that a person asked for anew."""
+    if ceiling < 2 or why["because"] == escalate.NO_FIGURES:
         return ceiling, dict(why)
-    found = at_once_measured.measured(request, ceiling, seen, cache, lambda line: say("   " + line), afresh=bool(afresh), locked=locked, gate=gate)
+    if kind not in MEASURED_ON:
+        say("   %s" % at_once_measured.NOT_ON_THIS_BACKEND)
+        return ceiling, at_once_measured.settled_by(why, {"not_measured": at_once_measured.NOT_ON_THIS_BACKEND})
+    found = at_once_measured.best_known(request, ceiling, seen, cache, lambda line: say("   " + line), afresh=bool(afresh), locked=locked, gate=gate)
     if not found.get("kept"):
         afresh.clear()  # what is kept now is the fresh one
-    if "used" not in found:
-        say("   not measured how many at once is fastest: %s. As many as memory holds" % found["not_measured"])
+    if "not_measured" in found:
+        say("   not measured how many at once is fastest: %s" % found["not_measured"])
+    if "tried" not in found:
+        say("   %s" % found["words"])
     else:
-        say("   %s. Tokens a second %s: %s (%s)" % (found["words"], at_once_measured.RANKS_ONLY, at_once_measured.tried_words(found["tried"]), "kept, measured %s" % found["measured"] if found["kept"] else "%.0f s" % found["seconds"]))
+        say("   %s. Tokens a second %s: %s (%s)" % (found["words"], at_once_measured.RANKS_ONLY, at_once_measured.tried_words(found["tried"]), "kept, measured %s" % found["measured"] if found.get("kept") else "%.0f s" % found["seconds"]))
     chosen = at_once_measured.settled_by(why, found)
     return chosen["used"], chosen
 
@@ -3727,14 +3732,23 @@ def text_report(summary: Mapping[str, Any]) -> str:
         lines += ["", "How many at once was measured on this machine, on the model's server alone. That sets up the run and is no result about the model. The tokens a second are "
                   + at_once_measured.RANKS_ONLY + ":"]
         lines += ["  %s: %s" % (", ".join(names), words) for words, names in told_of.items()]
-    unmeasured = {one["at_once_chosen"]["measurement"]["not_measured"]: None for one in summary["components"] if "not_measured" in ((one.get("at_once_chosen") or {}).get("measurement") or {})}
+    noticed: Dict[str, List[str]] = {}
+    for one in summary["components"]:
+        words = None if one in chosen else at_once_measured.notice(one.get("at_once_chosen") or {})  # those of `chosen` are in the lines above
+        if words:
+            if one["at_once_chosen"]["because"] == at_once_measured.NO_READING:  # why, for whoever reads it here. What leaves the machine has it in a field of its own
+                words = "%s (%s)" % (words, one["at_once_chosen"]["measurement"]["not_measured"])
+            noticed.setdefault(words, []).append(one["name"])
+    lines += ["", *("How many at once, %s: %s." % (", ".join(names), words) for words, names in noticed.items())] if noticed else []
+    unmeasured = {one["at_once_chosen"]["measurement"]["not_measured"]: None for one in summary["components"] if "not_measured" in ((one.get("at_once_chosen") or {}).get("measurement") or {})
+                  and one not in chosen and not at_once_measured.notice(one["at_once_chosen"])}  # a report from before a failed measurement left the number to its own rounds, or to 1
     if unmeasured:
         lines += ["", "Which number at once is fastest was not measured (%s), so as many were asked as memory held." % "; ".join(unmeasured)]
     fewer = [one for one in summary["components"] if one not in chosen and not COMPONENTS[one["component"]].get("one_at_a_time") and not COMPONENTS[one["component"]].get("agent")
              and one.get("slots") and one["slots"] < (setup.get("slots") or 1)]
     if fewer and by_this_mac(setup):
         unknown = [one for one in fewer if (one.get("at_once_chosen") or {}).get("because") == escalate.NO_FIGURES]
-        held = [one for one in fewer if one not in unknown and (one.get("at_once_chosen") or {}).get("because") != escalate.AS_BEGUN]
+        held = [one for one in fewer if one not in unknown and (one.get("at_once_chosen") or {}).get("because") not in (escalate.AS_BEGUN, at_once_measured.NO_READING)]
         lines += ["", "Fewer at once than %d, as many as this Mac's free memory held: %s." % (setup["slots"], ", ".join("%s %d" % (one["name"], one["slots"]) for one in held))] if held else []
         lines += ["", "%s: %s." % (MAC_NOT_KNOWN, ", ".join(one["name"] for one in unknown))] if unknown else []
     elif fewer and setup.get("at_once"):
@@ -4464,6 +4478,12 @@ def kept_at_once(fits: int, panels: Mapping[str, str], model: Mapping[str, Any],
     """For `plan`: the number at once that `run` would take from its kept measurement for this model file, server build and machine, where memory holds `fits`. None where
     nothing is kept, or the server is not there yet by which it is kept."""
     several = [name for name in panels if not COMPONENTS[name].get("one_at_a_time") and not COMPONENTS[name].get("agent")]
+    request = kept_request(several, panels, model, limits, ladders, kind, files)
+    return at_once_measured.kept(request, fits, here, lane.default_cache()) if request else None
+
+
+def kept_request(several: Sequence[str], panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]], kind: str, files: Path) -> Optional[Dict[str, Any]]:
+    """The request that `run` would measure with, without starting or fetching anything. None where nothing can be kept for it."""
     if kind not in MEASURED_ON or not several or not split_model.identity_of(model):
         return None
     with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
@@ -4471,13 +4491,28 @@ def kept_at_once(fits: int, panels: Mapping[str, str], model: Mapping[str, Any],
         if note["archive_sha256"] != pin["sha256"]:  # another build was unpacked there, and `run` will not use it
             return None
         found = {"server": str(files / RUNTIMES[kind] / note["server"]), "server_sha256": pin["server_sha256"], "model": str(model.get("path") or files / model["file"]), "model_sha256": model.get("sha256")}
-        return at_once_measured.kept(request_for(several[0], panels[several[0]], model, found, kind, 1, 1, (ladders.get(several[0]) or [limits[several[0]]])[-1], 1.0), fits, here, lane.default_cache())
+        return request_for(several[0], panels[several[0]], model, found, kind, 1, 1, (ladders.get(several[0]) or [limits[several[0]]])[-1], 1.0)
     return None
 
 
+def named_number_lines(slots: int, panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]], kind: str, files: Path, here: Mapping[str, Any]) -> List[str]:
+    """For `plan`, of a number at once that a person named: what speaks against it, by the memory rule and by the time one reply may take, each only where this
+    machine has the figures to judge by. `run` asks with that number all the same."""
+    several = [name for name in panels if not COMPONENTS[name].get("one_at_a_time") and not COMPONENTS[name].get("agent")]
+    said, fits = plan_memory_lines(max(2, slots), panels, model, limits, ladders) if kind == "metal" else ([], None)
+    lines = []
+    if said and said[0].startswith(NOT_EVEN_ONE):
+        lines.append("WARNING: not even one at a time fits in memory now, by the estimate that Runner goes by. The run starts all the same, and stops if memory becomes critical.")
+    elif fits is not None and fits < slots:
+        lines.append("WARNING: %d at once does not fit in memory now, by the estimate that Runner goes by: %d would. The run starts all the same, and stops if memory becomes critical." % (slots, fits))
+    request = kept_request(several, panels, model, limits, ladders, kind, files)
+    late = at_once_measured.time_warning(request, slots, here, lane.default_cache()) if request else None
+    return [*lines, *([late + "."] if late else [])]
+
+
 def kept_number_words(kept: Mapping[str, Any]) -> str:
-    return "%d at once is the number that this server wrote fastest with on this machine (kept, measured %s)%s" % (
-        kept["used"], kept["measured"][:10], ". Memory holds more now, so a run first measures %s as well" % " and ".join(map(str, kept["untried"])) if kept["untried"] else "")
+    return "%s (kept, measured %s)%s" % (
+        kept.get("time") or "%d at once is the number that this server wrote fastest with on this machine" % kept["used"], kept["measured"][:10], ". Memory holds more now, so a run first measures %s as well" % " and ".join(map(str, kept["untried"])) if kept["untried"] else "")
 
 
 def to_download(panels: Mapping[str, str], model: Mapping[str, Any], customer: Optional[Mapping[str, Any]], kind: str, files: Path, cache: Path) -> Tuple[List[str], List[str]]:
@@ -4511,6 +4546,9 @@ def to_download(panels: Mapping[str, str], model: Mapping[str, Any], customer: O
     return missing, data
 
 
+NOT_EVEN_ONE = "Memory: this model does not fit this machine now at this tier"
+
+
 def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]]) -> Tuple[List[str], Optional[int]]:
     """For `plan` on a Mac: how many questions at once fit now, by one look, and how many with other programs closed. A model that was never loaded here has no figures yet.
     With the number that fits, where it is known."""
@@ -4530,7 +4568,7 @@ def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, 
         fits, why = escalate.slots_that_fit(most, context, seen, free)
         closed = escalate.slots_that_fit(most, context, seen, max(0.0, min(seen["working_set_mib"], look["free"] + look["others"] - seen["processor_mib"])))[0]
         words = closing_words(fits, {**why.get("memory", {}), "others_hold_mib": look["others"], "fit_with_others_closed": closed}) or (
-            "Memory: this model does not fit this machine now at this tier: %s" % over_budget(why) if over_budget(why) else "Memory: %d at once fit%s now" % (fits, "s" if fits == 1 else ""))
+            "%s: %s" % (NOT_EVEN_ONE, over_budget(why)) if over_budget(why) else "Memory: %d at once fit%s now" % (fits, "s" if fits == 1 else ""))
         words += ", with %s tokens of context each" % format(context, ",")
     return [words + ".", *(["The largest now: %s" % largest_programs()] if at_a_terminal() else [])], fits
 
@@ -4610,6 +4648,8 @@ def plan(args: argparse.Namespace) -> int:
     if most and kind == "metal":
         for line in memory_said:
             print(line)
+    for line in named_number_lines(args.slots, panels, model, limits, ladders, kind, files, here) if args.slots else ():
+        print(line)
     print("%-18s %-31s %9s %16s %s" % ("component", "panel", "questions", "reply limits", "tokens, rough guess"))
     total, guessed = 0, []
     for component, panel in panels.items():

@@ -542,6 +542,7 @@ def page(summary: Mapping[str, Any]) -> str:
     for words in dict.fromkeys("%d at once: %s" % (one["at_once_chosen"]["used"], at_once_measured.when_measured(one["at_once_chosen"])) for one in components
                                if (one.get("at_once_chosen") or {}).get("because") == at_once_measured.MEASURED):
         under.append(words)
+    under += dict.fromkeys(filter(None, (at_once_measured.notice(one.get("at_once_chosen") or {}) for one in components)))
     smaller = [(one["name"], one["at_once_chosen"]["capped"]) for one in components if (one.get("at_once_chosen") or {}).get("capped")]
     if smaller:
         under.append("Started with fewer at once than was chosen, because less memory was free by then: %s" % ", ".join("%s %d instead of %d" % (name, why["to"], why["from"]) for name, why in smaller))

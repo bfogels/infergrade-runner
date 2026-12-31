@@ -534,7 +534,7 @@ class NoStoredIdWhereAPersonReads(v01.Runs):
             said.append(self.said("measure-at-once", "--model", self.root / "model.gguf", "--sampler", "temperature=0.6", "--sampler-source", made.CandidateFiveRunTests.SOURCE, "--files", self.root / "files", *more)[1])
         with mock.patch.object(index, "accelerator", lambda: "metal"), mock.patch.object(escalate, "mac_look", lambda: {"free": 5000.0, "others": 20000.0}):
             said += [self.said("plan", "--index", self.OF, "--tier-name", tier, "--model", "spark-x2.6-4b")[1] for tier in ("standard", "complete")]
-        for sentence in ("With them closed about 16 would fit", "GB can be used now, and other programs hold", "slower than 8 with every place busy, so 8", "How many at once was measured on this machine", "Asked in one queue", "was not measured (another local", "How many at once was given for this run", "does not fit in memory now"):
+        for sentence in ("With them closed about 16 would fit", "GB can be used now, and other programs hold", "slower than 8 with every place busy, so 8", "How many at once was measured on this machine", "Asked in one queue", "The speed measurement gave no number and no complete round; using 1. How long one reply takes here is not known (another local", "How many at once was given for this run", "does not fit in memory now"):
             self.assertTrue(any(sentence in text for text in said), sentence)
         self.assertEqual([line for text in said for line in self.ids_in(text)], [])
 

@@ -7,6 +7,10 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **An index run no longer asks more questions at once than one reply has time for.** On a Mac the number has to let a reply of the full limit end within a request's time, by an estimate from the speed
+  measurement. A measurement that fails is made once more, then the completed rounds decide, or it is one at a time: never the most that memory holds. `plan` warns about a `--slots` number that
+  does not fit in memory, or that the kept speeds say is too high for the time of one reply. On NVIDIA cards the number is chosen as before, and the report says that time was not checked.
+
 - **The contract bundle carries a settings rule and its test vectors** (contract 0.3.44). Experimental, and no run uses it. `settings_rule` v1 reads the sampler and the level of reasoning for a model file
   from what its maker publishes: `generation_config.json`, the file's own header and the chat templates, each as a document at a pinned commit. It contacts no host and renders no template. A source that says
   something wrong is invalid and ends the rule, and levels count only where the maker's template holds the effort selector to one set of words and the file's own header template says the same.

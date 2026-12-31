@@ -172,13 +172,19 @@ run takes, and not what is asked. With several at once a reply cannot be reprodu
 eighth of the Mac's memory, at least 2 GB, for the rest. Then it measures for a minute or two which number is fastest here, because one
 more at once can make a server slower. It keeps that result for the next run, and `--measure-again` repeats it.
 
-- `plan` says how many fit now, and how many with other programs closed.
+The number also has to leave one reply enough time. A request that takes longer than an hour is given up, and its question asked again from
+the start. So from the same speeds a run estimates how long a reply of the full limit takes, and passes over numbers at which that
+comes near the hour. If even one at a time is too slow, it asks one at a time and says so. If the measurement fails, it is
+made once more. After that the rounds that were completed decide, and without any the run asks one at a time.
+
+- `plan` says how many fit now, and how many with other programs closed. It warns if a `--slots` number does not fit, or is
+  too high for the time of one reply where this Mac has a kept measurement. The run still uses your number.
 - If not even one fits, a run that you start goes on with a warning, and stops if memory becomes critical. With `--unattended`, as a
   [Hub job](hub-jobs.md#take-jobs) runs it, nothing is started.
 - A run that you continue keeps its number, and waits up to 30 minutes for the memory it needs.
 
 **On NVIDIA cards** the number comes from the cards' free memory. If it cannot be read, it is 4, or 2 for a file of 16 GB or more.
-On a processor alone it is 1.
+On a processor alone it is 1. Speed is not measured there, so the time of one reply is not checked.
 
 **Other ways to save time**
 
