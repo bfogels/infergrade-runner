@@ -7,6 +7,7 @@ import own_folders  # noqa: F401 - first, so that no test touches the folders of
 import contextlib
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -344,6 +345,125 @@ class BusyMachineTests(HowManyAtOnceTests):
         with lane.file_lock(self.work / "cache/benchmark.lock"):
             used, why = self.measure(lambda *_: False)
         self.assertEqual((used, why["measurement"]["not_measured"], self.starts, self.tries()), (1, "Another public benchmark run is active.", [], 1))
+
+
+class LastLookTests(HowManyAtOnceTests):
+    """A review's cases: the real memory gate takes seconds, and what happens in them has to count. Real are `Gate.ask`, `mac_slots`, `mac_memory`, `busy` and
+    `lane.serving`. Made up are the clock, the machine's readings and the start of the process, which is only counted."""
+    locals().update({name: None for name in dir(HowManyAtOnceTests) if name.startswith("test_")})
+    TAKES = {"cache_mib_per_token": 0.03, "other_mib": 3000.0, "working_set_mib": 90000.0, "processor_mib": 300.0, "settled_mib": 60000.0}
+
+    def measure(self, happens=lambda _now: None, busy_from=None, busy_until=math.inf, lock_takes=0.0, free=60000.0, unattended=False, parts_take=None):
+        clock, self.launches, self.said, self.memory_looks = [0.0], [], [], []
+
+        def sleep(length):
+            clock[0] += length
+            happens(clock[0])
+
+        def sample():
+            return {"system": "Darwin", "pressure_level": 2 if busy_from is not None and busy_from <= clock[0] < busy_until else 1}
+
+        def memory():
+            self.memory_looks.append(clock[0])
+            happens(clock[0])
+            return {"free": free, "others": 1000.0}
+
+        @contextlib.contextmanager
+        def leashed(*_):
+            self.launches.append(clock[0])
+            yield mock.Mock()
+
+        @contextlib.contextmanager
+        def lock(*_, **__):
+            clock[0] += lock_takes
+            yield
+        made_up = mock.Mock(monotonic=lambda: clock[0], sleep=sleep, time=time.time, strftime=time.strftime, gmtime=time.gmtime)
+        gate = index.Gate("metal", None, [dict(self.TAKES)], unattended, False, self.said.append, lambda _context: 0)
+        with contextlib.ExitStack() as stack:
+            for target, name, value in ((at_once, "time", made_up), (lane, "time", made_up), (index.escalate, "time", made_up), (index.escalate, "mac_look", memory), (lane, "machine_sample", sample),
+                                        (lane, "competing_benchmark", lambda *_: False), (at_once, "file_lock", lock), (lane, "leashed", leashed), (lane, "_wait_ready", lambda *_: None),
+                                        (lane, "_free_port", lambda: 1), (at_once, "burst", steady(SMALL_AND_FAST))):
+                stack.enter_context(mock.patch.object(target, name, value))
+            if parts_take:
+                self.request["model"][lane.split_model.FIELD] = {"parts": []}
+                stack.enter_context(mock.patch.object(at_once, "key_of", return_value={}))
+                stack.enter_context(mock.patch.object(lane, "check_parts", lambda *_: sleep(parts_take)))
+                stack.enter_context(mock.patch.object(lane, "server_command", return_value=[]))
+            stack.enter_context(lane.every_start_needs_an_answer())
+            return index.fastest_under("metal", 16, BY_MEMORY, self.request, {}, self.work / "cache", self.said.append, [], gate=lambda places, context: gate.ask(places, context, trial=True))
+
+    def tries(self):
+        return 1 + sum("is made once more" in line for line in self.said)
+
+    @staticmethod
+    def stops_at(moment):
+        sent = []
+        return lambda now: now >= moment and not sent and (sent.append(1), os.kill(os.getpid(), signal.SIGTERM))
+
+    def test_control_a_ready_machine_starts_one_server(self):
+        self.assertEqual(self.measure()[0], 16)
+        self.assertEqual((self.launches, self.memory_looks, self.tries()), ([4.0], [2.0, 3.0, 4.0], 1))  # macOS settles for 2 s, then three looks
+
+    def test_control_a_refused_admission_starts_none(self):
+        self.assertEqual(self.measure(free=1000.0, unattended=True)[0], 1)
+        self.assertEqual((self.launches, self.tries()), ([], 1))
+        self.assertTrue(self.memory_looks)
+
+    def test_a_stop_during_the_look_at_the_memory_starts_none(self):
+        for moment in (2, 3, 4):
+            for outer in (lane._Stop, contextlib.nullcontext):
+                with self.subTest((moment, outer)), outer():
+                    self.setUp()
+                    with self.assertRaisesRegex(lane.HarnessError, "^interrupted"):
+                        self.measure(self.stops_at(moment))
+                    self.assertEqual((self.launches, self.tries(), self.memory_looks[0]), ([], 1, 2.0))
+
+    def test_a_look_at_the_memory_that_ends_after_the_deadline_starts_none(self):
+        for entered in (296, 297, 298):
+            with self.subTest(entered):
+                self.setUp()
+                self.assertEqual(self.measure(lock_takes=entered)[0], 1)
+                self.assertEqual((self.launches, self.tries(), self.memory_looks[0]), ([], 1, entered + 2.0))
+        self.setUp()
+        self.measure(lock_takes=295)
+        self.assertEqual(self.launches, [299.0])
+
+    def test_a_machine_that_becomes_busy_during_the_look_at_the_memory_starts_none(self):
+        used, why = self.measure(busy_from=2)
+        self.assertEqual((used, self.launches, self.tries()), (1, [], 2))
+        self.assertIn("because the machine was busy", why["measurement"]["words"])
+        # Ready again a little later: the one repeat has all of its own looks, and starts one server.
+        self.setUp()
+        self.assertEqual(self.measure(busy_from=2, busy_until=20)[0], 16)
+        self.assertEqual((len(self.launches), self.launches[0] >= 20 + 4, self.tries()), (1, True, 2))
+        # Busy again during the repeat's own look at the memory.
+        self.setUp()
+        with mock.patch.object(at_once, "busy", side_effect=[None, None, self.BUSY, None, None, self.BUSY]) as looks:
+            self.assertEqual((self.measure()[0], self.launches, looks.call_count, self.tries()), (1, [], 6, 2))
+    BUSY = "another local model server or benchmark is running"
+
+    def test_the_same_after_the_parts_of_a_split_file_and_a_memory_reading_made_again(self):
+        # Where nobody watches the memory answer is good for 5 s. The parts take 10, so it is read again: 4 s for the first, 10, and 4 more.
+        self.assertEqual(self.measure(parts_take=10, unattended=True)[0], 16)
+        self.assertEqual((self.launches, self.memory_looks), ([18.0], [2.0, 3.0, 4.0, 16.0, 17.0, 18.0]))
+        for moment in (14, 16, 18):
+            with self.subTest(moment):
+                self.setUp()
+                with self.assertRaisesRegex(lane.HarnessError, "^interrupted"):
+                    self.measure(self.stops_at(moment), parts_take=10, unattended=True)
+                self.assertEqual((self.launches, self.tries()), ([], 1))
+        self.setUp()
+        self.measure(parts_take=10, unattended=True, lock_takes=283)
+        self.assertEqual((self.launches, self.tries()), ([], 1))
+        self.setUp()
+        self.measure(parts_take=10, unattended=True, busy_from=16)
+        self.assertEqual(self.launches, [])
+
+    def test_a_server_for_each_number_has_the_last_look_too(self):
+        settings = {**at_once.SETTINGS, "servers": at_once.ONE_EACH}
+        with mock.patch.object(at_once, "SETTINGS", settings), self.assertRaisesRegex(lane.HarnessError, "^interrupted"):
+            self.measure(self.stops_at(6))  # in the look at the memory before the second one
+        self.assertEqual(self.launches, [4.0])
 
 
 class AskedAgainTests(harness_tests.RunTests):

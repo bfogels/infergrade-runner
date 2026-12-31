@@ -1204,9 +1204,11 @@ def every_start_needs_an_answer() -> Iterator[None]:
         _HELD.pop()
 
 
-def serving(request: Mapping[str, Any], port: int, places: int, env: Mapping[str, str], log: Path, cwd: Path, *, go: Optional[Go], command: Optional[List[str]] = None, reading: Any = None) -> Any:
+def serving(request: Mapping[str, Any], port: int, places: int, env: Mapping[str, str], log: Path, cwd: Path, *, go: Optional[Go], command: Optional[List[str]] = None, reading: Any = None,
+            last: Callable[[], None] = lambda: None) -> Any:
     """`leashed` for the model server of an index run or of anything that shares its lanes. `go` has to be given: None says that no gate watches this start.
-    The parts of a split model are looked at right before, each where it lies."""
+    The parts of a split model are looked at right before, each where it lies. That and a new look at the memory can take long: `last` is called after them, with
+    nothing between it and the start, and what it raises keeps the server from being started."""
     held = (request.get("model") or {}).get(split_model.FIELD)
     if held:
         check_parts(Path(request["model"]["path"]), held)
@@ -1214,6 +1216,7 @@ def serving(request: Mapping[str, Any], port: int, places: int, env: Mapping[str
         go.spend(places, request["server"]["context_tokens"], reading)
     elif _HELD:
         raise NotCleared("a model server was to be started without a look at the memory")
+    last()
     return leashed(command or server_command(request, port, places), env, log, cwd)
 
 
@@ -2126,7 +2129,8 @@ _NEARLY = 0.97
 # How long after the cancellation the same prompt still is its retry. The longest wait of the pinned harnesses before they ask again is EvalScope's: 10, 20, 40, then
 # 80 seconds (`retry_call`, with its 5 attempts and interval of 10). Its client's own and Inspect's are under 10. The place that the request had is free by then.
 _RETRY_WITHIN_SECONDS = 90.0
-# At a stop every open request is cancelled and the server ends, in the saved logs within 3.4 s. One that goes on for longer than this was not stopped.
+# A rule of thumb. At a stop every open request is cancelled and the server ends, in the saved logs within 3.4 s. Where it goes on for longer than this it is taken as not
+# stopped. A slower stop would be counted as cancellations, and a server that ends right after a real one hides it.
 _STOPS_WITHIN_SECONDS = 10.0
 
 
@@ -2135,7 +2139,7 @@ def cancelled_near_the_limit(log: Path, limit_seconds: float, start: int = 0) ->
     of one attempt, which begins at `start`. Neither number says why.
 
     **Cancelled.** The server writes "cancel task" for every request whose client went away, also when a run is stopped. So one counts only after it had run for
-    nearly the whole limit by the server's clock, and only where the server went on afterwards.
+    nearly the whole limit by the server's clock, and only where the server went on afterwards, which cannot tell every stop.
 
     **The same prompt again.** What is launched next can be another question, also one with as long a prompt, with the same beginning, or in the same moment. So a
     launch counts only with all of these, in one start of the server:

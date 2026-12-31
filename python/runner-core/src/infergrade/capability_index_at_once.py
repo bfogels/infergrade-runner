@@ -388,20 +388,24 @@ def measured(request: Mapping[str, Any], ceiling: int, machine: Mapping[str, Any
                 stop, scratch = stack.enter_context(lane._Stop()), Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="ig-at-once-")))
                 started: List[int] = []
 
-                @contextlib.contextmanager
-                def server(places: int) -> Any:
-                    # Looked at again right before each start: the lock and the wait before it took time. A server of this measurement that has just ended can leave the
-                    # memory pressure raised for a while, so before a later one it is waited for once more.
-                    unready = busy(deadline, lambda: stop.reason, wait=bool(started))
+                def may_start(wait: bool = False) -> None:
+                    """Raises where the machine is busy, after a stop and when the time is over."""
+                    unready = busy(deadline, lambda: stop.reason, wait=wait)
                     if stop.reason:
                         raise lane.HarnessError("interrupted while the server was measured")
                     if unready:
                         raise _Busy(unready)
                     if time.monotonic() >= deadline:
                         raise lane.HarnessError("the time for the measurement was over before its server was started")
-                    started.append(places)
+
+                @contextlib.contextmanager
+                def server(places: int) -> Any:
+                    # Before the look at the memory, which takes seconds: the lock and the wait before it took time. A server of this measurement that has just ended can
+                    # leave the memory pressure raised for a while, so before a later one it is waited for once more. And again without a wait right before the start itself.
+                    may_start(wait=bool(started))
                     port = lane._free_port()
-                    with lane.serving(request, port, places, lane._base_env({"HOME": str(scratch)}), scratch / "server.log", scratch, go=gate(places, request["server"]["context_tokens"]) if gate else None) as process:
+                    with lane.serving(request, port, places, lane._base_env({"HOME": str(scratch)}), scratch / "server.log", scratch, go=gate(places, request["server"]["context_tokens"]) if gate else None, last=may_start) as process:
+                        started.append(places)
                         lane._wait_ready("http://127.0.0.1:%d/health" % port, process, stop, deadline, lambda: None)
                         yield "http://127.0.0.1:%d" % port
                 try:
