@@ -2109,6 +2109,34 @@ def say_what_closing_would_do(fits: int, why: Mapping[str, Any], say: Callable[[
             print("%sThe largest now: %s" % (indent, largest_programs()), flush=True)
 
 
+REPLY_SPEEDS = "reply-speeds.json"  # in the run's folder, and only there: no report has it and nothing sends it
+
+
+def note_reply_speeds(output: Path, component: str, row: Mapping[str, Any], say: Callable[[str], None]) -> None:
+    """Keep and say how long this benchmark's replies really took, beside the speed that the measurement gave for one reply with as many at once. The two
+    together are what `at_once_measured.ROOM` can be set from. One entry for each server log: a later reply limit has its own, and can have its own number at once."""
+    folder, found = output / "runs" / component, []
+    chosen = [row.get("at_once_chosen") or {}, *(rung.get("at_once_chosen") or {} for rung in (row.get("escalation") or {}).get("rungs") or [])]
+    for log in [folder / "private/server.log", *sorted(folder.glob(escalate.RUNGS + "/*/private/server.log"))]:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            seen = lane.reply_speeds(log)
+            if not seen:
+                continue
+            at_once = json.loads((log.parent.parent / "run.json").read_text(encoding="utf-8"))["identity"].get("concurrency", 1)
+            totals = [one["tokens_per_second"] for why in chosen for one in (why.get("measurement") or {}).get("tried") or [] if why.get("used") == at_once == one["at_once"]]
+            measured = round(totals[0] / at_once, 2) if totals else None
+            found.append({"log": log.relative_to(output).as_posix(), **seen, "at_once": at_once, **({"measured_tokens_per_second_for_one_reply": measured} if totals else {})})
+            slowest = seen["slowest_long_reply_tokens_per_second"]
+            say("   replies: the longest took %s s, the most tokens in one %s%s. %d at once%s" % (
+                format(round(seen["longest_reply_seconds"]), ","), format(seen["most_tokens_in_a_reply"], ","),
+                ", the slowest of those from %s tokens on %.1f tokens a second" % (format(lane.LONG_REPLY, ","), slowest) if slowest else "",
+                at_once, ", where the measurement gave %.1f for one reply" % measured if totals else ""))
+    if found:
+        with contextlib.suppress(OSError, ValueError):
+            kept = json.loads((output / REPLY_SPEEDS).read_text(encoding="utf-8")) if (output / REPLY_SPEEDS).is_file() else {}
+            write_json_atomic(str(output / REPLY_SPEEDS), {**kept, component: found})
+
+
 def fastest_under(kind: str, ceiling: int, why: Mapping[str, Any], request: Mapping[str, Any], seen: Mapping[str, Any], cache: Path, say: Callable[[str], None],
                   afresh: List[bool], locked: bool = False, *, gate: Optional[Callable[[int, int], lane.Go]]) -> Tuple[int, Dict[str, Any]]:
     """(how many at once, why): the number that this server writes fastest with on this machine, of those that memory allows. `ceiling` and `why` are the
@@ -5326,6 +5354,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         one = next(item for item in (*summary["components"], *summary["extension"]["components"]) if item["component"] == component)
         say("   %s: %s" % (COMPONENTS[component]["name"], "score %s" % percent(one["score"]).strip() if one["score"] is not None
                            else "no score (%s)" % (one.get("problem") or in_words(one))))
+        note_reply_speeds(output, component, one, say)
         if UNSETTLED in notes[component]:  # before anything else is started: what may still run takes the time and memory of whatever comes next
             pids = ", ".join(map(str, notes[component][UNSETTLED]))
             say("%s %s, then the same command continues." % (NOTHING_ELSE, "Check and end PID %s first" % pids if pids else "Check first that nothing of it still runs"))

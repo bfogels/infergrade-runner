@@ -2148,6 +2148,20 @@ def asked_again(log: Path, limit_seconds: float, start: int = 0) -> int:
     return count
 
 
+_REPLY = re.compile(rb"print_timing: [^\n]*\| +eval time = +([\d.]+) ms / +(\d+) tokens")
+LONG_REPLY = 2000  # tokens. A shorter one says little about how a reply slows as it grows
+
+
+def reply_speeds(log: Path) -> Dict[str, Any]:
+    """The extremes of the replies that llama-server finished, by its own times for writing them, without the reading of the prompt. Empty where it finished none."""
+    replies = [(float(ms) / 1000, int(tokens)) for ms, tokens in _REPLY.findall(log.read_bytes())] if log.is_file() else []
+    if not replies:
+        return {}
+    long = [tokens / seconds for seconds, tokens in replies if tokens >= LONG_REPLY and seconds > 0]
+    return {"replies": len(replies), "longest_reply_seconds": round(max(seconds for seconds, _ in replies), 1), "most_tokens_in_a_reply": max(tokens for _, tokens in replies),
+            "slowest_long_reply_tokens_per_second": round(min(long), 2) if long else None}
+
+
 def _server_logged(request: Mapping[str, Any], log: Path, start: int) -> Dict[str, Any]:
     """An attempt's `server_logged`. One without a request that was asked again keeps its exact fields."""
     again = asked_again(log, request["limits"]["request_timeout_seconds"], start)

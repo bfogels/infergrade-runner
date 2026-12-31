@@ -339,6 +339,29 @@ class ServerLogTests(unittest.TestCase):
         self.assertEqual(self.count(first, self.LOADS, self.starts(1, 7), start=len(first)), 0)
 
 
+class ReplySpeedTests(unittest.TestCase):
+    def test_a_run_keeps_its_replies_real_speed_beside_the_measured_one(self):
+        def reply(milliseconds, tokens):
+            return "3.52.145.429 I slot print_timing: id  0 | task 0 |        eval time = %10.2f ms / %5d tokens (   12.58 ms per token,    79.48 tokens per second)\n" % (milliseconds, tokens)
+        prompt = "3.52.145.414 I slot print_timing: id  0 | task 0 | prompt eval time =  999999.69 ms /  9639 tokens (    1.45 ms per token,   687.33 tokens per second)\n"
+        with tempfile.TemporaryDirectory() as folder:
+            output, said = Path(folder), []
+            log = output / "runs/gpqa_diamond/private/server.log"
+            log.parent.mkdir(parents=True)
+            log.write_text(prompt + reply(900000, 18000) + reply(100000, 2000) + reply(1000000, 19000) + reply(90000, 1999))
+            (log.parent.parent / "run.json").write_text(json.dumps({"identity": {"concurrency": 2}}))
+            row = {"at_once_chosen": {"used": 2, "measurement": {"tried": [{"at_once": 1, "tokens_per_second": 24.0}, {"at_once": 2, "tokens_per_second": 60.0}]}}}
+            index.note_reply_speeds(output, "gpqa_diamond", row, said.append)
+            wanted = {"log": "runs/gpqa_diamond/private/server.log", "replies": 4, "longest_reply_seconds": 1000.0, "most_tokens_in_a_reply": 19000, "slowest_long_reply_tokens_per_second": 19.0, "at_once": 2}
+            self.assertEqual(lane._load(output / index.REPLY_SPEEDS), {"gpqa_diamond": [{**wanted, "measured_tokens_per_second_for_one_reply": 30.0}]})
+            self.assertEqual(said, ["   replies: the longest took 1,000 s, the most tokens in one 19,000, the slowest of those from 2,000 tokens on 19.0 tokens a second. 2 at once, where the measurement gave 30.0 for one reply"])
+            index.note_reply_speeds(output, "gpqa_diamond", {}, said.append)  # nothing measured: the figure is not there
+            self.assertEqual(lane._load(output / index.REPLY_SPEEDS), {"gpqa_diamond": [wanted]})
+            log.write_text("")
+            index.note_reply_speeds(output, "mmlu_pro", {}, said.append)
+            self.assertEqual((len(said), list(lane._load(output / index.REPLY_SPEEDS))), (2, ["gpqa_diamond"]))
+
+
 class WhatLeavesTheMachineTests(unittest.TestCase):
     """Runner's own filter for a report that is sent, on every sentence that these faults added."""
 
