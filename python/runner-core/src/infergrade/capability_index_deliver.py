@@ -21,7 +21,7 @@ import socket
 import sys
 from typing import Any, Dict, Mapping, Tuple
 
-from . import capability_index_job as index_job, pairing, public_harness as lane, transport
+from . import capability_index_job as index_job, pairing, public_harness as lane, split_model, transport
 from .paths import runner_root
 from .process_locks import file_lock
 
@@ -103,7 +103,7 @@ def described(report: Mapping[str, Any], index: Any) -> Dict[str, Any]:
         fixed = {name: limit for name, limit in setup["reply_limits"].items() if name in setup["panels"] and name not in rising
                  and (limit != index.COMPONENTS[name]["reply"] or index.COMPONENTS[name].get("reply_ceiling"))}
         return {"index": report["index"]["index"], "tier": setup["tier"], "protocol": setup["protocol"], "sampler": setup["model"]["sampler"], "slots": setup["slots"],
-                "limits": {"component_wall_seconds": int(setup["hours"] * 3600)}, "model": {"label": setup["model"]["label"], "sha256": setup["model"]["sha256"]},
+                "limits": {"component_wall_seconds": int(setup["hours"] * 3600)}, "model": {"label": setup["model"]["label"], **({split_model.FIELD: setup["model"][split_model.FIELD]} if split_model.FIELD in setup["model"] else {"sha256": setup["model"]["sha256"]})},
                 **({"batch": setup["batch"]} if setup.get("batch") else {}), **({"round": setup["round"]} if setup.get("round", 1) > 1 else {}), **({"reply_limits": fixed} if fixed else {})}
     except KeyError as error:
         raise index.IndexError_("the saved run has no %s, which the Hub needs. An earlier version made it; ask that model again in a new folder" % error) from None

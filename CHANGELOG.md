@@ -13,6 +13,11 @@ incremental changes only — see the git history.
   `schemas/settings_rule/v1/` holds more than 400 cases with their documents. The bundle carries them, and one copy of the module itself, each with its SHA-256 in the contract manifest: the digest names the
   reviewed bytes and gives nobody leave to run them. No definition, no listed model and no stored result changes.
 
+- **A capability index job can name a model that is split into several files.** Experimental. Such a job has a split manifest, `infergrade.split_manifest.v1`: each part by its link at one fixed revision, its SHA-256 and its
+  size, in order, up to 32 of them, with one split manifest digest over all. Runner fetches each part as it fetches a single file, goes on where a download stopped, and starts no server until every part lies under its own
+  name in the set's own folder and was checked there. A file with other data at a part's name is refused and left as it is. The report has the manifest without the links, in the place of a file's SHA-256. A claim says
+  `split_models`, so a Hub gives such a job only to a Runner that takes it. A split file given by its path is still refused.
+
 ## 0.4.5
 
 - **Before updating**, let active runs finish and stop listening. Keep the original folders for any runs you need to resume.

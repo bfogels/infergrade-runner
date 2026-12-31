@@ -57,6 +57,7 @@ from infergrade import public_harness_sandbox as sandbox
 from infergrade import public_harness_scicode as scicode
 from infergrade import public_harness_scoring as scoring
 from infergrade import public_harness_tau2 as tau2
+from infergrade import split_model
 from infergrade.atomic_json import write_json_atomic
 from infergrade.paths import runner_root
 from infergrade.process_locks import file_lock
@@ -291,13 +292,17 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
             raise HarnessError("server.%s goes with server.%s: every level that the model's maker documents, each once, the requested one among them" % (EFFORT, LEVELS))
         if EXPECTED in server and expected_problem(server[EXPECTED], server.get(LEVELS)):
             raise HarnessError("server.%s: %s" % (EXPECTED, expected_problem(server[EXPECTED], server.get(LEVELS))))
-        model = _exact(request["model"], "model", {"label": str, "path": str, "sha256": str})
+        split = isinstance(request["model"], dict) and split_model.FIELD in request["model"]  # then path is the first part, and there is no file's sha256
+        model = _exact(request["model"], "model", {"label": str, "path": str, **({split_model.FIELD: dict} if split else {"sha256": str})})
         if not 512 <= server["context_tokens"] <= 1_048_576 or not 0 <= server["gpu_layers"] <= 999:
             raise HarnessError("server.context_tokens or server.gpu_layers is out of range")
-        for where, digest in (("model.sha256", model["sha256"]), ("server.binary_sha256", server["binary_sha256"])):
+        for where, digest in (*([] if split else [("model.sha256", model["sha256"])]), ("server.binary_sha256", server["binary_sha256"])):
             if not _SHA256.fullmatch(digest):
                 raise HarnessError("%s must be a lowercase SHA-256" % where)
-        if re.search(r"-\d{5}-of-\d{5}\.gguf$", model["path"], re.IGNORECASE):
+        if split:
+            if split_model.request_problem(model):
+                raise HarnessError(split_model.request_problem(model))
+        elif re.search(r"-\d{5}-of-\d{5}\.gguf$", model["path"], re.IGNORECASE):
             raise HarnessError("split GGUF files are not supported yet: only the named part could be verified")
     elif mode == "attach":
         server = _exact(request["server"], "server", {"mode": str, "url": str, "model_name": str})
@@ -1200,7 +1205,11 @@ def every_start_needs_an_answer() -> Iterator[None]:
 
 
 def serving(request: Mapping[str, Any], port: int, places: int, env: Mapping[str, str], log: Path, cwd: Path, *, go: Optional[Go], command: Optional[List[str]] = None, reading: Any = None) -> Any:
-    """`leashed` for the model server of an index run or of anything that shares its lanes. `go` has to be given: None says that no gate watches this start."""
+    """`leashed` for the model server of an index run or of anything that shares its lanes. `go` has to be given: None says that no gate watches this start.
+    The parts of a split model are looked at right before, each where it lies."""
+    held = (request.get("model") or {}).get(split_model.FIELD)
+    if held:
+        check_parts(Path(request["model"]["path"]), held)
     if go is not None:
         go.spend(places, request["server"]["context_tokens"], reading)
     elif _HELD:
@@ -2060,6 +2069,7 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
         engine, shares = [*engine, queue.__file__], {queue.FIELD: True}
     cache = [kv_cache.__file__] if kv_cache.FIELD in request["server"] else []  # the code that reads the cache is part of a run that names its types
     cache += [card_sampling.__file__] if card_sampling.asked(request) else []
+    cache += [split_model.__file__] if split_model.FIELD in model else []
     code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else []), *([sandbox.__file__] if lcb.applies(panel) else [])]
     steps: Dict[str, Any] = {}
     if ESCALATION in request or rung:  # only there, so that every other run keeps its exact fields
@@ -2170,8 +2180,42 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
         return _run_locked(request, output, cache, resume, say, poll_seconds, beside_others, go=go)
 
 
+_READ: Dict[str, Tuple[Tuple[int, ...], str]] = {}  # the parts of split models that this process has read: what the file was then, and its SHA-256
+
+
+def is_this_part(path: Path, part: Mapping[str, Any], afresh: bool = False) -> bool:
+    """Whether this very path is the part: a file and no link, of its size and SHA-256. One that did not change since it was read here is not read again, unless `afresh`."""
+    try:
+        def now() -> Tuple[int, ...]:
+            seen = os.lstat(path)
+            return (seen.st_mode, seen.st_dev, seen.st_ino, seen.st_size, seen.st_mtime_ns, seen.st_ctime_ns)
+        before = now()
+        if not stat.S_ISREG(before[0]) or before[3] != part["size_bytes"]:
+            return False
+        known = _READ.get(str(path))
+        if afresh or known is None or known[0] != before:
+            known = (before, _sha256_file(path))
+            if now() != before:  # it was written while it was read
+                return False
+            _READ[str(path)] = known
+        return known[1] == part["sha256"]
+    except OSError:
+        return False
+
+
+def check_parts(first: Path, manifest: Mapping[str, Any], afresh: bool = False) -> None:
+    """Every numbered file that llama.cpp will open beside the first has to be the part that the split manifest names."""
+    for path, part in zip(split_model.beside(first, len(manifest["parts"])), manifest["parts"]):
+        if not is_this_part(path, part, afresh):
+            raise HarnessError("a part of the split model is missing or is not the file that its split manifest names: %s" % path.name)
+
+
 def check_files(request: Mapping[str, Any]) -> None:
-    for where, path, digest in (("model", request["model"]["path"], request["model"]["sha256"]),
+    model = request["model"]
+    split = split_model.FIELD in model
+    if split:
+        check_parts(Path(model["path"]), model[split_model.FIELD], afresh=True)
+    for where, path, digest in (*([] if split else [("model", model["path"], model["sha256"])]),
                                 ("server binary", request["server"]["binary"], request["server"]["binary_sha256"]),
                                 *([("customer's model", request["customer"]["path"], request["customer"]["sha256"])] if "customer" in request else [])):
         if not Path(path).is_file() or _sha256_file(Path(path)) != digest:
