@@ -13,35 +13,40 @@ incremental changes only — see the git history.
   `schemas/settings_rule/v1/` holds more than 400 cases with their documents. The bundle carries them, and one copy of the module itself, each with its SHA-256 in the contract manifest: the digest names the
   reviewed bytes and gives nobody leave to run them. No definition, no listed model and no stored result changes.
 
-- **Eight more files are listed for the capability index,** seven recent models and a smaller file of Muse Glimmer 1.5 30B, so that the two show what the smaller quantization loses. The models are Agent-Venus 35B-A3B,
-  NemoChonk Nano 95B-A7B at 2 bits for a machine with two 24 GB cards, OpenFrogNano 4B, MedGemma 2 26B-A4B and E4B, Apriel Agent 26B-A4B and S5-nano. Each has its digest, its maker's sampler and its levels of reasoning.
-  `infergrade capability-index run --help` names them all.
+## 0.4.5
 
-- **`infergrade start` takes capability index jobs beside ordinary ones.** Experimental. One process takes one job at a time, in turn from the two queues, and needs no option. `--no-capability-index` takes ordinary jobs
-  only. Models go to `~/.cache/infergrade/capability-index`, or the folder given with `--files`, and are kept. At each start it says that index results are public once the Hub's public index is open, that models are kept
-  and that programs a model writes run in the sandbox. The `admission` pause holds both kinds, and so does a program of a model that may still be running. A Hub or an account without index jobs, a machine without a pinned
-  server or without a Python for the benchmark tools, and a missing folder for models are each said once, and ordinary jobs go on. `--once`, `--autopilot` and `--simulate` take no index job.
-  `infergrade experimental-worker` runs as before. A hold now has a name, `--clear-hold <name>` ends exactly that one, and a listener keeps to a hold that a full disk did not take.
-  A folder for models that you name with `--files`, also of `capability-index run` and the experimental worker, has to be there and is never made. If it goes away or is replaced while a run downloads, the run stops and writes nothing in its place.
+- **Before updating**, let active runs finish and stop listening. Keep the original folders for any runs you need to resume.
+  The capability index stays at v0.2 and the Hub contract stays at 0.3.43.
+- **Index jobs on paired machines.** The desktop app and `infergrade start` can now take index jobs when your Hub account has access.
+  Use `--no-capability-index` with `infergrade start` for ordinary jobs only. A local `infergrade capability-index run` sends nothing to the Hub.
+- **Report privacy.** Runner filters diagnostic text from failed automatic speed measurements and limits a Python override to its version
+  or “not known” before sending an index report. This includes reports sent from older folders. Standard setting names and benchmark identifiers
+  survive even when they match a local username. Updating leaves saved files and previous uploads unchanged.
+- **Eight more files for the capability index.** Agent-Venus 35B-A3B, NemoChonk Nano 95B-A7B, OpenFrogNano 4B, MedGemma 2 26B-A4B and E4B,
+  Apriel Agent 26B-A4B, S5-nano and a smaller quantization of Muse Glimmer 1.5 30B. Each entry includes a file digest and sampling settings.
+  See `infergrade capability-index run --help`. Check fit before starting, particularly for NemoChonk.
 
-- **LiveCodeBench is graded in Linux's own sandbox on Linux 5.13 to 5.18,** which is Ubuntu 22.04 with the kernel it ships. Those kernels have Landlock version 1, which lets a sandboxed
-  process move no file into another folder, and the benchmark tool moves its settings that way before each problem. So every problem ended there with `grading_failed`, after the
-  model had answered every LiveCodeBench question. On such a kernel Runner now starts the tool so that this one file, the tool's settings, is copied into its folder where the kernel
-  refuses to move it. Every other move that the kernel refuses stays refused. No file of the tool and no rule of the sandbox changes, and the report says
-  `"moves_between_folders": "copied_where_the_kernel_refuses"` beside the kind of sandbox. Tested on a newer kernel held to the rights of version 1, not yet on such a kernel
-  itself. See [how code written by a model is run](docs/sandbox.md).
-  **The trial before the first LiveCodeBench question now also saves settings exactly as the tool does,** in every sandbox, so a machine on which that fails is refused before any
-  LiveCodeBench question is asked, with the reason. In a run of several benchmarks that is when the run comes to LiveCodeBench, after the benchmarks before it. Each attempt of a run in
-  Linux's own sandbox records the Landlock version that the kernel reported. A run that ended with `grading_failed` this way cannot be graded afterwards: ask it again in a new folder.
+- **Listening and model storage.** The listener alternates between queues, running one job at a time. It explains how results are shared,
+  where models are kept and how code is run. The desktop app shows progress, disk space and any missing drive in Settings.
+  The default model folder is `~/.cache/infergrade/capability-index`. Runner creates it when needed. A folder you choose with `--files` must
+  already exist. The listener checks that the chosen folder is still available before fetching a model.
+  `--once`, `--autopilot` and `--simulate` keep their previous behavior. The separate `infergrade experimental-worker` remains available.
+- **Stopping safely.** If a program may still be running after cleanup, the listener pauses both queues. Check the processes before
+  clearing the named hold with `--clear-hold <name>`. Stopping the listener from a terminal prints one line and exits with status 130.
+  On macOS the app menu refuses Quit while Runner is listening or working. Stop listening first. On forced shutdown the app asks workers
+  to stop and waits up to 20 seconds. A job may still need recovery if cleanup takes longer.
 
-- **A worker offers only released definitions of the capability index to the Hub,** which is v0.2, and a draft where one is named with `--offer-draft`. A job that names an earlier candidate fails with that reason.
-  By hand, `--index` still takes the last candidate, and its finished runs are read as before.
+- **LiveCodeBench on Linux.** On Landlock ABI 1, including the original Ubuntu 22.04 kernel, moving the grader’s settings between
+  folders can fail before grading. Runner now copies just that settings file when the kernel refuses the move. Sandbox restrictions remain
+  in place. This path was tested with ABI 1 restrictions on a newer kernel. Native 5.15 validation is still pending.
+  A trial saves the settings before the first LiveCodeBench question. If it fails, Runner explains why and keeps earlier benchmarks.
+  The report records the Landlock ABI and any use of the compatibility mode. See [the sandbox guide](docs/sandbox.md).
 
-- **The versions of the index have a written history,** `runtime/capability_index/index_history.json`. The original benchmarks are version 0.1 and capability index v0.2 is version 0.2.
-  Candidates and drafts are listed as development versions that were never released. No definition and no stored result changes.
-
-- **The Linux server install brings its own Python.** `install.sh` now runs Runner on the pinned Python 3.12 that the archive already carried, and no longer on the distribution's. So a server with Ubuntu 22.04,
-  whose `python3` is 3.10, can prepare the capability index's benchmark tools with nothing else installed. Run the install command again to get it. The download is no larger.
+- **Index versions.** The worker offers the released v0.2 definition by default. Use `--offer-draft` to add a named draft.
+  For a manual run, `--index` still accepts the last candidate. The version history in `runtime/capability_index/index_history.json`
+  distinguishes the original 0.1 benchmarks from v0.2 and lists candidates and drafts separately.
+- **Linux server installation.** Run `install.sh` again to use the Python 3.12 bundled with Runner for the benchmark tools.
+  The installer preserves the previous virtual environment. On Ubuntu 22.04 you can keep the system Python at 3.10.
 
 ## 0.4.4
 

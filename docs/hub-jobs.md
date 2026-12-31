@@ -79,6 +79,8 @@ needed. What to know first, which it also prints each time it starts:
   before anything more is downloaded, and nothing is written or made in the folder's place. Ordinary jobs go on.
 - It takes only jobs that name their own model. For your own `--setups`, use the separate worker.
 
+The desktop app does the same while it listens: [capability index runs in the app](desktop.md#capability-index-runs).
+
 ## Pause
 
 ```bash

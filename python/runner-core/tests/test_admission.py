@@ -109,7 +109,7 @@ class AdmissionTests(unittest.TestCase):
             stack.enter_context(mock.patch("infergrade.transport.register_runner"))
             heartbeat = stack.enter_context(mock.patch("infergrade.transport.heartbeat_runner"))
             claim = stack.enter_context(mock.patch("infergrade.transport.claim_run_job"))
-            stack.enter_context(mock.patch("infergrade.worker.listener.time.sleep", side_effect=EndLoop))
+            stack.enter_context(mock.patch("infergrade.stop_latch.time.sleep", side_effect=EndLoop))
 
             with self.assertRaises(EndLoop):
                 run_worker_loop("http://localhost:8000", "local_native", worker_id="runner_test", api_token="test_only_authority", simulate=True)

@@ -1305,7 +1305,7 @@ class WorkerTests(unittest.TestCase):
             _patch(stack, "infergrade.worker.listener.collect_runner_diagnostics", return_value=snapshot)
             _patch(stack, "infergrade.transport.register_runner")
             _patch(stack, "infergrade.transport.heartbeat_runner")
-            _patch(stack, "infergrade.worker.listener.time.sleep")
+            _patch(stack, "infergrade.stop_latch.time.sleep")
             once_mock = _patch(stack, "infergrade.worker.listener.run_worker_once", side_effect=attempts)
 
             result = run_worker_loop(
@@ -1343,7 +1343,7 @@ class WorkerTests(unittest.TestCase):
             _patch(stack, "infergrade.worker.listener.collect_runner_diagnostics", return_value=snapshot)
             _patch(stack, "infergrade.transport.register_runner")
             heartbeat_mock = _patch(stack, "infergrade.transport.heartbeat_runner")
-            sleep_mock = _patch(stack, "infergrade.worker.listener.time.sleep")
+            sleep_mock = _patch(stack, "infergrade.stop_latch.time.sleep")
             _patch(stack, "infergrade.worker.listener.run_worker_once", side_effect=worker_once_side_effect)
 
             result = run_worker_loop(
@@ -1390,7 +1390,7 @@ class WorkerTests(unittest.TestCase):
             _patch(
                 stack, "infergrade.transport.heartbeat_runner", side_effect=[None, urllib_error.URLError("still down")]
             )
-            sleep_mock = _patch(stack, "infergrade.worker.listener.time.sleep")
+            sleep_mock = _patch(stack, "infergrade.stop_latch.time.sleep")
             _patch(stack, "infergrade.worker.listener.run_worker_once", side_effect=worker_once_side_effect)
 
             result = run_worker_loop(
@@ -1422,7 +1422,7 @@ class WorkerTests(unittest.TestCase):
             _patch(stack, "infergrade.worker.listener.collect_runner_diagnostics", return_value=snapshot)
             _patch(stack, "infergrade.transport.register_runner")
             _patch(stack, "infergrade.transport.heartbeat_runner")
-            sleep_mock = _patch(stack, "infergrade.worker.listener.time.sleep")
+            sleep_mock = _patch(stack, "infergrade.stop_latch.time.sleep")
             _patch(stack, "infergrade.worker.listener.run_worker_once", side_effect=attempts)
 
             result = run_worker_loop(

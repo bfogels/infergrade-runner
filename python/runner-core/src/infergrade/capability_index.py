@@ -4489,7 +4489,7 @@ def set_by_hand(args: argparse.Namespace, setup: Mapping[str, Any], model: Mappi
         rises=[name for name, spec in COMPONENTS.items() if spec.get("reply_ceiling") and len(definition.ladder(DEFINITION, name, args.tier)) > 1],
         agents=[name for name, spec in COMPONENTS.items() if spec.get("agent")], custom_server=bool(getattr(args, "server_binary", None)) and not pinned,
         listed=next((one for one in MODELS.values() if one["sha256"] == sha256), None), model=model,
-        turns=setup.get("terminal_bench_turns"), python=python_version(python) or "not known" if python else None, earlier=earlier)
+        turns=setup.get("terminal_bench_turns"), python=evidence.python_said(python_version(python)) if python else None, earlier=earlier)
 
 
 def by_hand(args: argparse.Namespace, asked: Mapping[str, Any], panels: Mapping[str, str], left: Mapping[str, str], output: Optional[Path] = None) -> List[str]:
