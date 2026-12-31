@@ -329,6 +329,27 @@ class ServerLogTests(unittest.TestCase):
         # Also where a request happens to be as old as the limit at the stop: nothing is asked after it.
         self.assertEqual(self.count(self.LOADS, self.starts(1, 7), self.cancels(61, 7), self.EXIT % "61.00.320.499", self.LOADS, self.starts(1, 1), self.writes(1, 1)), 0)
 
+    def test_a_stop_with_a_request_near_its_limit_and_lines_after_the_cancels_has_none(self):
+        """At a stop the server can write of a cancelled task once more before it ends. The first request is 3,560 s old, and the second 1,220 s."""
+        two = [self.LOADS, "1.00.000.000" + self.starts(1, 7)[12:], self.starts(40, 8, 1)]
+        self.assertTrue(two[1].startswith("1.00.000.000 I slot launch_slot_"))
+        cancels, leaves = [self.cancels(60, 7, 20), self.cancels(60, 8, 20)], self.EXIT % "60.20.320.499"
+        writes = "60.20.318.137 I slot print_timing: id  1 | task 8 | n_gen =    257, tg =  42.51 t/s, tg_3s =  42.52 t/s\n"
+        releases = "60.20.318.137 I slot      release: id  1 | task 8 | stop processing: n_tokens = 26, truncated = 0\n"
+        again = self.LOADS + self.starts(1, 7) + self.writes(1, 7)  # the run goes on in the same log
+        for lines in ([*cancels, writes], [*cancels, releases], [cancels[0], writes, cancels[1]]):
+            with self.subTest(lines):
+                self.assertEqual((self.count(*two, *lines, leaves), self.count(*two, *lines, leaves, again)), (0, 0))
+        # Beside it the real thing: a new request takes the place of the first.
+        self.assertEqual(self.count(*two, cancels[0], writes, self.starts(61, 9), self.writes(61, 9)), 1)
+        # A question that was launched in the last second before the stop is cancelled with the others, and stands for no retry.
+        fresh = "60.19.900.000" + self.starts(60, 9, 2)[13:]
+        self.assertEqual([self.count(*two, fresh, *order, leaves) for order in ([*cancels, self.cancels(60, 9, 20)], [self.cancels(60, 9, 20), *cancels])], [0, 0])
+        self.assertEqual(self.count(*two, fresh, cancels[0], writes, self.cancels(70, 9)), 1)  # that one went on
+
+    def test_one_launch_stands_for_one_request(self):
+        self.assertEqual(self.count(self.LOADS, self.starts(2, 7), self.starts(2, 8, 1), self.cancels(62, 7), self.cancels(62, 8), self.starts(62, 9), self.writes(62, 9)), 1)
+
     def test_a_cancel_line_alone_proves_nothing(self):
         self.assertEqual(self.count(self.LOADS, self.cancels(62, 7), self.starts(62, 8), self.writes(62, 8)), 0)  # it never got a place
         self.assertEqual(self.count(self.LOADS, self.starts(2, 7), self.cancels(30, 7), self.starts(30, 8), self.writes(30, 8)), 0)  # long before the limit

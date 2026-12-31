@@ -2110,42 +2110,68 @@ def _server_evidence(log: Path, start: int = 0, end: Optional[int] = None) -> Di
 ASKED_AGAIN = "asked_again_at_the_time_limit"  # in an attempt's `server_logged`, only where it is not 0
 _CLOCK = re.compile(rb"(\d+)\.(\d\d)\.(\d{3})\.(\d{3}) ")  # how llama-server begins a line: minutes, seconds, thousandths, millionths since its start
 _LAUNCHED = re.compile(rb"slot launch_slot_: id +\d+ \| task (\d+) \| processing task")
-_CANCELLED, _ABOUT_A_TASK = re.compile(rb"stop: cancel task, id_task = (\d+)"), re.compile(rb"slot +[^|\n]*\| task (\d+) \|")
+_CANCELLED = re.compile(rb"stop: cancel task, id_task = (\d+)")
 # A harness counts from when it sends a request, and the server from when it gives it a place, a moment later. So a little less than the whole limit is enough.
 _NEARLY = 0.97
 
 
-def asked_again(log: Path, limit_seconds: float, start: int = 0) -> int:
-    """How many requests the harness gave up at the request time limit, to ask the same question again, by llama-server's own log from `start` on.
+# How long before a cancellation the retry of that request can have been launched. The server looks about once a second whether a waiting client is still there, and the
+# client asks again after about half a second, so the new request can come first. A saved log of a real retry is described that way, without its figures.
+_RETRY_BEFORE_SECONDS = 1.0
 
-    The server writes "cancel task" for every request whose client went away, also when a run is stopped or killed. So that line alone counts for nothing. A request
-    counts where the log also shows that it had run for the whole limit, by the server's clock, and that the server went on with other work afterwards. The harnesses
-    ask again after such a timeout (EvalScope by its client, Inspect by --max-retries), and their own logs are no better evidence: Inspect's says nothing of it at the
-    level that we ask for, and the client's "Retrying request" does not say why. Too few are counted where the log cannot show it: a request that waited in the server
-    before it got a place, and in one queue with other benchmarks, where a benchmark's part of the log leaves out what was not answered."""
+
+def asked_again(log: Path, limit_seconds: float, start: int = 0) -> int:
+    """At least how many requests the harness gave up at the request time limit, to ask the same question again, by llama-server's own log from `start` on.
+
+    The server writes "cancel task" for every request whose client went away, also when a run is stopped or killed, and can then still write lines of the open tasks. So
+    neither counts for anything. A request counts where the log also shows that it had run for the whole limit, by the server's clock, and that another one was launched
+    for it: after the cancellation, or within `_RETRY_BEFORE_SECONDS` before it and not cancelled in that same moment, as everything is at a stop. Each launch stands for
+    one request. The harnesses ask again after such a timeout (EvalScope by its client, Inspect by --max-retries), and their own logs are no better evidence: Inspect's
+    says nothing of it at the level that we ask for, and the client's "Retrying request" does not say why. In doubt nothing is counted: not a request that waited in the
+    server before it got a place, and not in one queue with other benchmarks, where a benchmark's part of the log leaves out what was not answered."""
     if not log.is_file():
         return 0
     began: Dict[bytes, float] = {}
-    count, late = 0, set()  # `late`: given up at the limit, and nothing seen after it yet
+    count, late = 0, 0  # `late`: given up at the limit, and no launch for it yet
+    spare: Dict[bytes, float] = {}  # launches that stand for no such request yet
+    taken: Dict[bytes, float] = {}  # and those that do from before the cancellation, with the moment of that
     with log.open("rb") as lines:
         lines.seek(start)
         for line in lines:
             if b"load_model: loading model" in line:  # another start of the server: its clock and its tasks begin again
-                began, late = {}, set()
+                began, late, spare, taken = {}, 0, {}, {}
                 continue
-            clock, launched, cancelled = _CLOCK.match(line), _LAUNCHED.search(line), _CANCELLED.search(line)
-            now = int(clock.group(1)) * 60 + int(clock.group(2)) + int(clock.group(3)) / 1000 if clock else None
-            if launched and now is not None:
+            launched, cancelled = _LAUNCHED.search(line), _CANCELLED.search(line)
+            clock = _CLOCK.match(line) if launched or cancelled else None
+            if not clock:
+                continue
+            now = int(clock.group(1)) * 60 + int(clock.group(2)) + int(clock.group(3)) / 1000
+            if launched:
                 began[launched.group(1)] = now
-            elif cancelled:
-                since = began.pop(cancelled.group(1), None)
-                if since is not None and now is not None and now - since >= _NEARLY * limit_seconds:
-                    late.add(cancelled.group(1))
+                if late:
+                    count, late = count + 1, late - 1
+                else:
+                    spare[launched.group(1)] = now
                 continue
-            about = _ABOUT_A_TASK.search(line) if late else None
-            if about and about.group(1) not in late:
-                count, late = count + len(late), set()
+            task = cancelled.group(1)
+            since = began.pop(task, None)
+            spare.pop(task, None)
+            if now - taken.pop(task, -math.inf) <= _RETRY_BEFORE_SECONDS:  # the launch was no retry: it ends with the others
+                count -= 1
+            if since is not None and now - since >= _NEARLY * limit_seconds:
+                before = next((one for one, at in spare.items() if 0 <= now - at <= _RETRY_BEFORE_SECONDS), None)
+                if before is None:
+                    late += 1
+                else:
+                    del spare[before]
+                    count, taken[before] = count + 1, now
     return count
+
+
+def _server_logged(request: Mapping[str, Any], log: Path, start: int) -> Dict[str, Any]:
+    """An attempt's `server_logged`. One without a request that was asked again keeps its exact fields."""
+    again = asked_again(log, request["limits"]["request_timeout_seconds"], start)
+    return {**_without_lengths(_server_evidence(log, start)), **({ASKED_AGAIN: again} if again else {})}
 
 
 _REPLY = re.compile(rb"print_timing: [^\n]*\| +eval time = +([\d.]+) ms / +(\d+) tokens")
@@ -2160,12 +2186,6 @@ def reply_speeds(log: Path) -> Dict[str, Any]:
     long = [tokens / seconds for seconds, tokens in replies if tokens >= LONG_REPLY and seconds > 0]
     return {"replies": len(replies), "longest_reply_seconds": round(max(seconds for seconds, _ in replies), 1), "most_tokens_in_a_reply": max(tokens for _, tokens in replies),
             "slowest_long_reply_tokens_per_second": round(min(long), 2) if long else None}
-
-
-def _server_logged(request: Mapping[str, Any], log: Path, start: int) -> Dict[str, Any]:
-    """An attempt's `server_logged`. One without a request that was asked again keeps its exact fields."""
-    again = asked_again(log, request["limits"]["request_timeout_seconds"], start)
-    return {**_without_lengths(_server_evidence(log, start)), **({ASKED_AGAIN: again} if again else {})}
 
 
 def _active_samplers(settings: Mapping[str, float]) -> Set[str]:

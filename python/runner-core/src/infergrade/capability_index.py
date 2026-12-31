@@ -6207,6 +6207,7 @@ def measure_at_once(args: argparse.Namespace) -> int:
     seen = at_once_measured.measured(request, ceiling, machine(kind), cache, say, gate=None, afresh=True, settings={
         "counts": at_once_measured.EVERY if args.every_number else at_once_measured.POWERS, "servers": at_once_measured.ONE_EACH if args.one_server_each else at_once_measured.ONE_SERVER,
         "tokens": args.tokens, "rounds": args.rounds, "most_rounds": args.most_rounds or max(args.rounds, at_once_measured.SETTINGS["most_rounds"]), "seconds": args.seconds}, most=fits)
+    seen.pop(at_once_measured.AGAIN, None)
     if seen.get("tried"):
         say("tokens a second %s:" % at_once_measured.RANKS_ONLY)
     for one in seen.get("tried", []):
