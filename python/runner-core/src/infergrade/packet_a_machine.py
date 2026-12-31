@@ -42,9 +42,11 @@ def inventory(accelerator: str) -> Dict[str, Any]:
             "nvidia_container_toolkit": shutil.which("nvidia-ctk") is not None}
 
 
-def unpack_server(archive: Path, folder: Path) -> Path:
-    """Unpack the digest-checked runtime. Links may point only inside it."""
-    folder.mkdir(parents=True, exist_ok=True)
+def unpack_server(archive: Path, folder: Path, before: Optional[Callable[[], None]] = None) -> Path:
+    """Unpack the digest-checked runtime. Links may point only inside it. `before` is asked before each thing that is written, and then no folder above is made."""
+    if before:
+        before()
+    folder.mkdir(parents=before is None, exist_ok=True)
     with tarfile.open(archive) as bundle:
         for member in bundle.getmembers():
             places = [folder / member.name] + ([(folder / member.name).parent / member.linkname] if member.issym() else [])
@@ -52,7 +54,11 @@ def unpack_server(archive: Path, folder: Path) -> Path:
                     folder.resolve() not in [p.resolve(), *p.resolve().parents] for p in places):
                 raise PacketError("the runtime archive has an unsafe entry")
         safe = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
-        bundle.extractall(folder, **safe)  # noqa: S202 - pinned digest and checked above
+        for member in bundle.getmembers() if before else ():
+            before()
+            bundle.extract(member, folder, **safe)  # as below
+        if not before:
+            bundle.extractall(folder, **safe)  # noqa: S202 - pinned digest and checked above
     found = sorted(folder.rglob("llama-server"))
     if len(found) != 1:
         raise PacketError("the runtime archive has no single llama-server")

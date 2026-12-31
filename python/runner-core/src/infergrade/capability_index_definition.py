@@ -254,8 +254,9 @@ def offered() -> Tuple[str, ...]:
 
 
 def frozen() -> Tuple[str, ...]:
-    """The indexes that every worker offers, the current one first: their files never change. A draft is offered only where it was named."""
-    return tuple(dict.fromkeys((CURRENT, LAST_CANDIDATE)))
+    """The released indexes, which every worker offers to the Hub: their files never change. A draft is offered only where it was named, and a
+    candidate never. A person can still ask one by hand, see `offered`."""
+    return (CURRENT,)
 
 
 def questions(definition: Mapping[str, Any], tier: str) -> int:

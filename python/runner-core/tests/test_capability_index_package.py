@@ -80,6 +80,7 @@ elif given["what"] == "run":
                                  "sampler": given["job"]["sampler"]}))
     said["describe"] = cli.main(["capability-index", "describe"])
     said["plan"] = cli.main(["capability-index", "plan", "--model", str(model), "--tier", "quick"])
+    (work / "files").mkdir(exist_ok=True)
     said["run"] = cli.main(["capability-index", "run", "--model", str(model), "--tier", "quick", "--output", str(work / "by-hand"), "--files", str(work / "files")])
     said["report"] = cli.main(["capability-index", "report", "--output", str(work / "by-hand")])
     said["by_hand"], asked[:] = list(asked), []
@@ -195,7 +196,6 @@ class Command(unittest.TestCase):
             self.assertEqual(index.commit(), "v" + __version__)
 
 
-OLDER = files.definition.load(files.definition.LAST_CANDIDATE)  # which every worker offers beside the current index
 
 
 class Files(unittest.TestCase):
@@ -237,7 +237,7 @@ class Files(unittest.TestCase):
             self.assertEqual(files.missing(root=root), [files.current(), files.SERVERS, files.PINS, files.STYLE])
             install(root)
             self.assertEqual(files.missing(root=root), [])
-            beside = files.of(files.definition.LAST_CANDIDATE)  # a person can still name it, and a worker offers it where it is there
+            beside = files.of(files.definition.LAST_CANDIDATE)  # a person can still name it
             self.assertIn(beside, files.needed(root=root))
             self.assertNotIn(beside, files.needed(on_request=False, root=root))
             panel = sorted(index.TIERS["quick"].values())[0]
@@ -396,9 +396,9 @@ class Installed(unittest.TestCase):
         machine = ("free_disk_bytes", "memory_bytes", "model_memory_bytes", "machine")  # `offer` alone was given no folder, and the probe replaced the memory after it
         self.assertEqual({key: value for key, value in said["offer"]["capability_index"].pop("options").items() if key not in machine},
                          {key: value for key, value in options.items() if key not in machine})
-        self.assertEqual(said["claim"]["capability_index"], {"report_format": index.VERSION, "indexes": {index.INDEX: {"protocol": "reference_v1", "tiers": list(index.TIERS)}, OLDER["index"]: {"protocol": "reference_v1", "tiers": list(OLDER["tiers"])}},
+        self.assertEqual(said["claim"]["capability_index"], {"report_format": index.VERSION, "indexes": {index.INDEX: {"protocol": "reference_v1", "tiers": list(index.TIERS)}},
                                                              "setups": {"small-q4": {}}, "definitions": said["claim"]["capability_index"]["definitions"]})
-        self.assertEqual({name: one["sha256"] for name, one in said["claim"]["capability_index"]["definitions"].items()}, {index.INDEX: index.DEFINITION["sha256"], OLDER["index"]: OLDER["sha256"]})
+        self.assertEqual({name: one["sha256"] for name, one in said["claim"]["capability_index"]["definitions"].items()}, {index.INDEX: index.DEFINITION["sha256"]})
         self.assertEqual(said["sent"]["version"], said["claim"]["capability_index"]["report_format"])  # the report is in the format the claim named
         self.assertEqual(said["offer"], {"capability_index": said["claim"]["capability_index"]})
         self.assertNotIn(str(self.resources), json.dumps(said["sent"]))  # no folder of the installed Runner in what is sent

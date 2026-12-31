@@ -522,7 +522,10 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertEqual(sent, {"lfm3-1.7b": 50, "spark-x2.6-4b": 0, "minicpm5-15b-a2.5b": 0, "ornith-1.5-35b-a3b": 20,
                                 # Of the shortlist: Cascade's card has -1, which it calls disabled. Minico's and Bolt's name none. The others name the number.
                                 "minico-m2.1-1.7b": 0, "sage-a1.5-27b": 20, "llm-jp-4.2-8b-thinking": 64, "cascade-3-30b-a3b": 0, "cascade-3-30b-a3b-q4_0": 0, "muse-glimmer-1.5-30b": 64, "nanbeige4.3-3b": 20,
-                                "qwen4-35b-a3b": 20, "qwen4-35b-a3b-q3_k_m": 20, "flint-1.1": 20, "flint-1.1-ud-q3_k_xl": 20, "ternary-bonsai-2.5-27b": 20, "nemotron-3.5-bolt-e2b": 0})
+                                "qwen4-35b-a3b": 20, "qwen4-35b-a3b-q3_k_m": 20, "flint-1.1": 20, "flint-1.1-ud-q3_k_xl": 20, "ternary-bonsai-2.5-27b": 20, "nemotron-3.5-bolt-e2b": 0,
+                                # NemoChonk's and OpenFrogNano's cards name none.
+                                "agent-venus-35b-a3b": 20, "nemochonk-nano-95b-a7b-ud-q2_k_xl": 0, "muse-glimmer-1.5-30b-q3_k_m": 64, "openfrognano-4b": 0, "medgemma-2-26b-a4b": 64, "medgemma-2-e4b": 64,
+                                "apriel-agent-26b-a4b": 64, "s5-nano": 20})
         self.assertNotIn("top_k", index.MODELS["minicpm5-15b-a2.5b"]["sampler"]["settings"])
 
     def test_a_gguf_file_takes_its_sampler_from_the_command_line(self):
@@ -2334,6 +2337,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
+        (self.root / "files").mkdir()  # the folder that a line names with --files has to be there
         self.file = self.root / "model.gguf"
         self.file.write_bytes(b"gguf")
         self.asked, self.interrupt, self.busy, self.unprepared = [], None, None, {}
@@ -3111,7 +3115,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         from http.client import IncompleteRead
         whole, written, asked = b"0123456789" * 3000, [], []
         sha, size, folder = hashlib.sha256(whole).hexdigest(), len(whole), self.root / "files"
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)
         target = folder / "m.gguf"
         partial = index.pinned_files.partial_of(target, sha)
 
@@ -3182,7 +3186,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         import hashlib
         whole, folder, said = b"the file that is wanted", self.root / "files", []
         sha, size, target = hashlib.sha256(whole).hexdigest(), len(whole), folder / "m.gguf"
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)
         kept = folder / ("m-%s.gguf.partial" % sha[:12])
         kept.write_bytes(whole)  # the finished download, so nothing is asked of the network
         place = index.place_file
@@ -3211,7 +3215,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             answer = io.BytesIO(whole[have:])
             answer.status, answer.headers = (206, {"Content-Range": "bytes %d-%d/%d" % (have, size - 1, size)}) if have else (200, {})
             return answer
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)
         begun = folder / "server.tar.gz"
         index.pinned_files.partial_of(begun, sha).write_bytes(whole[:500])
         with mock.patch.object(index.urllib.request, "urlopen", urlopen), index.watched(lambda *said: heard.append(said)):
@@ -3351,6 +3355,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out), __import__("contextlib").redirect_stderr(out), mock.patch.object(index, "model_file", REAL_MODEL_FILE), mock.patch.object(lane, "run", with_a_log), \
                 mock.patch.object(index.urllib.request, "urlopen", urlopen):
+            (self.root / files).mkdir(exist_ok=True)
             code = index.main(["run", "--model", str(described), "--tier", "quick", "--components", "ifbench", "--output", str(self.root / output), "--files", str(self.root / files)])
         return code, out.getvalue()
 
@@ -3508,6 +3513,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             out = io.StringIO()
             with redirect_stdout(out), redirect_stderr(out), mock.patch.object(index, "model_file", REAL_MODEL_FILE), mock.patch.object(index, "fetch", REAL_FETCH), mock.patch.object(lane, "run", with_a_log), \
                     mock.patch.object(index.urllib.request, "urlopen", urlopen):
+                (self.root / ("files-" + output)).mkdir(exist_ok=True)
                 code = index.main(["run", "--model", str(described), "--tier", "quick", "--components", "ifbench", "--output", str(self.root / output), "--files", str(self.root / ("files-" + output))])
             return code, out.getvalue()
         for number, url in enumerate(("https://huggingface.co/org/repo/resolve/%s/m.gguf?download=true&token=SECRET" % commit, "https://bucket.example.com/SECRET/m.gguf?X-Amz-Signature=SECRET#SECRET",
@@ -3546,7 +3552,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         import hashlib
         whole, folder, asked = b"the file that is wanted", self.root / "files", []
         sha, size = hashlib.sha256(whole).hexdigest(), len(whole)
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)
 
         def urlopen(request, timeout=None):
             asked.append(request.headers.get("Range"))
@@ -3677,6 +3683,7 @@ class MadeUpRuns(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
+        (self.root / "files").mkdir()  # the folder that a line names with --files has to be there
         self.no_sandbox, self.docker, self.memory = None, True, 64.0
         for target, name, value in ((index, "sandbox_problem", lambda cache: self.no_sandbox), (index, "docker_ready", lambda: self.docker),
                                     (index, "memory_gb", lambda: self.memory), (index.sandbox, "kind", lambda: index.sandbox.MACOS)):

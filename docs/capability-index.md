@@ -25,9 +25,13 @@ infergrade capability-index run --model /models/my-model-Q4_K_M.gguf \
 
 From a checkout, `python3 scripts/capability_index.py` takes the same commands.
 
+A paired machine that listens with `infergrade start` also takes [the index runs that you queue for it on the Hub](hub-jobs.md#capability-index-jobs).
+
 **The first run downloads** about 1.2 GB of benchmark tools, the questions, the pinned llama-server, the model if it is a
 listed one, and for the Complete tier a second model that plays a customer (2.6 GB). `plan` names what this machine still lacks. The
-tools need Python 3.11 to 3.13. If your `python3` is older, name one with `--python /usr/bin/python3.12`.
+tools need Python 3.11 to 3.13. The [Linux server install](install.md#a-linux-server) and the desktop app bring one, but the
+AppImage's cannot be used for them. There, and in a checkout, an older `python3` needs another one named: `--python
+/usr/bin/python3.12`. The extra `automation_bench` needs Python 3.13, which none of them brings.
 
 **The index has a llama.cpp build of its own,** apart from the one that Runner installs for other work. `infergrade doctor`
 says whether that build has a server for your machine. Where it has none yet, `plan` and `run` say so and stop, unless you name a
@@ -35,6 +39,9 @@ server with `--server-binary`.
 
 **It runs programs that the model wrote,** [in a sandbox](sandbox.md) and nowhere else. Without a sandbox or Docker, coding
 is not measured, and the report says so.
+
+**`--files <folder>`** puts the model and the server in a folder of yours, which has to be there. If it goes away or is replaced while they are
+fetched, the run stops and writes nothing in its place.
 
 **Stop and continue:** Ctrl-C stops within seconds, and the same command goes on. One folder holds one setup. To change
 anything, choose another `--output`.
@@ -75,8 +82,12 @@ needs Linux with Docker, takes hours to a day, and is reported as its own number
 describe` prints it. A published definition is never edited. A change is a new file with a new name. Every report names its
 definition and that file's digest.
 
-**Runs of an earlier definition** keep their own index and are never pooled with new ones. `migrate <run>` says what differs. To ask the
-last candidate again, add `--index capability-index-v1.0-candidate.16 --tier quick`.
+**Every version is kept in** `runtime/capability_index/index_history.json`: 0.1, the original benchmarks, which can still be
+run, then 0.2. Scores of the two are not comparable. The candidates and drafts on the way to 0.2 are listed there as development versions. A new definition needs an entry in it.
+
+**Runs of an earlier definition** keep their own index and are never pooled with new ones. `migrate <run>` says what differs. v0.2 is the index.
+The last definition before it can still be asked by hand, with `--index capability-index-v1.0-candidate.16 --tier quick`, and is no
+longer taken as a Hub job.
 
 ## How a model is asked
 
@@ -162,8 +173,8 @@ eighth of the Mac's memory, at least 2 GB, for the rest. Then it measures for a 
 more at once can make a server slower. It keeps that result for the next run, and `--measure-again` repeats it.
 
 - `plan` says how many fit now, and how many with other programs closed.
-- If not even one fits, a run that you start goes on with a warning, and stops if memory becomes critical. With `--unattended`, as the
-  [worker](hub-jobs.md#experimental-jobs) runs it, nothing is started.
+- If not even one fits, a run that you start goes on with a warning, and stops if memory becomes critical. With `--unattended`, as a
+  [Hub job](hub-jobs.md#take-jobs) runs it, nothing is started.
 - A run that you continue keeps its number, and waits up to 30 minutes for the memory it needs.
 
 **On NVIDIA cards** the number comes from the cards' free memory. If it cannot be read, it is 4, or 2 for a file of 16 GB or more.

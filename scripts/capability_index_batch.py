@@ -169,7 +169,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
         print("capability index: two of these models have the same label", file=sys.stderr)
         return 2
     folder = Path(args.folder).resolve()
-    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "files").mkdir(parents=True, exist_ok=True)
     cards = cards_here(kind)
     alone = args.one_at_a_time or bool(args.terminal_bench) or len(cards) < 2
     if alone:

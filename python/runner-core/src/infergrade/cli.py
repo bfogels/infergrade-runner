@@ -11,7 +11,7 @@ import sys
 import subprocess
 import warnings
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 from urllib.error import URLError
 
 from infergrade import __version__, agent_tasks, capability_index_job, endpoint_performance, endpoint_tuner, engine_qualification, experimental_jobs, index_components, one_benchmark, public_harness, public_harness_helmet
@@ -35,6 +35,7 @@ from infergrade.pairing import (
     TokenIdentity,
     clear_rejected_pairing,
     clear_runner_profile,
+    load_runner_profile,
     preferred_local_execution_mode,
     resolve_runner_api_token,
     resolve_runner_api_url,
@@ -57,6 +58,7 @@ from infergrade.transport import (
     RunnerConnectionError,
     RunnerTokenInvalidError,
     TokenOriginError,
+    api_origin,
     fetch_run_config,
     list_run_configs,
     publish_run_config,
@@ -67,6 +69,7 @@ from infergrade.transport import (
     require_token_for,
     upload_bundle,
 )
+from infergrade.stop_latch import LATCH
 from infergrade.utils import write_text
 from infergrade.validators import validate_bundle
 from infergrade.worker import run_worker_loop, run_worker_once
@@ -453,17 +456,28 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     start_parser.add_argument("--hostname")
     start_parser.add_argument("--poll-interval-seconds", type=float, default=10.0)
     start_parser.add_argument("--max-jobs", type=int)
-    start_parser.add_argument("--once", action="store_true")
+    start_parser.add_argument("--once", action="store_true", help="Take at most one ordinary job, then stop. Takes no capability index job.")
     start_parser.add_argument(
         "--autopilot",
         action="store_true",
-        help="Materialize and execute the paired benchmark agent's bounded Hub work plan, then exit.",
+        help="Materialize and execute the paired benchmark agent's bounded Hub work plan, then exit. Takes no capability index job.",
     )
     start_parser.add_argument(
         "--simulate",
         action="store_true",
-        help="Use simulated execution when the local runner claims jobs.",
+        help="Use simulated execution when the local runner claims jobs. Takes no capability index job.",
     )
+    index_choice = start_parser.add_mutually_exclusive_group()
+    index_choice.add_argument(
+        "--capability-index",
+        action="store_true",
+        default=True,
+        help="The default: also take capability index jobs, one job of either kind at a time. This machine downloads the model that a job names, a pinned server "
+             "and the benchmark tools, and sends each finished run to the Hub.",
+    )
+    index_choice.add_argument("--no-capability-index", dest="capability_index", action="store_false", help="Take ordinary jobs only.")
+    start_parser.add_argument("--files", metavar="DIR", help="Folder for the models and servers that capability index jobs download. It has to be there already. Default: ~/.cache/infergrade/capability-index, which is made")
+    start_parser.add_argument("--state", metavar="DIR", help="Folder for capability index jobs and their results. Default: ~/.infergrade/experimental-jobs")
     start_parser.add_argument("--json", action="store_true", help="Print the final machine-readable worker summary.")
     _add_api_token_argument(start_parser)
 
@@ -851,8 +865,23 @@ def _native_runtime_error(exc: NativeRuntimeCommandError) -> int:
     return 1
 
 
+LISTENS = ("start", "worker")  # these go on until somebody stops them
+
+
 def main(argv: Optional[list] = None) -> int:
     """Run the InferGrade CLI."""
+    LATCH.take_from_environment()
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        given = list(argv) if argv is not None else sys.argv[1:]
+        if next((word for word in given if not word.startswith("-")), None) not in LISTENS:
+            raise
+        print("Runner stopped, as it was asked to.", file=sys.stderr, flush=True)  # the ordinary end of a listener, and no fault
+        return 130
+
+
+def _main(argv: Optional[list] = None) -> int:
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
     parser = build_parser(show_advanced="--all" in raw_argv)
     args = parser.parse_args(argv)
@@ -1224,6 +1253,9 @@ def main(argv: Optional[list] = None) -> int:
         api_url = _require_secure_hub_api_url(args.api_url)
         pair_code = _resolve_pair_code(args)
         execution_mode = preferred_local_execution_mode()
+        if args.start:  # it then listens as the machine that is being paired here, and as no other one that the environment names
+            _refuse_a_runs_token("")
+            _forget_tokens_in_the_environment()
         environment = capture_environment(execution_mode)
         try:
             details = {
@@ -1455,13 +1487,19 @@ def main(argv: Optional[list] = None) -> int:
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
 
+    if args.command in LISTENS and not args.once:
+        LATCH.begin()
+
     if args.command == "start":
-        api_url = _require_runner_api_url(args.api_url, args.api_token)
         execution_mode = _resolve_local_execution_mode(args.execution_mode)
-        worker_id = _resolve_runner_worker_id(args.worker_id, execution_mode)
+        if args.once:  # one job can have the authority of its own token
+            api_url = _require_runner_api_url(args.api_url, args.api_token)
+            worker_id = _resolve_runner_worker_id(args.worker_id, execution_mode)
+            api_token = resolve_runner_api_token(args.api_token)
+        else:  # whichever kinds of jobs it takes
+            api_url, worker_id, api_token = _listener_identity(args, execution_mode)
         # Starting a real native listener includes first-start runtime setup.
         # Do this before registration so "listening" cannot mask a missing runtime.
-        api_token = resolve_runner_api_token(args.api_token)
         if execution_mode == "local_native" and not args.simulate:
             try:
                 prepare_native_listener_runtime(
@@ -1513,6 +1551,7 @@ def main(argv: Optional[list] = None) -> int:
                     poll_interval_seconds=args.poll_interval_seconds,
                     max_jobs=args.max_jobs,
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
+                    **({} if args.simulate else _what_index_jobs_need(args, api_url, api_token, args.capability_index)),
                 )
             except RunnerTokenInvalidError as exc:
                 _exit_for_invalid_runner_token(exc, api_token)
@@ -1545,12 +1584,17 @@ def main(argv: Optional[list] = None) -> int:
 
     if args.command == "worker":
         execution_mode = _resolve_local_execution_mode(args.execution_mode, allow_cloud=True)
-        worker_id = _resolve_runner_worker_id(args.worker_id, execution_mode)
-        api_token = resolve_runner_api_token(args.api_token)
+        listens = not args.once and execution_mode != "cloud_container"  # a rented machine can have the authority of one run and no pairing
+        if listens:
+            api_url, worker_id, api_token = _listener_identity(args, execution_mode)
+        else:
+            api_url = _require_runner_api_url(args.api_url, args.api_token)
+            worker_id = _resolve_runner_worker_id(args.worker_id, execution_mode)
+            api_token = resolve_runner_api_token(args.api_token)
         if args.once:
             try:
                 result = run_worker_once(
-                    api_url=_require_runner_api_url(args.api_url, args.api_token),
+                    api_url=api_url,
                     execution_mode=execution_mode,
                     worker_id=worker_id,
                     run_id=args.run_id,
@@ -1568,7 +1612,7 @@ def main(argv: Optional[list] = None) -> int:
         else:
             try:
                 result = run_worker_loop(
-                    api_url=_require_runner_api_url(args.api_url, args.api_token),
+                    api_url=api_url,
                     execution_mode=execution_mode,
                     worker_id=worker_id,
                     run_id=args.run_id,
@@ -1582,6 +1626,7 @@ def main(argv: Optional[list] = None) -> int:
                     poll_interval_seconds=args.poll_interval_seconds,
                     max_jobs=args.max_jobs,
                     emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
+                    **(_what_index_jobs_need(args, api_url, api_token, False) if listens and not args.simulate else {}),
                 )
             except RunnerTokenInvalidError as exc:
                 _exit_for_invalid_runner_token(exc, api_token)
@@ -1593,6 +1638,49 @@ def main(argv: Optional[list] = None) -> int:
     request = _request_from_args(args)
     _reject_unavailable_standalone_upload(request)
     return _run_local_request(request)
+
+
+def _listener_identity(args: argparse.Namespace, execution_mode: str) -> Tuple[str, Optional[str], Optional[str]]:
+    """The one Hub, machine and token of a listener, whichever kinds of jobs it takes: (address, machine's id, token).
+
+    Settled before anything else is started, and with the tokens out of the environment from here on: a program that Runner starts, for setup or
+    for a benchmark, must not find one there. The listener has its own as an argument.
+    """
+    api_token = resolve_runner_api_token(args.api_token)
+    _refuse_a_runs_token(api_token)
+    api_url = _require_runner_api_url(args.api_url, api_token)
+    worker_id, profile = _resolve_runner_worker_id(args.worker_id, execution_mode), load_runner_profile() or {}
+    if not args.worker_id and profile.get("api_url") and api_origin(profile["api_url"]) != api_origin(api_url):
+        worker_id = None  # the saved id belongs to a pairing with another Hub
+    _forget_tokens_in_the_environment()
+    return api_url, worker_id, api_token
+
+
+def _refuse_a_runs_token(api_token: Optional[str]) -> None:
+    """A request would carry it in place of the machine's token, and Hub would see two machines in one listener."""
+    run_token = os.environ.get("INFERGRADE_RUN_TOKEN", "").strip()
+    if run_token and run_token != api_token:
+        raise SystemExit("INFERGRADE_RUN_TOKEN is set. It is a token for one run, and a listener works with this machine's own pairing. "
+                         "Unset it and start again, or use `infergrade run-job` for that run.")
+
+
+def _forget_tokens_in_the_environment() -> None:
+    for name in ("INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN"):
+        os.environ.pop(name, None)
+
+
+def _what_index_jobs_need(args: argparse.Namespace, api_url: str, api_token: Optional[str], taken: bool) -> Dict[str, Any]:
+    """For the listener's loop: its side of the index queue, or only the hold that an index job may have left, which holds ordinary jobs too."""
+    state = Path(args.state).expanduser() if getattr(args, "state", None) else Path.home() / ".infergrade" / "experimental-jobs"
+    say = lambda message: print(message, file=sys.stderr, flush=True)  # noqa: E731
+    if not taken:
+        from infergrade.worker.hold import Hold
+
+        return {"hold": Hold(state, say)}
+    from infergrade.worker.index_queue import IndexJobs, default_files
+
+    files = Path(args.files).expanduser() if args.files else default_files()
+    return {"index_jobs": IndexJobs(api_url, api_token, state, files.resolve(), say, own_files=not args.files)}
 
 
 def _not_now(reason: Exception) -> int:

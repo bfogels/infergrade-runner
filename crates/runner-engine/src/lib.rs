@@ -11,10 +11,10 @@ mod token_store;
 mod worker_protocol;
 
 pub use benchmark::{
-    native_first_run_bundle_payload, run_native_first_run, run_native_first_run_with_events,
-    validate_native_first_run_input, write_native_first_run_artifact,
-    write_native_first_run_bundle_payload, LlamaCppRuntime, NativeCommandRuntime,
-    NativeFirstRunArtifact, NativeFirstRunBundleOptions, NativeFirstRunInput,
+    end_native_runs, native_first_run_bundle_payload, native_run_active, run_native_first_run,
+    run_native_first_run_with_events, validate_native_first_run_input,
+    write_native_first_run_artifact, write_native_first_run_bundle_payload, LlamaCppRuntime,
+    NativeCommandRuntime, NativeFirstRunArtifact, NativeFirstRunBundleOptions, NativeFirstRunInput,
     NativeFirstRunMetrics, NativeFirstRunResult, NativeFirstRunRuntime, NativeRuntimeOutput,
 };
 pub use errors::RunnerError;

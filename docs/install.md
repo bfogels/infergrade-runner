@@ -29,14 +29,20 @@ curl -fsSL https://github.com/bfogels/infergrade-runner/releases/latest/download
 ~/.local/bin/infergrade pair --start
 ```
 
-The first command installs Runner for your user, with its Python part, missing distribution packages and the default
-llama.cpp build. It may ask for administrator access for the packages. It does not replace GPU drivers.
+The first command installs Runner for your user, with a Python of its own, missing distribution packages and the default
+llama.cpp build. Runner and the capability index's benchmark tools run on that Python, so it does not matter which version
+your distribution has. The installer itself uses the distribution's `python3` to check and unpack the download. It may ask for administrator access for the packages. It does not replace GPU drivers.
 `INFERGRADE_INSTALL_DIR` and `INFERGRADE_BIN_DIR` choose other folders.
 
 The second command shows a link. Open it, approve the machine, and Runner starts to [take jobs](hub-jobs.md). Leave it out
 if you only want local runs.
 
+**Later, `~/.local/bin/infergrade start` is all that a server needs.** It takes the benchmarks and the
+[capability index runs](hub-jobs.md#capability-index-jobs) that you queue on the Hub, one at a time. Index runs download their models to
+`~/.cache/infergrade/capability-index`; `--files <folder>` puts them on another disk, in a folder that is there already.
+
 - A llama.cpp that you selected before is kept. It is verified and never upgraded silently.
+- An install from before Runner brought its own Python gets it when you run the install command again.
 - A failed setup keeps the previous version working.
 - An NVIDIA machine without a usable card stops with the reason. It does not turn into a CPU run.
 
@@ -59,8 +65,8 @@ Without installing, use `PYTHONPATH=python/runner-core/src python3 -m infergrade
 Then get llama.cpp: `brew install llama.cpp` on a Mac, or `infergrade install-runtime --runtime llama.cpp --execute`,
 which needs Runner's native program (`cargo build --release -p infergrade-runner-cli`) on the `PATH`.
 
-The experimental benchmark tools need more, and say so when you prepare them: Python 3.11 to 3.13, and for some
-benchmarks Docker.
+The experimental benchmark tools need more, and say so when you prepare them: from a checkout Python 3.11 to 3.13, and for
+some benchmarks Docker.
 
 ## Docker
 

@@ -55,6 +55,7 @@ from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers th
 from infergrade import __version__, agent_tasks  # noqa: E402
 from infergrade import llama_cpp_builds  # noqa: E402 - which llama-server a run fetches
 from infergrade import paired_difference  # noqa: E402
+from infergrade import kept_folder  # noqa: E402 - the folder for models, known by what it is
 from infergrade import place_file  # noqa: E402
 from infergrade import pinned_files  # noqa: E402 - where a fetched file goes beside other people's
 from infergrade import capability_index_at_once as at_once_measured  # noqa: E402
@@ -183,6 +184,69 @@ NOT_PUBLIC = {"locator": "not_public"}  # a setup's `model.source` for a file fr
 RECEIPTS, RECEIPT = ".infergrade-receipts", "infergrade.model_fetch.1"  # a folder of Runner's own among the files that it fetches, and what each of its receipts begins with
 
 
+FOLDER_GONE = "the folder for models is gone, or another one is in its place, so nothing more was written. Connect its drive or put the folder back, and start again"
+_kept: Optional[kept_folder.KeptFolder] = None  # the folder that this call writes models and servers into
+
+
+@contextlib.contextmanager
+def keeping(folder: kept_folder.KeptFolder) -> Iterator[kept_folder.KeptFolder]:
+    """As long as this lasts nothing is written below this folder's path unless the very same folder is there. The experimental worker sets it when it
+    claims a job. An error that comes of the folder's loss is said as that."""
+    global _kept
+    before, _kept = _kept, folder
+    try:
+        yield folder
+    except (OSError, kept_folder.Gone) as error:
+        with _says_which():
+            folder.check()
+            if isinstance(error, kept_folder.Gone):
+                raise
+        raise
+    finally:
+        _kept = before
+
+
+@contextlib.contextmanager
+def _says_which() -> Iterator[None]:
+    try:
+        yield
+    except kept_folder.Gone as error:
+        raise IndexError_("%s: %s" % (FOLDER_GONE, error)) from None
+
+
+def _still_there(path: Path) -> bool:
+    """Asked right before anything is written at this path. Whether a folder is kept. The path is in it then, or nothing is written at all."""
+    if _kept is None:
+        return False
+    with _says_which():
+        if not _kept.holds(path):
+            raise kept_folder.Gone(str(path))
+        _kept.check()
+    return True
+
+
+def _files_of(args: argparse.Namespace, beside: Path) -> kept_folder.KeptFolder:
+    """The folder for the model and the server: the one that --files names, which has to be there, or Runner's own beside the run's folder.
+
+    Whoever claimed a job keeps its folder already, and then there is no other one for the whole job. The name on the line is compared with the
+    kept one as it is written: to look where it leads now would follow a link that was put in the folder's place."""
+    if _kept is not None:
+        with _says_which():
+            if os.path.abspath(args.files or beside) != str(_kept.path):
+                raise kept_folder.Gone(str(args.files or beside))
+            if not _kept.to_be_made:
+                _kept.check()
+        return _kept
+    path = (Path(args.files) if args.files else beside).resolve()
+    folder = kept_folder.KeptFolder(path, own=not args.files)
+    if args.files:
+        try:
+            folder.check()
+        except kept_folder.Gone:
+            raise IndexError_("there is no folder at %s. Make it, or name another one with --files" % path) from None
+    return folder
+
+
 def _receipt_at(files: Path, sha256: str) -> Path:
     return files / RECEIPTS / (sha256 + ".json")
 
@@ -205,8 +269,10 @@ def _write_receipt(files: Path, sha256: str, **what: Any) -> None:
     """Best effort: without a receipt a report says less, and nothing else changes. Never over something that is not Runner's."""
     if _receipt(files, sha256) is not None:
         with contextlib.suppress(OSError):
-            _receipt_at(files, sha256).parent.mkdir(parents=True, exist_ok=True)
-            write_json_atomic(str(_receipt_at(files, sha256)), {"receipt": RECEIPT, "sha256": sha256, **what})
+            place = _receipt_at(files, sha256)
+            place.parent.mkdir(parents=not _still_there(place), exist_ok=True)
+            _still_there(place)
+            write_json_atomic(str(place), {"receipt": RECEIPT, "sha256": sha256, **what}, make_folder=False)
 
 
 def _which_file(file: Path) -> Dict[str, Any]:
@@ -718,6 +784,72 @@ MODELS: Dict[str, Dict[str, Any]] = {
                     "source": HF + "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB/blob/2d9e14bfc11f514814d65fd3c1f7126ded6cc524/README.md"},
         # Its template does not think unless enable_thinking says so, which each request does. The sampler is the same both ways.
         "reasoning": {"switch": True, "levels": [], "source": HF + "nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB/blob/2d9e14bfc11f514814d65fd3c1f7126ded6cc524/README.md"}},
+    # More files, listed on 30 December 2026. What was read of each template is the one in the header of the very file named here, at its pinned revision. The proof that each run asks of the
+    # pinned server counts here too.
+    # Its card names the levels low and xhigh. Its template has high as well. The card names no other settings for thinking turned off.
+    "agent-venus-35b-a3b": {
+        "label": "agent-venus-35b-a3b-q4_k_m", "file": "Agent-Venus-35BA3B-Q4_K_M.gguf", "bytes": 36129599648,
+        "sha256": "51d618c055229bc676eeb3c4f5837daa48d8acd452f167988a327bdc9dd8d3a3", "cards": "0,1",
+        "url": HF + "bartowski/Agent-Venus-35BA3B-GGUF/resolve/c851f85043b1b617f42638578c31ad9e7c210896/Agent-Venus-35BA3B-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+                    "source": HF + "inclusionAI/Agent-Venus-35BA3B/blob/f9604f120965577fa23fd3197cc1bd4ceaa011bd/README.md"},
+        "reasoning": {"switch": True, "levels": ["low", "high", "xhigh"], "source": HF + "inclusionAI/Agent-Venus-35BA3B/blob/f9604f120965577fa23fd3197cc1bd4ceaa011bd/tokenizer-compat/chat_template.jinja"}},
+    # At Q4 this model does not fit on two 24 GB cards. This file at 2 bits is one that leaves them room for a context.
+    "nemochonk-nano-95b-a7b-ud-q2_k_xl": {
+        "label": "nemochonk-nano-95b-a7b-ud-q2_k_xl", "file": "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf", "bytes": 38325811744,
+        "sha256": "fd09188dc98e3e33729367362be9d7287440c0c5a727de7b8f621d54efbad329", "cards": "0,1",
+        "url": HF + "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/230bd63684ec5070de38c6feecec8ce2767de429/NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005},
+                    "source": HF + "mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/001e8a39c5a0559a4da5683056bcc5547f0a2a18/README.md"},
+        # The template in the file ignores enable_thinking=false and asks at its default, high.
+        "reasoning": {"switch": True, "levels": ["low", "high", "max"], "no_off": "high", "source": HF + "mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/001e8a39c5a0559a4da5683056bcc5547f0a2a18/README.md"}},
+    # A smaller file of muse-glimmer-1.5-30b, from the same revision, with the same template and on the same cards, so that the two differ in the quantization alone.
+    "muse-glimmer-1.5-30b-q3_k_m": {
+        "label": "muse-glimmer-1.5-30b-q3_k_m", "file": "Muse-Glimmer-1.5-30B-Q3_K_M.gguf", "bytes": 13962543488,
+        "sha256": "470939b115ebd3f2da574d9af60a678abeea1a20ca9361d55efc34621d51d190", "cards": "0,1",
+        "url": HF + "bartowski/Muse-Glimmer-1.5-30B-GGUF/resolve/3c3ccdaf7ac7a143554f67852ad2979e7ceb3733/Muse-Glimmer-1.5-30B-Q3_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 64},
+                    "source": HF + "meta-models/Muse-Glimmer-1.5-30B/blob/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa/README.md"},
+        "reasoning": {"switch": True, "levels": ["low", "medium", "high", "xhigh"], "no_off": "xhigh", "source": HF + "meta-models/Muse-Glimmer-1.5-30B/blob/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa/README.md"}},
+    # The settings are those of its card's one example. The card says nothing of thinking. The switch is the one of its chat template, which thinks by default.
+    "openfrognano-4b": {
+        "label": "openfrognano-4b-q4_k_m", "file": "Tiiny_OpenFrogNano-4B-Q4_K_M.gguf", "bytes": 2736583328,
+        "sha256": "f7768dcff3b1ae2db82f111a6d3495a63f0b06811c902ddd1e3f2d3f52717745", "cards": "0",
+        "url": HF + "bartowski/Tiiny_OpenFrogNano-4B-GGUF/resolve/fda227e0ccd4001a834356b3fa1503e922532ed0/Tiiny_OpenFrogNano-4B-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 0.6, "top_p": 1.0},
+                    "source": HF + "Tiiny/OpenFrogNano-4B/blob/6d2660ad59487fbbef8dcf4d04ddcfb427e0f2af/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "Tiiny/OpenFrogNano-4B/blob/6d2660ad59487fbbef8dcf4d04ddcfb427e0f2af/chat_template.jinja"}},
+    # Both MedGemma 2 files were tuned for medicine. Their templates do not think unless enable_thinking says so, which each request does. The sampler is the same both ways.
+    "medgemma-2-26b-a4b": {
+        "label": "medgemma-2-26b-a4b-q4_k_m", "file": "medgemma-2-26B-A4B-it-Q4_K_M.gguf", "bytes": 16392451136,
+        "sha256": "b2fcdd1cb5c8f7d78b6996969840f0a189575258ebf9c7a27962391a37b722b9", "cards": "0",
+        "url": HF + "ggml-org/medgemma-2-26B-A4B-it-GGUF/resolve/81e8c820099d82ce84cdc907dcc9618f9749e976/medgemma-2-26B-A4B-it-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 64},
+                    "source": HF + "google/medgemma-2-26B-A4B-it/blob/7b3cfd24a9016d61812993108993b225c840f38e/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "google/medgemma-2-26B-A4B-it/blob/7b3cfd24a9016d61812993108993b225c840f38e/README.md"}},
+    "medgemma-2-e4b": {
+        "label": "medgemma-2-e4b-q4_k_m", "file": "medgemma-2-E4B-it-Q4_K_M.gguf", "bytes": 5648984352,
+        "sha256": "dd1faa93f7ad4c163101340870d38a33d16d1006701290d96fc515fe5341da6f", "cards": "0",
+        "url": HF + "ggml-org/medgemma-2-E4B-it-GGUF/resolve/4f44cb925ca052cb7152d759c0edfcfea68a6116/medgemma-2-E4B-it-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 64},
+                    "source": HF + "google/medgemma-2-E4B-it/blob/394ee9f08c07a240872abc64a7b63e0bb8cbc13b/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "google/medgemma-2-E4B-it/blob/394ee9f08c07a240872abc64a7b63e0bb8cbc13b/README.md"}},
+    # Its template does not think unless enable_thinking says so. The card wants it on.
+    "apriel-agent-26b-a4b": {
+        "label": "apriel-agent-26b-a4b-q4_k_m", "file": "Apriel-Agent-26B-A4B-Preview-Q4_K_M.gguf", "bytes": 17724680544,
+        "sha256": "39ea0522e219a87daec8baaa0bc93fdf0ea85ec087449459cb6cde83747e0984", "cards": "0",
+        "url": HF + "Xylolabs/Apriel-Agent-26B-A4B-Preview-GGUF/resolve/556845f2ee89d5136dde8919b3821d831a623a8b/Apriel-Agent-26B-A4B-Preview-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 64},
+                    "source": HF + "ServiceNow-AI/Apriel-Agent-26B-A4B-Preview/blob/744fa2d243bc242d217e595352ecb8040f4f8838/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "ServiceNow-AI/Apriel-Agent-26B-A4B-Preview/blob/744fa2d243bc242d217e595352ecb8040f4f8838/README.md"}},
+    "s5-nano": {
+        "label": "s5-nano-q4_k_m", "file": "S5-nano-Q4_K_M.gguf", "bytes": 2783446688,
+        "sha256": "c7040c0770c427d06eb22643e41f061a1bc30e267f07dbcad5a9861b4564003b", "cards": "0",
+        "url": HF + "maritaca-ai/S5-nano-GGUF/resolve/75b83a53e0e6d6e2617434ea0a31d153904c72ee/S5-nano-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0},
+                    "source": HF + "maritaca-ai/S5-nano/blob/fe3a3581c33cb22917770ef1987b7c6e30929425/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "maritaca-ai/S5-nano/blob/fe3a3581c33cb22917770ef1987b7c6e30929425/README.md",
+                      "off_settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0}}},
 }
 
 
@@ -784,14 +916,18 @@ INCOMPLETE_COPY = "an incomplete copy"
 
 def _put_in_place(partial: Path, target: Path, sha256: Optional[str] = None, size: Optional[int] = None) -> None:
     """Give the finished download its name, without ever writing over what somebody put there meanwhile (`place_file`)."""
+    _still_there(target)
     try:
         place_file.place(partial, target, sha256 or sha256_of(partial), partial.stat().st_size if size is None else size)
     except FileExistsError:
+        _still_there(target)
         raise IndexError_("another program wrote %s while it was fetched. That file was left as it is; run the command again" % target.name) from None
     except place_file.IncompleteCopy as error:
+        _still_there(target)
         raise IndexError_("could not fetch %s: %s was left at %s (%s). It is never used as the file. Run the command again: the download is kept as %s, and nothing has to be removed for that. Remove the file at that path only if you have made sure yourself that it is the incomplete copy" % (
             target.name, INCOMPLETE_COPY, target, error.strerror, partial.name)) from error
     except OSError as error:
+        _still_there(target)
         raise IndexError_("could not fetch %s: it is here and could not be given its name (%s). It is kept as %s; run the command again" % (
             target.name, error.strerror or type(error).__name__, partial.name)) from error
 
@@ -827,17 +963,20 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
 
     True where this call received the end of the file from the address, checked the whole and put it in its place. False where the file was simply there.
     """
+    _still_there(target)
     if pinned_files.is_this_file(target, sha256, size):
         return False
     if os.path.lexists(target):
         raise IndexError_("there is another file named %s where it should go. It was left as it is; move it away, or choose another folder" % target.name)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    if not _still_there(target):  # a folder that is kept is there, and is never made here
+        target.parent.mkdir(parents=True, exist_ok=True)
     partial, tries, received = pinned_files.partial_of(target, sha256), 0, 0
     if os.path.lexists(partial) and (partial.is_symlink() or not partial.is_file()):
         raise IndexError_("%s is no file that a download could continue. It was left as it is; move it away" % partial.name)
     say("fetching %s, %.1f GB" % (target.name, size / 1e9))
     try:
         while True:
+            _still_there(target)
             have = partial.stat().st_size if partial.is_file() else 0
             tell(min(have, size))
             if have >= size:
@@ -847,6 +986,7 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
                 request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if have else {})
                 with urllib.request.urlopen(request, timeout=60) as response:
                     start, left = _bytes_to_take(response, have, size, target.name)
+                    _still_there(target)
                     with partial.open("ab" if start else "wb") as handle:
                         shown = time.monotonic()
                         while True:
@@ -855,6 +995,7 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
                                 raise _Refused("%s is not the pinned file: the server sends more than its %s bytes" % (target.name, format(size, ",")))
                             if not block:
                                 break
+                            _still_there(target)
                             handle.write(block)
                             left, received = left - len(block), received + len(block)
                             tell(handle.tell())
@@ -879,6 +1020,7 @@ def fetch(url: str, target: Path, sha256: str, size: int, say: Callable[[str], N
         if not pinned_files.is_this_file(partial, sha256, size):
             raise _Refused("%s is not the pinned file" % target.name)
     except _Refused as refused:
+        _still_there(target)
         partial.unlink(missing_ok=True)
         raise IndexError_("%s%s What was fetched of it was removed; run the command again" % (refused, "" if str(refused).endswith("?") else ".")) from None
     _put_in_place(partial, target, sha256, size)
@@ -908,10 +1050,22 @@ def fetched(url: str, wished: Path, sha256: str, size: int, say: Callable[[str],
         finally:
             listener(None, 0, 0)
             if one_address and not received and not os.path.lexists(partial) and (_receipt(target.parent, sha256) or {}).get("state") == "begun":  # nothing of a download is left
+                _still_there(target)
                 _receipt_at(target.parent, sha256).unlink(missing_ok=True)
         if one_address and received:
             _write_receipt(target.parent, sha256, state="fetched", url=url, **_which_file(target))
     return target
+
+
+@contextlib.contextmanager
+def _fetching_into(folder: kept_folder.KeptFolder) -> Iterator[None]:
+    """With the folder's lock, and with the folder kept until all is fetched. Runner's own is made here, where it is missing."""
+    with _says_which():
+        folder.make()
+    with keeping(folder):
+        with file_lock(folder.path / ".fetch.lock", blocking=True):
+            _still_there(folder.path)  # waiting for another run's download can take hours
+            yield
 
 
 def server_files(files: Path, kind: str, binary: Optional[str], say: Callable[[str], None]) -> Dict[str, str]:
@@ -963,12 +1117,15 @@ def unpacked_server(archive: Path, folder: Path, digest: str, programs: Optional
         server = found[0]
     else:
         fresh = folder.with_name("%s.unpacking-%d" % (folder.name, os.getpid()))
+        kept = _still_there(fresh)
         shutil.rmtree(fresh, ignore_errors=True)
-        inside = packet.unpack_server(archive, fresh).relative_to(fresh)
+        inside = (packet.unpack_server(archive, fresh, lambda: _still_there(fresh) and None) if kept else packet.unpack_server(archive, fresh)).relative_to(fresh)
+        _still_there(fresh)
         fresh.rename(folder)
         server = folder / inside
     checked(server)
-    write_json_atomic(str(marker), {"archive_sha256": digest, "server": str(server.relative_to(folder))})
+    _still_there(marker)
+    write_json_atomic(str(marker), {"archive_sha256": digest, "server": str(server.relative_to(folder))}, make_folder=False)
     return server
 
 
@@ -4332,7 +4489,7 @@ def set_by_hand(args: argparse.Namespace, setup: Mapping[str, Any], model: Mappi
         rises=[name for name, spec in COMPONENTS.items() if spec.get("reply_ceiling") and len(definition.ladder(DEFINITION, name, args.tier)) > 1],
         agents=[name for name, spec in COMPONENTS.items() if spec.get("agent")], custom_server=bool(getattr(args, "server_binary", None)) and not pinned,
         listed=next((one for one in MODELS.values() if one["sha256"] == sha256), None), model=model,
-        turns=setup.get("terminal_bench_turns"), python=python_version(python) or "not known" if python else None, earlier=earlier)
+        turns=setup.get("terminal_bench_turns"), python=evidence.python_said(python_version(python)) if python else None, earlier=earlier)
 
 
 def by_hand(args: argparse.Namespace, asked: Mapping[str, Any], panels: Mapping[str, str], left: Mapping[str, str], output: Optional[Path] = None) -> List[str]:
@@ -4631,7 +4788,10 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     on_mac = bool(by_memory) and kind == "metal"
     enough = several_slots(model) if on_mac else usual  # from this many on, one asking with the last limit is worth it
     cards = card_list(args.cards or model["cards"]) if kind == "cuda" else None
-    files = Path(args.files).resolve() if args.files else output.parent / "files"
+    keeper = _files_of(args, output.parent / "files")  # known from here on, long before the first byte of it is written
+    files = keeper.path
+    if keeper is not _kept:
+        held.enter_context(keeper)
     shared = bool(args.share_machine)
     if shared and kind != "cuda":
         raise IndexError_("--share-machine is for a machine with several NVIDIA cards, one run on each")
@@ -4671,8 +4831,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             say("   %s %s" % (COMPONENTS[name]["name"], unprepared[name]))
         if len(missing) == len(panels):  # before the server and the model are fetched for nothing
             raise IndexError_("nothing that was asked for could be prepared: %s" % "; ".join("%s %s" % (COMPONENTS[name]["name"], unprepared[name]) for name in missing))
-    files.mkdir(parents=True, exist_ok=True)
-    with file_lock(files / ".fetch.lock", blocking=True):  # two runs started together must not unpack the same server at once
+    with _fetching_into(keeper):  # two runs started together must not unpack the same server at once
         found = server_files(files, kind, args.server_binary, say)
         found["model"], found["model_sha256"] = model_file(model, files, say)
         if with_customer:  # the same file for every model under test, named by the index's definition
@@ -5772,7 +5931,7 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
             sub.add_argument("--thinking-levels", metavar="LEVELS", help="For a model that Runner does not list: the efforts that its maker documents, the lowest first, such as low,high. on for one that has "
                                                                          "only on and off, none for one that does not think. Without it the model is asked at its chat template's default, and the report says so.")
             sub.add_argument("--thinking-source", metavar="URL", help="The maker's page that says so: https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md")
-        sub.add_argument("--index", choices=definition.offered(), help="Which index to ask. Default %s. Beside it the last candidate, and drafts." % definition.CURRENT)
+        sub.add_argument("--index", choices=definition.offered(), help="Which index to ask. Default %s, which is the index. The others are an earlier definition and drafts: they can be asked by hand, and are not taken as Hub jobs." % definition.CURRENT)
         sub.set_defaults(options_of=DEFINITION)  # the index that these tiers and options are of, see `command`
         tier_option(sub, named)
         if DEFINITION.get("extras"):
@@ -5870,10 +6029,10 @@ def measure_at_once(args: argparse.Namespace) -> int:
     def say(text: str) -> None:
         print(text, flush=True)
 
-    kind, cache, files = accelerator(), lane.default_cache(), Path(args.files).resolve()
+    kind, cache, keeper = accelerator(), lane.default_cache(), _files_of(args, Path())
+    files = keeper.path
     model = load_model(args.model, args.sampler, args.sampler_source, args.label)
-    files.mkdir(parents=True, exist_ok=True)
-    with file_lock(files / ".fetch.lock", blocking=True):
+    with keeper, _fetching_into(keeper):
         found = server_files(files, kind, args.server_binary, say)
         found["model"], found["model_sha256"] = model_file(model, files, say)
     panels = TIERS[definition.first_tier(DEFINITION)]

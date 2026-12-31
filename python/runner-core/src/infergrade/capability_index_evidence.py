@@ -323,6 +323,15 @@ def sampler_is(model: Mapping[str, Any]) -> Optional[str]:
 
 
 FOLLOWS = "follows"  # on an entry of `overrides`: what else changed with it, which nobody gave by hand
+PYTHON_NOT_KNOWN = "not known"  # the `python` override's value where the Python that was given by hand did not say which one it is
+_MAJOR_MINOR = re.compile(r"[0-9]{1,3}\.[0-9]{1,3}")
+
+
+def python_said(printed: Optional[str]) -> str:
+    """What the `python` override keeps of the Python that a person gave: its version as `3.12`, where its probe printed exactly that and nothing more.
+    The probe's output is another program's: a wrapper can print a line of its own first, with a name or a folder of this machine in it. So anything
+    else is not kept, and the override says that the version is not known."""
+    return printed if isinstance(printed, str) and _MAJOR_MINOR.fullmatch(printed) else PYTHON_NOT_KNOWN
 
 
 def thinking_words(level: str, follows: Sequence[Mapping[str, Any]] = ()) -> str:

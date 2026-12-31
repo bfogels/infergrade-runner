@@ -196,7 +196,7 @@ class OneBenchmark(unittest.TestCase):
             pass
 
         self.patch(mock.patch("infergrade.worker.listener.collect_runner_diagnostics", return_value={}))
-        self.patch(mock.patch("infergrade.worker.listener.time.sleep", side_effect=EndLoop))
+        self.patch(mock.patch("infergrade.stop_latch.time.sleep", side_effect=EndLoop))
         with mock.patch("infergrade.transport.heartbeat_runner") as heartbeat, self.measuring(), self.assertRaises(EndLoop):
             run_worker_loop(HUB, "local_native", worker_id="w", max_jobs=1)
         self.assertEqual(heartbeat.call_args.kwargs["status"], "listening")

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { createLatestRead } from "./latestRead.js";
-import { normalizeDesktopApiUrl, pairingFailureMessage } from "./desktopHelpers.js";
+import { normalizeDesktopApiUrl, pairingFailureMessage, stopTakes } from "./desktopHelpers.js";
 
 // The three ways that remove or replace what is saved, taken from main.js and run here.
 const main = readFileSync(new URL("./main.js", import.meta.url), "utf8");
@@ -23,7 +23,7 @@ const SAVED = {
 // listening: before the press. begins: listening begins while the first question is open.
 function app(saved, { read = true, refused = false, yes = false, listening = false, begins = false, address = true } = {}) {
   const calls = [], questions = [], noop = () => {};
-  const page = vm.createContext({
+  const page = vm.createContext({ indexRunning: () => false, stopTakes,
     createLatestRead, tokenState: {}, pairState: {}, pairingReadinessStatus: null, pairingAuthFailure: refused ? { invalid: true } : null,
     codePairing: false, devicePairingCompleting: false, devicePairingStatus: "", browserPairing: null, childProcess: listening ? {} : null, removingConnection: false, connectionChange: null, listenerSpawn: null, connectionLabel: "",
     pairedForUi: () => page.savedTokenAvailable && page.runnerProfileAvailable, stopListening: async () => { calls.push("stop"); page.childProcess = null; },
@@ -134,7 +134,7 @@ test("the reason about an address goes with the address, and other words stay", 
   assert.equal(page.pairingWords, "");
 });
 test("what was said before the first look at the saved connection stays, and goes with the next news", () => {
-  const said = [], node = () => ({ contains: () => false }), page = vm.createContext({
+  const said = [], node = () => ({ contains: () => false }), page = vm.createContext({ indexRunning: () => false, stopTakes,
     pairingRead: "pending", pairingWords: "", pairingWordsFor: "", savedTokenAvailable: false, runnerProfileAvailable: false, pairingAuthFailure: null, childProcess: null,
     listenerStarting: false, listenerEnded: "", listenerTrouble: "", llamaRuntimeInstalling: false, llamaRuntimeAvailable: true, engineFailure: "", machineName: "", connectionLabel: "",
     isTauriRuntime: () => true, pageState: () => ({}), pairedForUi: () => page.savedTokenAvailable && page.runnerProfileAvailable, connecting: () => false, connectionReplaced: () => false,
@@ -300,7 +300,7 @@ test("llama.cpp that Runner set up itself is not missing because the whole compu
 });
 test("starting to listen twice at once starts one listener, and a failed start can be tried again", async () => {
   let started = 0, fail = null;
-  const page = vm.createContext({
+  const page = vm.createContext({ indexRunning: () => false, stopTakes,
     childProcess: null, listenerStarting: false, listenerEnded: "", listenerTrouble: "", removingConnection: false, closingForUpdate: false, HUB_AWAY: "", pairingAuthFailure: null,
     llamaRuntimeAvailable: true, engineFailure: "",
     userSafeStartFailure: () => "why", listeningEnded: (how) => { page.listenerEnded = how; },
@@ -350,7 +350,7 @@ test("a control that was just hidden or switched off has lost the keyboard", () 
   assert.equal(lost(on()), false);
 });
 test("while an update is installed no local check begins, no panel offers to listen, and each says why", async () => {
-  const said = [], spoken = {}, page = vm.createContext({
+  const said = [], spoken = {}, page = vm.createContext({ indexRunning: () => false, stopTakes,
     closingForUpdate: true, nativeFirstRunBusy: false, observedRuntimeStatus: spoken, firstRunStatus: { set textContent(words) { said.push(words); } },
     observedRuntimeEndpointInput: { value: "http://127.0.0.1:8000/v1" }, readFirstRunModelPath: () => { throw new Error("it began"); },
   });
@@ -362,7 +362,7 @@ test("while an update is installed no local check begins, no panel offers to lis
   page.closingForUpdate = false;
   await assert.rejects(page.runNativeFirstRun(), /it began/);
   await assert.rejects(page.runObservedRuntimeCheck(), /it began/);
-  const button = {}, panel = vm.createContext({
+  const button = {}, panel = vm.createContext({ indexRunning: () => false, stopTakes,
     closingForUpdate: false, childProcess: null, listenerStarting: false, removingConnection: false, resetPairingButtons: [], assignmentStartListeningButton: button, assignmentDismissButton: null,
     assignmentPanel: { dataset: { state: "waiting-for-listener" } }, document: { querySelector: () => null }, isTauriRuntime: () => true, nothingSaved: () => false, setRunnerButtonsDisabled() {},
     connecting: () => false, canListen: () => true, listenerStopping: () => false, stoppedRunOnScreen: () => false, assignmentOnScreen: () => true,
@@ -376,7 +376,7 @@ test("while an update is installed no local check begins, no panel offers to lis
 });
 test("the name that Hub gave is remembered for its own connection only", () => {
   let kept = "r|u\nKitchen Mac";
-  const page = vm.createContext({ window: { localStorage: { getItem: () => kept } }, MACHINE_NAME_STORAGE_KEY: "", desktopConnectionKey: "r|u" });
+  const page = vm.createContext({ indexRunning: () => false, stopTakes, window: { localStorage: { getItem: () => kept } }, MACHINE_NAME_STORAGE_KEY: "", desktopConnectionKey: "r|u" });
   vm.runInContext(section("const nameFromHub =", "};") + "}; name = nameFromHub;", page);
   assert.equal(page.name(), "Kitchen Mac");
   page.desktopConnectionKey = "r2|u";
@@ -386,7 +386,7 @@ test("the name that Hub gave is remembered for its own connection only", () => {
 test("the update waits for its yes, and then also stops a listener that was just being started", async () => {
   for (const yes of [false, true]) {
     let begun;
-    const calls = [], page = vm.createContext({
+    const calls = [], page = vm.createContext({ indexRunning: () => false, stopTakes,
       childProcess: null, listenerStarting: true, listenerSpawn: new Promise((resolve) => { begun = resolve; }), pageState: () => ({}), updateStatus: {}, setUpdateStatus() {},
       askKnowingListener: async () => { calls.push("question"); return yes; }, stopListening: async () => { calls.push("stop"); page.childProcess = null; },
     });

@@ -21,14 +21,36 @@ While Runner listens, it takes the runs that you queue for this machine.
   result can be drawn there, and otherwise as a report.
 - **Finish notifications** are off until you switch them on. They never name a model, a score or a job.
 
+## Capability index runs
+
+Experimental. While Runner listens, it also takes the [capability index](capability-index.md) runs that you queue for this machine, one job at a
+time beside ordinary benchmarks. That needs a Mac with Apple silicon, or Linux on x86-64. Elsewhere Settings says so and nothing else changes.
+
+- **Results go to your Hub**, where index results are [public once the public index is open](capability-index.md#send-a-run-to-the-hub).
+- **Models are kept.** Runner downloads each model, 1 to 37 GB for the ones that it lists, and does not delete it. They go to
+  `~/.cache/infergrade/capability-index`. **Settings → Change folder** names another place, from the next **Start listening** on, and moves
+  nothing. The benchmark tools take about 1.2 GB more, in Runner's own cache.
+- **Programs that a model writes** are run on this machine to test them, only [in a sandbox](sandbox.md).
+- **Pause new jobs** holds these runs too. **Stop listening** gives a run back to the queue, and it continues later. That can take a minute and a half.
+- If the drive with the folder that you chose is not connected, no index run is taken and ordinary benchmarks go on. If it goes while an index run is
+  downloading, that run goes back to the queue, and nothing is written in the folder's place.
+- **On hold** means that a program which a model wrote may still be running. Runner names the processes and takes no job from your Hub until you have
+  checked them and choose **I checked. End the hold**. That ends only what was named: if anything was added since, Runner shows the hold again. It is shown also
+  while the drive with your models is away.
+- The Linux AppImage needs a Python 3.11 to 3.13 on the system for the benchmark tools. Without one, Settings says so and ordinary benchmarks go on.
+
 ## Run in the background
 
 Both options are in Settings and off by default.
 
-- **Keep running in background:** closing the window hides it, and the tray icon brings it back. While work is running,
-  Quit is refused. On Linux this needs a desktop with a tray.
+- **Keep running in background:** closing the window hides it, and the tray icon brings it back. On Linux this needs a desktop with a tray.
 - **Open at login** opens the app. It does not start a benchmark by itself. If you move the app, remove the old login
   entry in the system's settings first.
+
+While Runner listens or works, Quit is refused, and so is closing the window unless that only hides it. Quit from the macOS Dock, logging out and
+shutting down cannot be refused. The app then starts nothing more, asks its work to stop and waits up to 20 seconds. That is a best effort: a listener
+that needs longer has been asked and gives its run back by itself, if the computer stays on. A listener whose app is gone, also after a crash, takes
+no more jobs. A run that was not given back goes on when Runner listens again. On Windows the work is ended by force.
 
 ## Models
 

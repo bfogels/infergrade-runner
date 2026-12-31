@@ -4,9 +4,9 @@
 //! token to the worker alone, and keeps the process under supervision until it has really ended. The window
 //! gets sentences from the list below and numbers, never the text that a process printed.
 use crate::{
-    background::WorkGuard,
+    background::{self, Child, Events, WorkGuard},
     load_runner_token_value, pairing_held_still,
-    private_benchmark::{child_environment, interrupt},
+    private_benchmark::child_environment,
     runner_config_dir, SIDECAR_BINARY_NAME,
 };
 use serde::Deserialize;
@@ -17,11 +17,8 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::Duration;
-use tauri::{async_runtime::Receiver, AppHandle, Manager, State};
-use tauri_plugin_shell::{
-    process::{CommandChild, CommandEvent},
-    ShellExt,
-};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_shell::{process::CommandEvent, ShellExt};
 
 const UNAVAILABLE: &str = "The state of private experiments is unavailable.";
 const CHECK_BYTES: usize = 64 * 1024;
@@ -248,7 +245,7 @@ impl Drop for Checking {
 
 #[derive(Default)]
 struct Process {
-    child: Option<CommandChild>,
+    child: Option<Child>,
     work: Option<WorkGuard>,
     shown: Value,
 }
@@ -454,11 +451,11 @@ fn setups_file() -> Result<String, String> {
         .ok_or_else(|| "The settings folder has an unusual name.".into())
 }
 
-fn spawn(
+pub(crate) fn spawn(
     app: &AppHandle,
     words: Vec<String>,
     token: Option<String>,
-) -> Result<(Receiver<CommandEvent>, CommandChild), String> {
+) -> Result<(Events, Child), String> {
     let mut command = app
         .shell()
         .sidecar(SIDECAR_BINARY_NAME)
@@ -469,9 +466,7 @@ fn spawn(
     if let Some(token) = token {
         command = command.env("INFERGRADE_HUB_TOKEN", token);
     }
-    command
-        .spawn()
-        .map_err(|_| "Could not start the private experiment.".into())
+    background::start(command).map_err(|_| "Could not start the private experiment.".into())
 }
 
 #[tauri::command]
@@ -561,13 +556,13 @@ pub(crate) fn start_desktop_experiment(
     Ok(shown)
 }
 
-async fn supervise(app: AppHandle, mut events: Receiver<CommandEvent>, pid: u32) {
+async fn supervise(app: AppHandle, mut events: Events, pid: u32) {
     while let Some(event) = events.recv().await {
         let state = app.state::<Experiments>();
         let Ok(mut process) = state.process.lock() else {
             return;
         };
-        if process.child.as_ref().map(CommandChild::pid) != Some(pid) {
+        if process.child.as_ref().map(Child::pid) != Some(pid) {
             return;
         }
         match event {
@@ -603,12 +598,12 @@ pub(crate) fn stop_desktop_experiment(
     expected_pid: u32,
 ) -> Result<Value, String> {
     let mut process = state.process.lock().map_err(|_| UNAVAILABLE)?;
-    match process.child.as_ref().map(CommandChild::pid) {
+    match process.child.as_ref() {
         None => return Ok(json!({"state": "idle"})),
-        Some(pid) if pid != expected_pid => {
+        Some(child) if child.pid() != expected_pid => {
             return Err("Another step is active now. Nothing was stopped.".into())
         }
-        Some(pid) => interrupt(pid)?,
+        Some(child) => child.stop()?,
     }
     process.shown["state"] = json!("stopping");
     Ok(process.shown.clone())

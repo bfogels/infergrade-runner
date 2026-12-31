@@ -157,9 +157,13 @@ Start a long-lived local runner that listens for Hub-backed local jobs.
 | `--hostname` | `HOSTNAME` |  |
 | `--poll-interval-seconds` | `POLL_INTERVAL_SECONDS` |  |
 | `--max-jobs` | `MAX_JOBS` |  |
-| `--once` |  |  |
-| `--autopilot` |  | Materialize and execute the paired benchmark agent's bounded Hub work plan, then exit. |
-| `--simulate` |  | Use simulated execution when the local runner claims jobs. |
+| `--once` |  | Take at most one ordinary job, then stop. Takes no capability index job. |
+| `--autopilot` |  | Materialize and execute the paired benchmark agent's bounded Hub work plan, then exit. Takes no capability index job. |
+| `--simulate` |  | Use simulated execution when the local runner claims jobs. Takes no capability index job. |
+| `--capability-index` |  | The default: also take capability index jobs, one job of either kind at a time. This machine downloads the model that a job names, a pinned server and the benchmark tools, and sends each finished run to the Hub. |
+| `--no-capability-index` |  | Take ordinary jobs only. |
+| `--files` | `DIR` | Folder for the models and servers that capability index jobs download. It has to be there already. Default: ~/.cache/infergrade/capability-index, which is made |
+| `--state` | `DIR` | Folder for capability index jobs and their results. Default: ~/.infergrade/experimental-jobs |
 | `--json` |  | Print the final machine-readable worker summary. |
 | `--api-token` | `API_TOKEN` | Optional Hub/API token. Falls back to INFERGRADE_HUB_TOKEN, then INFERGRADE_API_TOKEN, then a paired local runner profile if unset. |
 
@@ -751,13 +755,13 @@ Experimental: run typed benchmark jobs queued by the paired Hub.
 | `--setups` | `SETUPS` | JSON file that says which model and server each setup name means. It stays on this machine. Needed to run jobs unless --capability-index is given. |
 | `--capability-index` |  | Also run capability index jobs that name their own model: a built-in one, or a GGUF file on Hugging Face at a fixed revision with its SHA-256. This machine fetches the file. |
 | `--offer-draft` | `INDEX` | Also offer and run this draft of the capability index, by its full name. May be given more than once. Without it no draft is offered. No setting or environment variable does the same. |
-| `--files` | `DIR` | Folder for the models and servers that the capability index run fetches. A model that is already there is used. Default: capability_index_files in the --state folder. |
+| `--files` | `DIR` | Folder for the models and servers that the capability index run fetches. A model that is already there is used. It has to be there already. Default: capability_index_files in the --state folder. |
 | `--state` | `STATE` | Folder for jobs and results. Default: ~/.infergrade/experimental-jobs |
 | `--api-url` | `API_URL` | Defaults to the paired Hub. |
 | `--only-ready` |  | Offer the Hub only setups that Runner starts itself and benchmarks that are prepared. Looked up again before each job. |
 | `--once` |  | Run at most one job, then stop. |
 | `--poll-seconds` | `POLL_SECONDS` |  |
-| `--clear-hold` |  | Run no job. End the hold after a program that a model wrote may have been left running. Check and end what the worker named first. |
+| `--clear-hold` | `HOLD` | Run no job. End the hold after a program that a model wrote may have been left running. Check and end what the worker named first, and give the name that it printed for the hold: if anything was added since, nothing ends. |
 
 ## `infergrade experimental-setup`
 

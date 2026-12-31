@@ -7,6 +7,41 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+## 0.4.5
+
+- **Before updating**, let active runs finish and stop listening. Keep the original folders for any runs you need to resume.
+  The capability index stays at v0.2 and the Hub contract stays at 0.3.43.
+- **Index jobs on paired machines.** The desktop app and `infergrade start` can now take index jobs when your Hub account has access.
+  Use `--no-capability-index` with `infergrade start` for ordinary jobs only. A local `infergrade capability-index run` sends nothing to the Hub.
+- **Report privacy.** Runner filters diagnostic text from failed automatic speed measurements and limits a Python override to its version
+  or “not known” before sending an index report. This includes reports sent from older folders. Standard setting names and benchmark identifiers
+  survive even when they match a local username. Updating leaves saved files and previous uploads unchanged.
+- **Eight more files for the capability index.** Agent-Venus 35B-A3B, NemoChonk Nano 95B-A7B, OpenFrogNano 4B, MedGemma 2 26B-A4B and E4B,
+  Apriel Agent 26B-A4B, S5-nano and a smaller quantization of Muse Glimmer 1.5 30B. Each entry includes a file digest and sampling settings.
+  See `infergrade capability-index run --help`. Check fit before starting, particularly for NemoChonk.
+
+- **Listening and model storage.** The listener alternates between queues, running one job at a time. It explains how results are shared,
+  where models are kept and how code is run. The desktop app shows progress, disk space and any missing drive in Settings.
+  The default model folder is `~/.cache/infergrade/capability-index`. Runner creates it when needed. A folder you choose with `--files` must
+  already exist. The listener checks that the chosen folder is still available before fetching a model.
+  `--once`, `--autopilot` and `--simulate` keep their previous behavior. The separate `infergrade experimental-worker` remains available.
+- **Stopping safely.** If a program may still be running after cleanup, the listener pauses both queues. Check the processes before
+  clearing the named hold with `--clear-hold <name>`. Stopping the listener from a terminal prints one line and exits with status 130.
+  On macOS the app menu refuses Quit while Runner is listening or working. Stop listening first. On forced shutdown the app asks workers
+  to stop and waits up to 20 seconds. A job may still need recovery if cleanup takes longer.
+
+- **LiveCodeBench on Linux.** On Landlock ABI 1, including the original Ubuntu 22.04 kernel, moving the grader’s settings between
+  folders can fail before grading. Runner now copies just that settings file when the kernel refuses the move. Sandbox restrictions remain
+  in place. This path was tested with ABI 1 restrictions on a newer kernel. Native 5.15 validation is still pending.
+  A trial saves the settings before the first LiveCodeBench question. If it fails, Runner explains why and keeps earlier benchmarks.
+  The report records the Landlock ABI and any use of the compatibility mode. See [the sandbox guide](docs/sandbox.md).
+
+- **Index versions.** The worker offers the released v0.2 definition by default. Use `--offer-draft` to add a named draft.
+  For a manual run, `--index` still accepts the last candidate. The version history in `runtime/capability_index/index_history.json`
+  distinguishes the original 0.1 benchmarks from v0.2 and lists candidates and drafts separately.
+- **Linux server installation.** Run `install.sh` again to use the Python 3.12 bundled with Runner for the benchmark tools.
+  The installer preserves the previous virtual environment. On Ubuntu 22.04 you can keep the system Python at 3.10.
+
 ## 0.4.4
 
 - **Before updating**, finish any benchmark you need to continue with the same Runner and server. Keep the original folder

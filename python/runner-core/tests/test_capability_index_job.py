@@ -58,6 +58,7 @@ class Worker(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name).resolve()
+        (self.work / "files").mkdir()  # the folder that a person named, which has to be there
         self.model, self.server = self.work / "models" / "Some-Model.Q4.gguf", self.work / "llama-server"
         self.model.parent.mkdir()
         self.model.write_bytes(b"GGUF" + b"weights" * 100)
@@ -498,7 +499,7 @@ class StandInRun(Worker):
             self.assertEqual(self.once(FakeHub(job), machine=index_job.Machine(place, True))["status"], "completed")
             self.assertEqual(self.model_named, listed)
             # A file that is there already is used, whatever its name is. One with its name, and other content, is not written over.
-            place.mkdir()
+            place.mkdir(exist_ok=True)
             small = {**listed, "bytes": 5, "sha256": hashlib.sha256(b"right").hexdigest()}
             self.run.MODELS["spark-x2.6-4b"] = small
             (place / listed["file"]).write_bytes(b"wrong")
@@ -556,6 +557,9 @@ class StandInRun(Worker):
         self.assertIn("give --setups, or --capability-index to run the capability index jobs that name their own model", err)
         self.assertEqual(start("--capability-index")[0], 0)
         self.assertEqual((started[-1][1], started[-1][-1]), ({}, index_job.Machine(None, True)))
+        code, err = start("--capability-index", "--files", str(self.work / "big"))
+        self.assertEqual((code, "there is no folder at %s" % (self.work / "big") in err, (self.work / "big").exists()), (2, True, False))
+        (self.work / "big").mkdir()
         self.assertEqual(start("--capability-index", "--only-ready", "--files", str(self.work / "big"))[0], 0)
         self.assertEqual(started[-1][-1], index_job.Machine(self.work / "big", True))
         file = self.work / "setups.json"
@@ -624,8 +628,9 @@ class StandInRun(Worker):
                 for private in ("54321", "problem a", "/private", str(self.work)):
                     self.assertNotIn(private, json.dumps(sent))
                 self.assertEqual(len(self.holds()), 2)
-                self.assertEqual({tuple(one["may_still_run"]) for one in cleanup_hold.entries(self.work / "state", self.work / "cache")}, {(54321,)})
-                self.assertIn("Check and end PID 54321 first. Then end the hold with: infergrade experimental-worker --clear-hold --state %s" % (self.work / "state"), self.said[-1])
+                self.assertEqual({tuple(one["may_still_run"]) for one in cleanup_hold.look(self.work / "state", self.work / "cache").records}, {(54321,)})
+                self.assertIn("Check and end PID 54321 first. Then end the hold with: infergrade experimental-worker --clear-hold %s --state %s" % (
+                    cleanup_hold.look(self.work / "state", self.work / "cache").name, self.work / "state"), self.said[-1])
 
     def test_a_held_machine_starts_nothing_for_any_worker_until_a_person_ends_the_hold(self):
         hub, self.ends = FakeHub(JOB), "left"
@@ -635,7 +640,7 @@ class StandInRun(Worker):
             fresh = FakeHub(JOB)  # another job waits
             queue = jobs.Queue("http://127.0.0.1:1")
             queue.call = fresh.call
-            with self.subTest(state=state.name, cache=cache.name), self.assertRaisesRegex(jobs.OnHold, "PID 54321 first.*--clear-hold --state"):
+            with self.subTest(state=state.name, cache=cache.name), self.assertRaisesRegex(jobs.OnHold, "PID 54321 first.*--clear-hold [0-9a-f]{16} --state"):
                 jobs.work_once(queue, self.setups, state, cache, self.said.append)
             self.assertEqual((fresh.calls, fresh.status, len(self.calls)), ([], "queued", 1))
         self.assertIn("by job-00000001", self.clear())
@@ -675,8 +680,10 @@ class StandInRun(Worker):
         held = start(*run)
         self.assertEqual((held.returncode, held.stdout), (2, ""), held.stderr)
         self.assertIn("error: this machine is on hold", held.stderr)
-        self.assertIn("--clear-hold --state %s" % (self.work / "state"), held.stderr)
-        self.assertEqual(start("--clear-hold").returncode, 0)
+        self.assertRegex(held.stderr, "--clear-hold [0-9a-f]{16} --state %s" % (self.work / "state"))
+        unnamed = start("--clear-hold")  # refused, with the command that would do it
+        self.assertEqual((unnamed.returncode, len(self.holds())), (3, 2))
+        self.assertEqual(start("--clear-hold", re.search("--clear-hold ([0-9a-f]{16}) ", unnamed.stderr)[1]).returncode, 0)
         self.assertEqual(self.holds(), [])
         self.assertNotIn("on hold", start(*run).stderr)  # it gets as far as the Hub, which is not there
         self.assertIn("there is no hold", start("--clear-hold").stderr)
@@ -695,7 +702,7 @@ class StandInRun(Worker):
         code, err = start(*run)
         self.assertEqual((code, hub.calls, len(self.calls)), (2, [], 1))
         self.assertIn("error: this machine is on hold", err)
-        self.assertEqual((start("--clear-hold")[0], self.holds()), (0, []))
+        self.assertEqual((start("--clear-hold", re.search("--clear-hold ([0-9a-f]{16}) ", err)[1])[0], self.holds()), (0, []))
         shutil.rmtree(self.folder)  # the stand-in Hub gives every job the same id
         self.assertEqual((start(*run)[0], hub.status, len(self.calls)), (0, "completed", 2))
 
@@ -763,7 +770,7 @@ class StandInRun(Worker):
 
     def test_a_worker_killed_between_the_runs_note_and_the_hold_is_held_when_the_job_is_claimed_again(self):
         hub, self.ends = FakeHub(JOB), "left"
-        with mock.patch.object(cleanup_hold, "write", side_effect=SystemExit), self.assertRaises(SystemExit):
+        with mock.patch.object(cleanup_hold, "keep", side_effect=SystemExit), self.assertRaises(SystemExit):
             self.once(hub)
         self.assertEqual((self.holds(), hub.status), ([], "claimed"))
         self.assertEqual((self.once(hub)["status"], hub.status, len(self.holds()), len(self.calls)), ("failed", "failed", 2, 1))
@@ -1536,6 +1543,7 @@ class RealRun(RealRunHere):
 
     def test_a_model_that_a_job_names_is_fetched_once_checked_by_its_sha256_and_used_again(self):
         content, place, asked_for = b"GGUF, a file that a job names", self.work / "models here", []
+        place.mkdir()
         model, machine, serves = self.linked(content), index_job.Machine(place, True), [content]
 
         def urlopen(request, timeout=None):
@@ -1676,7 +1684,7 @@ class RealRun(RealRunHere):
         self.assertEqual((heard.now["component"], heard.now["done"], heard.now["components"]), (second, 1, total))
         with self.assertRaises(jobs.OnHold):
             self.once(hub)
-        cleanup_hold.clear(self.work / "state", self.work / "cache")
+        cleanup_hold.clear(self.work / "state", self.work / "cache", cleanup_hold.look(self.work / "state", self.work / "cache").name)
         self.ends, hub.status = lambda component: "finished", "queued"
         self.assertEqual((self.once(hub)["status"], hub.status), ("completed", "completed"))
         self.assertEqual([component for component, _, _ in self.asked].count(index.RUN_ORDER[0]), 1)  # what was finished is not asked again

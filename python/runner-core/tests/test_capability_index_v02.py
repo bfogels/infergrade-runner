@@ -116,7 +116,7 @@ class TheFile(unittest.TestCase):
         self.assertIn("ingle-reply question", self.new["reply_limits"]["asked_once"])
 
     def test_it_is_the_default_and_the_words_for_it_are_plain(self):
-        self.assertEqual((definition.CURRENT, index.INDEX, definition.frozen(), definition.offered()), (V02, V02, (V02, CANDIDATE_16), (V02, definition.DRAFT, DRAFT, CANDIDATE_16)))
+        self.assertEqual((definition.CURRENT, index.INDEX, definition.frozen(), definition.offered()), (V02, V02, (V02,), (V02, definition.DRAFT, DRAFT, CANDIDATE_16)))
         self.assertEqual((definition.index_words(definition.load()), definition.state_words(definition.load())), ("capability index v0.2", "experimental"))
         self.assertEqual(definition.index_words(definition.load(DRAFT)), "capability index")
 
