@@ -20,6 +20,7 @@ from . import public_harness as lane
 from . import public_harness_evidence as evidence
 from . import public_harness_kv_cache as kv_cache
 from . import public_harness_vllm as on_vllm
+from . import split_model
 from . import statistical_bounds as bounds
 
 # Still version 2 with KV cache types: `differs_in` and `kv_cache` are added only
@@ -359,7 +360,7 @@ def unfair(first: Report, second: Report, free: Collection[str] = _OTHER_FILE) -
     other = sorted(key for key in set(one) | set(two) if one.get(key) != two.get(key))
     if other:
         return "the runs also differ in: " + ", ".join(other)
-    if "model" not in free and not one["model"].get("files" if vllm else "sha256"):
+    if "model" not in free and not (one["model"].get("files") if vllm else split_model.identity_of(one["model"])):
         return "nothing proves that they used the same model file"
     if first["evidence_tier"] != second["evidence_tier"]:
         return "one server was managed and the other was not"
@@ -474,7 +475,7 @@ def _only_cache_differs(first: Report, second: Report) -> bool:
         return False
     if None in asked:
         raise lane.HarnessError("these runs cannot be compared: only one of them names its KV cache types, so the other's are unproven")
-    files = [report["identity"]["model"].get("sha256") for report in (first, second)]
+    files = [split_model.identity_of(report["identity"]["model"]) for report in (first, second)]
     if not files[0] or files[0] != files[1]:
         raise lane.HarnessError("these runs cannot be compared: they differ in the model file and in the KV cache types, so no difference could be put down to either")
     return True
@@ -673,7 +674,7 @@ def _cache(sides: Mapping[str, Sequence[Report]], notes: List[str]) -> Dict[str,
     more = [CACHE_NOTE] if differs else []
     if differs and splits[0] != splits[1]:
         more.append("The servers cut their work into different numbers of parts (%s and %s), so part of one run may have used another device." % tuple(splits))
-    files = [reports[0]["identity"]["model"].get("sha256") for reports in sides.values()]
+    files = [split_model.identity_of(reports[0]["identity"]["model"]) for reports in sides.values()]
     # Null: one model file with one pair of types on both sides, so nothing was changed on purpose.
     what = kv_cache.FIELD if differs else "model_file" if not files[0] or files[0] != files[1] else None
     return {"notes": [*notes, *more], "differs_in": what, kv_cache.FIELD: told}

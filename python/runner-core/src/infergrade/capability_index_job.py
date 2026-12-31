@@ -7,8 +7,8 @@ benchmarks of its tier, or of one batch of the quick tier, and nothing else: non
 other reply limit.
 
 The model is that of a setup of this machine, or one that the job names itself (`model`): a built-in model of the run,
-or one GGUF file on Hugging Face at a fixed revision with its SHA-256. Such a file is fetched and checked by the run's
-own code, and only where the worker's owner allowed it (`Machine.model_fetch`).
+or one GGUF file on Hugging Face at a fixed revision with its SHA-256, or all the files of one that is split into parts
+(`split_model`). Such files are fetched and checked by the run's own code, and only where the worker's owner allowed it (`Machine.model_fetch`).
 
 It also says what a worker can run, for the Hub: `offer` names the indexes with their tiers, the setups that allow
 the index, the format of the report and the options a job may use here, so that the Hub does not hand out a job that
@@ -35,7 +35,7 @@ import sys
 import urllib.parse
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, llama_cpp_builds, metal_memory, pinned_files, public_harness as lane
+from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, llama_cpp_builds, metal_memory, pinned_files, public_harness as lane, split_model
 from .atomic_json import write_json_atomic
 from .kept_folder import Gone, KeptFolder
 from .paths import runner_root
@@ -141,24 +141,37 @@ def model_problem(value: Any, sampler: Any) -> Optional[str]:
         if not isinstance(value["builtin"], str) or not _NAME.fullmatch(value["builtin"]):
             return "model.builtin must be the plain name of a built-in model"
         return None if "sha256" not in value or isinstance(value["sha256"], str) and _SHA.fullmatch(value["sha256"]) else _WRONG_SHA
-    if not isinstance(value, dict) or not {"label", "url", "sha256", "size_bytes"} <= set(value) <= {"label", "url", "sha256", "size_bytes", "sampler"}:
-        return "model must have builtin, with or without sha256, or label, url, sha256 and size_bytes, with or without a sampler"
+    split = isinstance(value, dict) and split_model.FIELD in value  # in the place of the one file's url, sha256 and size_bytes
+    needed = {"label", split_model.FIELD} if split else {"label", "url", "sha256", "size_bytes"}
+    if not isinstance(value, dict) or not needed <= set(value) <= {*needed, "sampler"}:
+        return "model must have builtin, with or without sha256, or label, url, sha256 and size_bytes, with or without a sampler. A model that is split into several files has split_manifest in the place of url, sha256 and size_bytes"
     if not isinstance(value["label"], str) or not _NAME.fullmatch(value["label"]):
         return "model.label is not a plain name"
-    if not isinstance(value["url"], str) or len(value["url"]) > 400 or not _MODEL_URL.fullmatch(value["url"]):
-        return "model.url must be a Hugging Face link to one GGUF file at a fixed revision: https://huggingface.co/ORG/MODEL/resolve/<40-digit commit>/FILE.gguf"
-    if _ONE_OF_SEVERAL.search(value["url"]):
-        return "model.url names one part of a model that is split into several files, and only a model in one file can be fetched"
-    if not isinstance(value["sha256"], str) or not _SHA.fullmatch(value["sha256"]):
-        return _WRONG_SHA
-    if type(value["size_bytes"]) is not int or not 1 <= value["size_bytes"] <= MOST_MODEL_BYTES:
-        return "model.size_bytes must be the file's size in bytes"
+    if split:
+        problem = split_model.problem(value[split_model.FIELD], _MODEL_URL, MOST_MODEL_BYTES)
+    else:
+        problem = _file_problem(value)
+    if problem:
+        return problem
     if "sampler" in value:
         problem = sampler_problem(value["sampler"])
         if problem:
             return "model.%s" % problem
         if value["sampler"] != sampler:
             return "model.sampler is not the job's own sampler"
+    return None
+
+
+def _file_problem(value: Mapping[str, Any]) -> Optional[str]:
+    """Why these are not the link, the SHA-256 and the size of a model in one file, or None."""
+    if not isinstance(value["url"], str) or len(value["url"]) > 400 or not _MODEL_URL.fullmatch(value["url"]):
+        return "model.url must be a Hugging Face link to one GGUF file at a fixed revision: https://huggingface.co/ORG/MODEL/resolve/<40-digit commit>/FILE.gguf"
+    if _ONE_OF_SEVERAL.search(value["url"]):
+        return "model.url names one part of a model that is split into several files. Such a model is named by all of them, in model.split_manifest"
+    if not isinstance(value["sha256"], str) or not _SHA.fullmatch(value["sha256"]):
+        return _WRONG_SHA
+    if type(value["size_bytes"]) is not int or not 1 <= value["size_bytes"] <= MOST_MODEL_BYTES:
+        return "model.size_bytes must be the file's size in bytes"
     return None
 
 
@@ -353,11 +366,12 @@ def options(run: Any, machine: Machine, ready: bool) -> Dict[str, Any]:
 
     `ready` is for jobs that name their model what the claim's list `ready` is for setups: whether one could start now.
     `builtin_identity`: a job may name a built-in model's SHA-256 beside its name, and is refused here where that is another file.
+    `split_models`: a job may name a model that is split into several files, by its `split_manifest`.
     """
     described = hardware(run)
     memory, free, holds = run.memory_gb(), _free_bytes(machine.files) if machine.files else None, model_memory_bytes(run)
     return {"batch": most_batches(run), "slots": MOST_AT_ONCE, "model_fetch": machine.model_fetch, "ready": bool(machine.model_fetch and ready),
-            "builtin_identity": True, "builtin_models": {name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]}
+            "builtin_identity": True, "split_models": True, "builtin_models": {name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]}
                                for name, model in sorted(run.MODELS.items())},
             **({} if free is None else {"free_disk_bytes": free}), **({} if memory is None else {"memory_bytes": round(memory * 2**30)}),
             **({} if holds is None else {"model_memory_bytes": holds}), **({"machine": described} if described else {})}
@@ -466,9 +480,19 @@ def fetched_setup(job: Mapping[str, Any], index: Any, place: Path) -> Dict[str, 
     The run fetches it and checks it by its SHA-256, or finds it there already. A file that is there under another name is
     used as it is. A linked file gets part of its SHA-256 into its name, because many repositories name their files alike. The run
     decides the name again when it has the folder's lock, by the same rule (`pinned_files`), and writes over no other file.
+    The files of a split model keep their names, in a folder of their own (`split_model.first_file`).
     """
     named = job["model"]
 
+    if split_model.FIELD in named:
+        manifest = named[split_model.FIELD]
+        model = {"label": named["label"], split_model.FIELD: manifest, "bytes": manifest["size_bytes"], "file": split_model.first_file(manifest)}
+        free, there = _free_bytes(place), 0
+        for path, part in zip(split_model.beside(place / model["file"], len(manifest["parts"])), manifest["parts"]):  # by their sizes: the run checks what they are
+            there += next((min(one.stat().st_size, part["size_bytes"]) for one in (path, pinned_files.partial_of(path, part["sha256"])) if one.is_file()), 0)
+        if free is not None and free < model["bytes"] - there:
+            raise lane.HarnessError("there is not enough free disk for the model file")
+        return {"model": model}
     if "builtin" in named:
         if named["builtin"] not in index.MODELS:
             raise lane.HarnessError("this Runner has no built-in model with that name")
@@ -642,6 +666,8 @@ _FIELDS = frozenset("""index tier protocol version written commit runtime compon
     level levels value build k v clock chains against kind passed_by_question passed_by_question_because""".split())
 _CODES = frozenset("""state outcome known_from ran_on because counts_as sandbox model_code thinking sent resolves_to chosen_by measured_by stopped_by re_asks re_asks_why
     re_asks_checked reason caveat says_below""".split())  # one word of a program's. More than one word is a reason
+# A split manifest's format is sent as it is where it is this one word, and at no other place and in no other wording: any other text is no field.
+_MANIFEST_FORMAT = "%s.format" % split_model.FIELD
 _REASONS = frozenset(("problem", "regrade", "regrade_problem", "left_out"))
 _OWN_SENTENCES = frozenset("""why_not_counted words remarks read_before not_measured not_in_this_run beside holds unfinished diagnostics_unfinished cut_off_much thinking_much
     why_diagnostic why_from_there closed_points open_points question what outcome_in_words other_versions no_reached_an_answer_because reached_an_answer_means
@@ -915,9 +941,13 @@ def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[O
     as a version: what else its probe printed is not sent, and the report says that the version is not known.
     """
     texts: List[Tuple[Tuple[str, ...], str, str]] = []
+    setup = value.get("setup") if isinstance(value, dict) else None
+    model = setup.get("model") if isinstance(setup, dict) else None
+    if isinstance(model, dict) and split_model.FIELD in model and split_model.report_problem(model[split_model.FIELD]):  # then nothing else can stand in it than its format, digests and numbers
+        raise lane.HarnessError("the report's split manifest is not one that Runner writes, so the report is not sent: %s" % split_model.report_problem(model[split_model.FIELD]))
 
     def kind(key: str, above: str) -> str:
-        return above if above in _BY_COMPONENT else key
+        return above if above in _BY_COMPONENT else _MANIFEST_FORMAT if (above, key) == (split_model.FIELD, "format") else key
 
     def own_sentence(key: str, at: Tuple[str, ...]) -> bool:
         return key in _OWN_SENTENCES and at[-3:] != _MEASUREMENT_REASON
@@ -931,6 +961,8 @@ def without_local_folders(value: Any, folders: Iterable[Path], users: Iterable[O
             listen(one, kind(str(name), key) if isinstance(found, dict) else key, (*at, str(name)) if isinstance(found, dict) else at)
 
     def is_field(key: str, text: str) -> bool:
+        if key == _MANIFEST_FORMAT:
+            return text == split_model.FORMAT
         return (key in _FIELDS or key.endswith("sha256") or key in _CODES and bool(re.fullmatch(r"[\w.:+-]*", text))) and (key == "repository" and bool(_REPOSITORY.fullmatch(text)) or not _names_a_place(text))
 
     listen(value, "", ())
@@ -1063,8 +1095,11 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
         except lane.HarnessError:
             _not_lost(machine, index)  # what was read of another folder, such as its free space, is no reason to fail the job
             raise
-        known = [_KNOWN[0], ("could not fetch %s:" % setup["model"]["file"], "the model file could not be fetched"),
-                 ("%s is not the pinned file" % setup["model"]["file"], "the fetched model file is not the one its sha256 names")]
+        manifest = setup["model"].get(split_model.FIELD)
+        names = [split_model.name_of(part) for part in manifest["parts"]] if manifest else [setup["model"]["file"]]
+        known = [_KNOWN[0], *(one for name in names for one in (("could not fetch %s:" % name, "the model file could not be fetched"),
+                                                                ("%s is not the pinned file" % name, "the fetched model file is not the one its sha256 names"))),
+                 *([("It was left as it is; move it away", "other files have the names that the parts of the model need")] if manifest else [])]
     words, model = arguments(job, setup, folder, cards(), machine)
     write_json_atomic(str(folder / "index-model.json"), model)
     asked = _attempts(folder / "index" / "runs")

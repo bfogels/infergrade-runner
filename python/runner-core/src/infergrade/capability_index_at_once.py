@@ -44,6 +44,7 @@ import urllib.error
 
 from infergrade import public_harness as lane
 from infergrade import public_harness_card_sampling as card_sampling
+from infergrade import split_model
 from infergrade.atomic_json import write_json_atomic
 from infergrade.process_locks import file_lock
 
@@ -222,7 +223,7 @@ def key_of(request: Mapping[str, Any], machine: Mapping[str, Any], settings: Map
     written and not how fast. Where the server samples is, because the card does it as part of the model's step."""
     server = request["server"]
     return {"version": VERSION, "machine": {name: machine.get(name) for name in ("accelerator", "system", "machine", "os", "chip", "gpus", "cpu_count", "memory_bytes")},
-            "model_sha256": request["model"]["sha256"], "server_sha256": server["binary_sha256"], "beside_server_sha256": lane._libraries_digest(Path(server["binary"])),
+            **split_model.digest_field(request["model"], "model_"), "server_sha256": server["binary_sha256"], "beside_server_sha256": lane._libraries_digest(Path(server["binary"])),
             "context_tokens": server["context_tokens"], "gpu_layers": server["gpu_layers"], "sampled_on_card": card_sampling.asked(request), **({lane.kv_cache.FIELD: server[lane.kv_cache.FIELD]} if lane.kv_cache.FIELD in server else {}),
             "settings": dict(settings), "prompts_sha256": lane._digest(PROMPTS)}
 

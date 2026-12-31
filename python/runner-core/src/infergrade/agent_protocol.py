@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional
 
-from . import agent_pi, public_harness as lane
+from . import agent_pi, public_harness as lane, split_model
 
 VERSION = "infergrade.agent_protocol.experimental_v1"
 ANOTHER_SAMPLER = ("server_used_another_sampler", "server_did_not_sample_greedily")  # what the server's log can show instead
@@ -83,7 +83,7 @@ def record(request: Mapping[str, Any], agent: Mapping[str, str], tasks: List[Map
                   **{name: own[name] for name in ("runs", "installed", "not_pinned")}, "prompt_changed_by_runner": False,
                   "client_seen": _different(client for gate in gates for client in gate["client"]),
                   "system_prompts_seen": _different(digest for gate in gates for digest in gate["system_sha256"]), "tool_lists_seen": _different(digest for gate in gates for digest in gate["tools_sha256"])},
-        "model": {"label": request["model"]["label"], "sha256": request["model"].get("sha256"), "sha256_the_server_names": seen.get("served_model_sha256"),
+        "model": {"label": request["model"]["label"], **split_model.digest_field(request["model"]), "sha256_the_server_names": seen.get("served_model_sha256"),
                   # An attached server answers to any name. Its label is only what the request says.
                   "listed_by_the_server": seen.get("lists_the_named_model"), "name_the_agent_sees": request.get("agent", {}).get("shown_model_name", request["model"]["label"] if managed else None)},
         "engine": {"mode": request["server"]["mode"], "build": seen.get("build"), "binary_sha256": request["server"].get("binary_sha256"), "libraries_sha256": identity.get("beside_binary_sha256"), "chat_template_sha256": seen.get("chat_template_sha256"),

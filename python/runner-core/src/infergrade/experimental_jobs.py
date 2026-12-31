@@ -121,6 +121,8 @@ def check_setup(name: str, setup: Mapping[str, Any]) -> None:
     """Refuse a setup that a job could not use: its model and server as the lane takes them, and what it says about the capability index."""
     lane.validate_request({"request_version": lane.REQUEST_VERSION, "panel": "ifbench-30-v1", "protocol": "paired_v1", "model": setup["model"], "server": setup["server"],
                            "limits": {"output_tokens_per_item": 1, "total_output_tokens": 1, "wall_seconds": 10, "request_timeout_seconds": 5}})
+    if index_job.split_model.FIELD in setup["model"]:
+        raise JobError("setup %s: a setup names a model in one file" % name)
     problem = index_job.setup_problem(setup)
     if problem:
         raise JobError("setup %s: %s" % (name, problem))

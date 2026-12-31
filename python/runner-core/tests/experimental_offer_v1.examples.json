@@ -1,6 +1,6 @@
 {
  "offer_version": 1,
- "about": "What a claim says about the capability index, and which capability-index jobs fit it. Runner and Hub must agree on every row: a job under `fits` runs on a Runner that made this claim, and a job under `does_not_fit` fails there before anything runs. `report_format` is the format of the report the Runner would send: a Hub that cannot read it keeps every job, whatever the rows say. Runner owns this file. `options` says which newer fields of a job the Runner takes: a claim without it, from an older Runner, fits only the jobs that have none of them. `options.builtin_identity` says that the Runner takes a built-in model's sha256 beside its name and refuses the job where its own file is another. A claim without it, from a Runner before that, fits no job that has one. `options.model_memory_bytes` is the memory a model is loaded into there, and decides no row: it is for a warning. `options.machine` is the machine as a report's `setup.machine` has it, and decides no row either.",
+ "about": "What a claim says about the capability index, and which capability-index jobs fit it. Runner and Hub must agree on every row: a job under `fits` runs on a Runner that made this claim, and a job under `does_not_fit` fails there before anything runs. `report_format` is the format of the report the Runner would send: a Hub that cannot read it keeps every job, whatever the rows say. Runner owns this file. `options` says which newer fields of a job the Runner takes: a claim without it, from an older Runner, fits only the jobs that have none of them. `options.builtin_identity` says that the Runner takes a built-in model's sha256 beside its name and refuses the job where its own file is another. A claim without it, from a Runner before that, fits no job that has one. `options.split_models` says that the Runner takes a model that is split into several files, by its `split_manifest`. A claim without it fits no job that has one, whether the claim is new or renews an earlier one. `options.model_memory_bytes` is the memory a model is loaded into there, and decides no row: it is for a warning. `options.machine` is the machine as a report's `setup.machine` has it, and decides no row either.",
  "claim": {
   "claim_id": "5f0c1d2e3a4b5c6d7e8f9a0b1c2d3e4f",
   "types": [
@@ -49,6 +49,7 @@
     "model_fetch": true,
     "ready": true,
     "builtin_identity": true,
+    "split_models": true,
     "builtin_models": {
      "example-4b": {
       "label": "example-4b-q4_k_m",
@@ -251,6 +252,50 @@
      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
      "size_bytes": 2600225280
+    },
+    "index": "capability-index-v1.0-candidate.6",
+    "tier": "full",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 1.0
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a model that is split into three files, by its split manifest",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "split_manifest": {
+      "format": "infergrade.split_manifest.v1",
+      "sha256": "db1334c143af95f438ba996038f15b748c1d92644fd4100128b7b2498e19b525",
+      "size_bytes": 3006,
+      "parts": [
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 1001
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00002-of-00003.gguf",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_bytes": 1002
+       },
+       {
+        "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00003-of-00003.gguf",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_bytes": 1003
+       }
+      ]
+     }
     },
     "index": "capability-index-v1.0-candidate.6",
     "tier": "full",
@@ -518,6 +563,31 @@
      "component_wall_seconds": 43200
     },
     "batch": 1
+   }
+  },
+  {
+   "why": "a model that is split into three files, by the link to one of them",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M-00001-of-00003.gguf",
+     "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+     "size_bytes": 1001
+    },
+    "index": "capability-index-v1.0-candidate.6",
+    "tier": "full",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 1.0
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
    }
   }
  ],
