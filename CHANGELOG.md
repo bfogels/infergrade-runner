@@ -7,6 +7,11 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **A capability index job can say how its model file is asked to think**, for a file that Runner does not list. Experimental. The job's `reasoning` has `asked` (`on`, or the highest level), `levels`, all that the maker
+  declares, and `source`, the page at a fixed commit that says so. It is how the reference run asks that file and no changed setting. Runner runs it as `--thinking-levels` and `--thinking-source` do by hand, goes on only in
+  a folder of a run with the same instruction, and sends no report that shows another. For a listed file its own entry decides, and a job that says anything else is refused. A claim says `job_reasoning`, and in
+  `job_reasoning_asks` the words that it takes. A Runner from before this refuses such a job. A job without `reasoning` runs as before.
+
 - **An index run weighs the time of one reply when it chooses how many questions to ask at once.** On a Mac it passes over numbers at which a reply of the full limit would probably not end within a request's
   time. That is an estimate from a short speed measurement, and a long reply can still run out of time. A measurement that fails is made once more, then the completed rounds decide, or it is one at a time: never the most that memory holds. `plan` warns about a `--slots` number that
   does not fit in memory, or that by the kept speeds may be too high for the time of one reply. On NVIDIA cards the number is chosen as before, and the report says that time was not checked.
