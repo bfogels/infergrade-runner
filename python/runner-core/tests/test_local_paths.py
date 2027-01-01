@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from infergrade import runner, transport
 from infergrade.local_paths import without_local_folders
@@ -48,7 +49,7 @@ class UploadedRunTests(unittest.TestCase):
         self.assertNotIn("Made-Up-Account", json.dumps(sent))
         result = sent["results"][0]
         self.assertEqual((result["ontology"]["artifact"]["artifact_uri"], sent["summary"]["artifact_uri"]), ("Tiny-Q4_K_M.gguf",) * 2)
-        self.assertEqual(result["execution"]["artifact_cache_dir"], "cache")
+        self.assertEqual(result["execution"]["artifact_cache_dir"], "withheld")
         self.assertEqual(result["capability"]["capability_artifacts"], {
             "ifeval": {"benchmark_dir": "artifacts/capability/ifeval", "summary_path": "artifacts/capability/ifeval/summary.json",
                        "capability_run_path": "artifacts/capability/ifeval/capability_run.json"},
@@ -66,6 +67,74 @@ class UploadedRunTests(unittest.TestCase):
         self.check(moved)
 
 
+class SimulatedUploadTests(unittest.TestCase):
+    """The whole way from a request to what is sent, with invented folders and nothing edited by hand."""
+
+    def setUp(self):
+        held = tempfile.TemporaryDirectory()
+        self.addCleanup(held.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(held.name)
+        self.root = os.getcwd()
+        self.home = os.path.join(self.root, "Made-Up Account")
+        home = mock.patch.dict(os.environ, {"HOME": self.home})
+        home.start()
+        self.addCleanup(home.stop)
+        self.model = self.file("Made-Up Account/Made-Up Team/Tiny-Q4_K_M.gguf")
+
+    def file(self, name):
+        os.makedirs(os.path.dirname(name), exist_ok=True)
+        with open(name, "wb") as handle:
+            handle.write(b"GGUF made up")
+        return name
+
+    def sent(self, weights, cache="cache", model="org/model", output="run", source=None):
+        runner.run_infergrade(request_from_dict({
+            "run": {"model": model, "backend": "llama.cpp", "execution_mode": "local_container", "capability": "none",
+                    "deployment_profiles": ["interactive_chat_v1"], "output_dir": output},
+            "artifacts": {"quantized_weights": {"uri": weights}} if weights else {},
+            "runtime": {"artifact_cache_dir": cache, "backend_image": "example/image:1"}}, simulate=True, run_config_source=source))
+        sent = transport.bundle_payload(output)
+        self.assertNotIn("Made-Up", json.dumps(sent))
+        return sent
+
+    def addresses(self, sent):
+        return sent["summary"]["artifact_uri"], sent["results"][0]["ontology"]["artifact"]["artifact_uri"]
+
+    def test_a_model_on_this_machine_is_sent_by_its_file_name(self):
+        looks_like_a_run = self.file("Made-Up Account/artifacts/capability/Made-Up Team/Tiny-Q4_K_M.gguf")
+        for number, weights in enumerate((self.model, os.path.abspath(self.model), looks_like_a_run, os.path.abspath(looks_like_a_run))):
+            with self.subTest(weights):
+                self.assertEqual(self.addresses(self.sent(weights, output="run%d" % number)), ("Tiny-Q4_K_M.gguf",) * 2)
+
+    def test_the_folder_of_the_model_cache_is_not_named(self):
+        team = os.path.dirname(self.model)
+        for number, cache in enumerate(("Made-Up", team, os.path.abspath(team), self.home)):
+            with self.subTest(cache):
+                sent = self.sent(self.model, cache=cache, output="run%d" % number)
+                self.assertEqual(sent["results"][0]["execution"]["artifact_cache_dir"], "withheld")
+
+    def test_a_remote_model_keeps_its_address(self):
+        for number, address in enumerate(("hf://home/Repo/Tiny-Q4_K_M.gguf", "hf://users/Repo/Tiny-Q4_K_M.gguf", "https://example.com/home/ann/Tiny-Q4_K_M.gguf")):
+            with self.subTest(address):
+                self.assertEqual(self.addresses(self.sent(address, output="run%d" % number)), (address,) * 2)
+
+    def test_a_repository_without_a_file_of_its_own_keeps_its_name(self):
+        sent = self.sent(None)
+        self.assertEqual(sent["results"][0]["ontology"]["artifact"]["artifact_uri"], "org/model")
+        self.assertEqual(sent["results"][0]["ontology"]["model_family"]["publisher"], "org")
+
+    def test_a_model_and_a_run_configuration_named_by_path_are_sent_without_folders(self):
+        for number, model in enumerate((self.model, os.path.abspath(self.model))):
+            with self.subTest(model):
+                sent = self.sent(self.model, model=model, output="Made-Up Account/run%d" % number, source="Made-Up Account/config.json")
+                result = sent["results"][0]
+                self.assertEqual(result["ontology"]["checkpoint"]["upstream_model_ref"], "Tiny-Q4_K_M.gguf")
+                self.assertEqual(result["configuration"]["model_source_repo"], "Tiny-Q4_K_M.gguf")
+                self.assertIsNone(result["ontology"]["model_family"]["publisher"])
+                self.assertEqual(result["provenance"]["run_config_source"], "config.json")
+
+
 class WithoutLocalFoldersTests(unittest.TestCase):
     def sent(self, value):
         return without_local_folders(value, "/runs/one")
@@ -73,19 +142,37 @@ class WithoutLocalFoldersTests(unittest.TestCase):
     def test_what_is_no_folder_of_this_machine_stays(self):
         kept = {"artifact_uri": "hf://org/model/m.gguf", "generation_constraint_path": "llama_json_schema_v1", "capability_summary_path": None,
                 "relative_path": "selected/0001", "answer": "/usr/bin/env", "source": "https://example.com/home/ann/x", "score": 0.5,
-                "cases": [{"predicted": "B", "correct": True}], "note": "in /Users/Shared/models"}
+                "cases": [{"predicted": "B", "correct": True}], "note": "in /Users/Shared/models",
+                "reason": "hf://users/Repo/file is not there", "model_source_repo": "local/sha256-0a"}
         self.assertEqual(self.sent(kept), kept)
 
     def test_a_file_is_named_without_its_folders(self):
         for given, wanted in (("/Volumes/Ann Drive/m.gguf", "m.gguf"), ("~/models/m.gguf", "m.gguf"), ("file:///Users/ann/m.gguf", "m.gguf"),
                               ("C:\\Users\\ann\\m.gguf", "m.gguf"), ("/runs/one/results/a.json", "results/a.json"),
+                              ("Ann Team/notes/a.json", "a.json"), ("../ann/a.json", "a.json"),
+                              ("/x/artifacts/capability/Ann/run/artifacts/capability/ifeval/a.json", "artifacts/capability/ifeval/a.json"),
                               ("D:\\old\\artifacts\\capability\\ifeval\\summary.json", "artifacts/capability/ifeval/summary.json")):
             with self.subTest(given):
                 self.assertEqual(self.sent({"summary_path": given}), {"summary_path": wanted})
 
+    def test_a_model_named_by_a_short_path_is_no_repository(self):
+        for given, wanted in (("Ann/m.gguf", "m.gguf"), ("./weights", "weights"), ("C:/weights", "weights"), ("org/model", "org/model")):
+            with self.subTest(given):
+                self.assertEqual(self.sent({"upstream_model_ref": given, "artifact_uri": given}), {"upstream_model_ref": wanted, "artifact_uri": wanted})
+
+    def test_only_evidence_of_the_run_is_looked_for_in_a_moved_run_folder(self):
+        self.assertEqual(self.sent({"log_path": "/x/artifacts/capability/Ann/a.log"}), {"log_path": "a.log"})
+
+    def test_a_folder_outside_the_run_is_not_named(self):
+        self.assertEqual(self.sent({"benchmark_dir": "/Volumes/Ann", "output_dir": "/runs/one", "log_dir": "/runs/one/logs", "work_dir": "Ann"}),
+                         {"benchmark_dir": "withheld", "output_dir": "withheld", "log_dir": "logs", "work_dir": "withheld"})
+
     def test_an_account_in_a_sentence_or_an_option_is_left_out(self):
         for given, wanted in (("cannot open /Users/ann/x.jinja: no such file", "cannot open ~/x.jinja: no such file"),
                               ("--chat-template-file=/home/ann/x.jinja", "--chat-template-file=~/x.jinja"), ("C:\\Users\\ann\\x is missing", "~\\x is missing"),
+                              ('--chat-template-file="/Users/Ann Example/t.jinja"', '--chat-template-file="~/t.jinja"'),
+                              ("not found at C:\\Users\\Ann O'Example\\t.jinja", "not found at ~\\t.jinja"), ("in '/home/Ann Example'", "in '~'"),
+                              ("file:///Users/ann/t.jinja and hf://home/Repo/f", "file:~/t.jinja and hf://home/Repo/f"),
                               (os.path.expanduser("~") + "/x is missing", "~/x is missing")):
             with self.subTest(given):
                 self.assertEqual(self.sent({"error": given, "backend_flags": [given]}), {"error": wanted, "backend_flags": [wanted]})
