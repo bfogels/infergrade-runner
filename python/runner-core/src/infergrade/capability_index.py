@@ -4122,11 +4122,14 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
 
 
 def reply_limits(args: argparse.Namespace) -> Dict[str, int]:
-    limits = {name: spec["reply"] for name, spec in COMPONENTS.items()}
+    limits, named = {name: spec["reply"] for name, spec in COMPONENTS.items()}, set()
     for entry in args.reply_limit or []:
         name, _, value = entry.partition("=")
         if name not in limits or not value.isdigit() or not 64 <= int(value) <= 65536:
             raise IndexError_("--reply-limit takes COMPONENT=TOKENS, for example ifbench=32768")
+        if name in named:  # the last one would win, and nobody would see it
+            raise IndexError_("--reply-limit names %s twice" % name)
+        named.add(name)
         limits[name] = int(value)
     return limits
 
