@@ -4,7 +4,10 @@ The index run is `capability_index`, in this package, and what it reads beside t
 `capability_index_files`. This module loads the run when a job needs it, calls it through its command line (`main`)
 and hands back the report it wrote. It asks no question, reads no answer and adds nothing up. A job runs the
 benchmarks of its tier, or of one batch of the quick tier, and nothing else: none that runs only on request, and no
-other reply limit.
+other reply limit, unless its `settings` name one.
+
+`settings` changes exactly one setting of the reference run: `{"thinking": "off"}`, or `{"reply_limit": TOKENS}` for every
+benchmark that is asked. A job without it is what it was before there was one.
 
 The model is that of a setup of this machine, or one that the job names itself (`model`): a built-in model of the run,
 or one GGUF file on Hugging Face at a fixed revision with its SHA-256, or all the files of one that is split into parts
@@ -35,7 +38,7 @@ import sys
 import urllib.parse
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_files as files, cleanup_hold, cuda_device_policy, llama_cpp_builds, metal_memory, pinned_files, public_harness as lane, split_model
+from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_evidence as evidence, capability_index_files as files, cleanup_hold, cuda_device_policy, llama_cpp_builds, metal_memory, pinned_files, public_harness as lane, split_model
 from .atomic_json import write_json_atomic
 from .kept_folder import Gone, KeptFolder
 from .paths import runner_root
@@ -59,6 +62,11 @@ _REFUSAL = "capability index: "  # how the run's command line begins the sentenc
 _SOURCE = re.compile(r"https://huggingface\.co/[\w.-]+/[\w.-]+/blob/[0-9a-f]{40}/[\w./-]+", re.ASCII)
 MOST_AT_ONCE = 16  # the run's own `--slots 1-16`
 MOST_MODEL_BYTES = 1_000_000_000_000
+SETTINGS = ("reply_limit", "thinking")  # what a job may change, one of them at a time
+LEAST_REPLY, MOST_REPLY = 64, 65536  # the run's own `--reply-limit`
+PROMPT_ROOM = 8192  # the run's own: what a context has beside the reply, for the question
+COMPONENT_SECONDS = int(evidence.HOURS * 3600)  # the index's own time limit for one benchmark. Another one is a setting that was given too
+NOT_AS_ASKED = "the run was not asked with the setting that the job names"
 _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _SHA = re.compile(r"[0-9a-f]{64}")
 _WRONG_SHA = "model.sha256 must be the 64 hexadecimal digits of the file's SHA-256"
@@ -187,7 +195,112 @@ def job_problem(job: Mapping[str, Any]) -> Optional[str]:
         return _batch_words(_definition(job["index"]))
     if "index_sha256" in job and not _SHA.fullmatch(job["index_sha256"]):
         return "index_sha256 must be the 64 hexadecimal digits of the definition file's SHA-256"
-    return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None)
+    return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None) or (settings_problem(job, _definition(job["index"])) if "settings" in job else None)
+
+
+# One changed setting ------------------------------------------------------------------------------
+
+def limits_of_a_job(found: Mapping[str, Any], tier: str) -> Optional[Dict[str, Any]]:
+    """The reply limits that a job may set for this tier: the least, the most, and those that one of its benchmarks has anyway (`not`).
+
+    None where the tier does not ask every question once: there one limit would also end the asking again, which is a second change. A benchmark with a
+    context of its own, such as a conversation, keeps it under every limit, so the limit has to leave room in it for the question."""
+    if not definition.asks_once(found, tier):
+        return None
+    components, tiers = definition.tables(found)[:2]
+    asked = [components[name] for name in tiers[tier]]
+    return {"at_least": LEAST_REPLY, "at_most": min([MOST_REPLY, *(one["context"] - PROMPT_ROOM for one in asked if one.get("context"))]), "not": sorted({one["reply"] for one in asked})}
+
+
+def settings_problem(job: Mapping[str, Any], found: Mapping[str, Any]) -> Optional[str]:
+    """Why a job's `settings` are refused, or None. What depends on the model file is asked when the job is run (`_setting_here`), and stands in the offer."""
+    settings = job["settings"]
+    if not isinstance(settings, dict) or len(settings) != 1 or not set(settings) <= set(SETTINGS):
+        return "settings must have exactly one of: %s" % ", ".join(SETTINGS)
+    if "thinking" in settings:
+        if settings["thinking"] != batches.OFF:
+            return "settings.thinking can only be off"
+        if not found.get("reasoning"):
+            return "%s does not say how a model is asked to think, so a job cannot change it" % job["index"]
+        if "sha256" not in job.get("model", {}):
+            return "a job that turns thinking off must name its model file by model.sha256"
+    else:
+        allowed, limit = limits_of_a_job(found, job["tier"]), settings["reply_limit"]
+        if allowed is None:
+            return "%s does not ask every question once with one reply limit, so a job cannot change it" % job["index"]
+        if type(limit) is not int or not allowed["at_least"] <= limit <= allowed["at_most"]:
+            return "settings.reply_limit must be a whole number of tokens from %d to %d" % (allowed["at_least"], allowed["at_most"])
+        if limit in allowed["not"]:
+            return "settings.reply_limit is a limit that the index has itself in this tier, so it would change nothing for a benchmark"
+    if "slots" not in job:
+        return "a job with settings must say in slots how many questions are asked at once"
+    if job["limits"]["component_wall_seconds"] != COMPONENT_SECONDS:
+        return "a job with settings keeps the index's own limit of %d seconds for a benchmark" % COMPONENT_SECONDS
+    return None
+
+
+def thinks_without(run: Any) -> List[str]:
+    """The model files, by their SHA-256, that can be asked without thinking under the index that the run works by: those that Runner lists with a switch and that the
+    run itself takes with `--thinking off`. Of any other file nobody knows it before its prompts are seen."""
+    def can(model: Mapping[str, Any]) -> bool:
+        try:
+            return bool((model.get("reasoning") or {}).get("switch")) and run.asked_to_think(model, batches.OFF)["thinking"]["level"] == batches.OFF
+        except run.IndexError_:
+            return False
+    return sorted({model["sha256"] for model in run.MODELS.values() if can(model)}) if run.DEFINITION.get("reasoning") else []
+
+
+def changes(run: Any, machine: Machine) -> Dict[str, Dict[str, Any]]:
+    """What a job's `settings` may change here, by index: the reply limits for each tier, and the model files that can be asked without thinking. Nothing of an index
+    that has neither."""
+    told: Dict[str, Dict[str, Any]] = {}
+    for name in definitions(run, machine):
+        with contextlib.suppress(definition.DefinitionError, OSError, ValueError, KeyError, TypeError):  # gone since the worker was started: not offered
+            found = run.DEFINITION if run.DEFINITION["index"] == name else definition.load(name)
+            limits = {tier: limits_of_a_job(found, tier) for tier in found["tiers"]}
+            with run.working_by(found) if found is not run.DEFINITION and found.get("reasoning") else contextlib.nullcontext():
+                files_ = thinks_without(run) if found.get("reasoning") else []
+            one = {**({"reply_limit": {tier: limit for tier, limit in limits.items() if limit}} if any(limits.values()) else {}), **({"thinking": {"off": files_}} if files_ else {})}
+            told.update({name: one} if one else {})
+    return told
+
+
+def _components(job: Mapping[str, Any], run: Any) -> List[str]:
+    """The benchmarks that this job asks, by its tier or its batch."""
+    return list(batches.asked(run.TIERS, job["batch"], None, run.DEFINITION.get("batches"))[0] if "batch" in job else run.TIERS[job["tier"]])
+
+
+def _setting_here(job: Mapping[str, Any], run: Any, sha256: Optional[str]) -> None:
+    """Refuse a change that this Runner does not offer for this model file, before anything is fetched."""
+    if "thinking" in job["settings"] and sha256 not in thinks_without(run):
+        raise lane.HarnessError("this Runner does not know that thinking can be turned off for this model file")
+    listed = run.listed_as({"sha256": sha256})
+    if listed and listed["sampler"]["settings"] != job["sampler"]["settings"]:
+        raise lane.HarnessError("the job's sampler is not the one that this Runner lists for its model file, so the job would change more than one setting")
+
+
+def _as_asked(job: Mapping[str, Any], run: Any, setup: Mapping[str, Any], folder: Path, rows: Iterable[Mapping[str, Any]] = ()) -> bool:
+    """Whether a run was asked with the job's one change and no other: by its setup, by the lane's own record of each benchmark that was asked, and by the rows of its report.
+    Every benchmark is looked at. One that is not named counts as another limit, and never as the one that was wished."""
+    try:
+        limit, off = job["settings"].get("reply_limit"), "thinking" in job["settings"]
+        limits = {name: limit or run.COMPONENTS[name]["reply"] for name in setup["panels"]}
+        given = {one["name"]: one for one in setup["overrides"]}
+        listed = run.listed_as(setup["model"])
+        follows = evidence.off_sampler({**listed, "sampler": job["sampler"]}) if off else []
+        recorded = {name: lane._load(folder / "runs" / name / "run.json")["identity"]["limits"] for name in limits if (folder / "runs" / name / "run.json").is_file()}
+        return bool(
+            limits and {name: setup["reply_limits"].get(name) for name in limits} == limits and not set(setup.get("reply_ceilings") or {}) & set(limits)
+            and all(one["output_tokens_per_item"] == limits[name] for name, one in recorded.items())
+            and all(row["reply_limit"] == limits[row["component"]] for row in rows if row.get("answered"))
+            and (setup["slots"], setup["slots_given"]) == (job["slots"], True)
+            and ((setup.get("reasoning") or {}).get("asked") == batches.OFF) == off and (batches.level_of(setup) == batches.OFF) == off
+            and setup["model"]["sampler"]["settings"] == (follows[0]["value"] if follows else job["sampler"])["settings"]
+            # A file that Runner does not list has its card's sampler among what was given, in a reference run too.
+            and len(given) == len(setup["overrides"]) and set(given) == {*job["settings"], *(() if listed else ("sampler",))}
+            and (given["thinking"]["value"] == batches.OFF and (given["thinking"].get(evidence.FOLLOWS) or []) == follows if off else given["reply_limit"]["value"] == limits))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 # What this machine offers -------------------------------------------------------------------------
@@ -367,14 +480,15 @@ def options(run: Any, machine: Machine, ready: bool) -> Dict[str, Any]:
     `ready` is for jobs that name their model what the claim's list `ready` is for setups: whether one could start now.
     `builtin_identity`: a job may name a built-in model's SHA-256 beside its name, and is refused here where that is another file.
     `split_models`: a job may name a model that is split into several files, by its `split_manifest`.
+    `settings`: what a job may change in its `settings`, by index (`changes`). Without it no job with `settings` fits, whether the claim is new or renews an earlier one.
     """
-    described = hardware(run)
+    described, changed = hardware(run), changes(run, machine)
     memory, free, holds = run.memory_gb(), _free_bytes(machine.files) if machine.files else None, model_memory_bytes(run)
     return {"batch": most_batches(run), "slots": MOST_AT_ONCE, "model_fetch": machine.model_fetch, "ready": bool(machine.model_fetch and ready),
             "builtin_identity": True, "split_models": True, "builtin_models": {name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]}
                                for name, model in sorted(run.MODELS.items())},
             **({} if free is None else {"free_disk_bytes": free}), **({} if memory is None else {"memory_bytes": round(memory * 2**30)}),
-            **({} if holds is None else {"model_memory_bytes": holds}), **({"machine": described} if described else {})}
+            **({} if holds is None else {"model_memory_bytes": holds}), **({"machine": described} if described else {}), **({"settings": changed} if changed else {})}
 
 
 def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine: Machine = Machine(), ready: bool = False) -> Dict[str, Any]:
@@ -469,6 +583,8 @@ def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, ch
              "--unattended", "--output", str(folder / "index"), "--files", str(files_folder(folder.parent, machine))]
     for option in ("batch", "slots"):
         words += ["--" + option, str(job[option])] if option in job else []
+    for name, value in job.get("settings", {}).items():  # one number for all becomes the limit of each benchmark that is asked
+        words += ["--thinking", value] if name == "thinking" else [word for component in _components(job, index_run()) for word in ("--reply-limit", "%s=%d" % (component, value))]
     # A job names its index. The line does too where that index goes on from another one: there a tier's word alone can be refused as unclear.
     words += ["--index", index_run().INDEX] if index_run().DEFINITION.get("succeeds") else []
     return words + (["--cards", chosen_cards] if chosen_cards else []), model
@@ -1100,6 +1216,10 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
         known = [_KNOWN[0], *(one for name in names for one in (("could not fetch %s:" % name, "the model file could not be fetched"),
                                                                 ("%s is not the pinned file" % name, "the fetched model file is not the one its sha256 names"))),
                  *([("It was left as it is; move it away", "other files have the names that the parts of the model need")] if manifest else [])]
+    if "settings" in job:
+        _setting_here(job, index, setup["model"].get("sha256"))
+        if record.is_file() and not _as_asked(job, index, lane._load(record)["setup"], folder / "index"):
+            raise lane.HarnessError("the folder of this job holds a run with another setup")
     words, model = arguments(job, setup, folder, cards(), machine)
     write_json_atomic(str(folder / "index-model.json"), model)
     asked = _attempts(folder / "index" / "runs")
@@ -1148,4 +1268,6 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
     if not any(row.get("answered") for row in rows):
         why = next((str(row["problem"]) for row in rows if row.get("problem")), "its report gives no reason")
         raise lane.HarnessError("%s: %s" % (_fixed(why, "the capability index run could not ask a single question"), why))
+    if "settings" in job and not _as_asked(job, index, report.get("setup") or {}, folder / "index", rows):
+        raise lane.HarnessError(NOT_AS_ASKED)
     return without_local_folders(report, local_folders(folder, setup, machine), (Path.home().name, os.environ.get("USER"), os.environ.get("LOGNAME"), socket.gethostname()))
