@@ -7,6 +7,8 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **`infergrade unpair --print-path` only prints where the pairing is saved.** Before, it also removed the pairing.
+
 - **An index run weighs the time of one reply when it chooses how many questions to ask at once.** On a Mac it passes over numbers at which a reply of the full limit would probably not end within a request's
   time. That is an estimate from a short speed measurement, and a long reply can still run out of time. A measurement that fails is made once more, then the completed rounds decide, or it is one at a time: never the most that memory holds. `plan` warns about a `--slots` number that
   does not fit in memory, or that by the kept speeds may be too high for the time of one reply. On NVIDIA cards the number is chosen as before, and the report says that time was not checked.

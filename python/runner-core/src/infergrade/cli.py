@@ -368,7 +368,7 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     pair_parser.add_argument("--start", action="store_true", help="Start listening immediately after pairing.")
 
     unpair_parser = subparsers.add_parser("unpair", help="Remove the saved local runner pairing profile.")
-    unpair_parser.add_argument("--print-path", action="store_true")
+    unpair_parser.add_argument("--print-path", action="store_true", help="Only print where the pairing is saved; remove nothing.")
     unpair_parser.add_argument("--json", action="store_true", help="Print the complete machine-readable result.")
 
     init_config_parser = subparsers.add_parser(
@@ -1328,7 +1328,7 @@ def _main(argv: Optional[list] = None) -> int:
 
     if args.command == "unpair":
         profile_path = runner_profile_path()
-        removed = clear_runner_profile()
+        removed = False if args.print_path else clear_runner_profile()
         if args.json or args.print_path:
             print(json.dumps({"removed": removed, "profile_path": profile_path}, indent=2, sort_keys=True))
         else:
