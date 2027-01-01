@@ -271,8 +271,10 @@ Meaning:
 - explicit backend runtime overrides.
 - an uploaded result holds only options and values that are known to be harmless. Keys, folders, files and addresses are replaced by `[redacted]`. The result on disk keeps them.
 - `publish-run-config` refuses options that hold any of these, and sends nothing.
-- it also refuses a folder for the artifact cache and the path of a llama.cpp program, in `runtime` or as an option.
-- a model or a model file may be named by a repository, an `https://` or `hf://` address, or a plain file name. A path, also a relative one or a `file://` address, is refused.
+- it also refuses a folder for the artifact cache and the path of a llama.cpp program, in `runtime` or as an option, and an output folder in `run.output_dir` of a request passed to it in Python. The command leaves the output folder out of the config.
+- a model or a model file may be named by a repository, an `https://`, `http://` or `hf://` address, or a plain file name. A path, also a relative one or a `file://` address, is refused.
+- `owner/name` as the model is read as a repository. A folder with one parent looks the same and is not recognized. The model file may repeat the model's own `owner/name`; any other `folder/name` there is refused.
+- these checks go by the form of a value. They do not look up an address, and cannot tell that a host, a path, a name or a note is private. Others can read a published config: put only what you would share in it.
 
 If omitted:
 

@@ -12,6 +12,7 @@ incremental changes only — see the git history.
 
 - **`publish-run-config` refuses private values in `--backend-flags`.** A key, a folder, a file, an address or a name in an option was sent to the Hub with the config. Now nothing is sent, and the message names the options without their values.
   It also refuses `--artifact-cache-dir` and the `--llama-cpp-*-path` options, which name folders of this machine. Give those to `infergrade run`.
+  A request passed to `publish_run_config` in Python is refused if it names an output folder.
   A model, a model file or a file name that holds a folder of this machine is refused too. Repositories, public addresses and plain file names are published as before.
 
 - **An index run weighs the time of one reply when it chooses how many questions to ask at once.** On a Mac it passes over numbers at which a reply of the full limit would probably not end within a request's

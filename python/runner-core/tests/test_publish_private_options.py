@@ -86,6 +86,9 @@ class PublishPrivateOptionsTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn("runtime." + name, self.refused(HARMLESS, runtime={name: place}))
         self.assertIn("binary.path", self.refused(HARMLESS, runtime={"runtime_selector": {"binary": {"path": place}}}))
+        for folder in (place, "C:\\Users\\%s\\runs" % MARK, MARK, [MARK], {"path": MARK}):
+            with self.subTest(output_dir=folder):
+                self.assertIn("run.output_dir", self.refused(HARMLESS, run={"model": "org/model", "output_dir": folder}))
         self.refused(HARMLESS, runtime=[place])
         with self.assertRaises(transport.PrivateRunConfigError):
             transport.publish_run_config("https://hub.example.com", {"overrides": [MARK]}, "n")
@@ -145,6 +148,17 @@ class PublishPrivateOptionsTests(unittest.TestCase):
                 self.publish(HARMLESS, run=run, artifacts={"quantized_weights": weights})
                 sent = self.request.call_args.kwargs["payload"]["request"]
                 self.assertEqual((sent["run"], sent["artifacts"]["quantized_weights"]), (run, weights))
+
+    def test_the_command_leaves_its_own_output_folder_out(self):
+        self.command(HARMLESS, "--output", "/srv/%s/runs" % MARK)
+        self.request.assert_called_once()
+        self.assertNotIn(MARK, json.dumps(self.request.call_args.kwargs["payload"]))
+
+    def test_a_request_without_an_output_folder_is_sent(self):
+        for run in ({"model": "org/model"}, {"model": "org/model", "output_dir": None}, {"model": "org/model", "output_dir": ""}):
+            with self.subTest(run=run):
+                self.publish(HARMLESS, run=run)
+                self.assertEqual(self.request.call_args.kwargs["payload"]["request"]["run"], run)
 
     def test_an_image_and_a_runtime_without_a_path_are_sent(self):
         runtime = {"backend_image": "ubuntu:latest", "artifact_cache_dir": None, "runtime_selector": {"accelerator": "metal"}}

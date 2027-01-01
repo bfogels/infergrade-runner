@@ -660,14 +660,16 @@ def _require_shareable_request(request_payload: Dict[str, Any]) -> None:
             raise PrivateRunConfigError("The run config was not sent. Its `%s` is not a set of named fields." % name)
     selector = (runtime or {}).get("runtime_selector")
     binary = selector.get("binary") if isinstance(selector, dict) else None
-    named = [name for name in ("artifact_cache_dir", *HUB_FORBIDDEN_RUNTIME_FIELDS) if (runtime or {}).get(name)]
+    named = ["runtime." + name for name in ("artifact_cache_dir", *HUB_FORBIDDEN_RUNTIME_FIELDS) if (runtime or {}).get(name)]
     if isinstance(binary, dict) and binary.get("path"):
-        named.append("runtime_selector.binary.path")
+        named.append("runtime.runtime_selector.binary.path")
+    if (run or {}).get("output_dir"):
+        named.append("run.output_dir")
     if named:
         raise PrivateRunConfigError(
             "The run config was not sent. It names a folder or a program of this machine in %s, and a published config would "
             "pass that on. Leave it out of the config. If a run needs it, give it to `infergrade run` on the machine that runs "
-            "it." % ", ".join("runtime." + name for name in named)
+            "it." % ", ".join(named)
         )
     files = _model_files_of_this_machine(request_payload)
     if files:
