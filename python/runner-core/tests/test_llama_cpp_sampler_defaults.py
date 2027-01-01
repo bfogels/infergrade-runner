@@ -256,6 +256,15 @@ class ARun(Ran):
         self.holds({}, twice=True)
         self.refused_here(self.job, "the model file's own header cannot be read", fetched=True)
 
+    def test_a_header_that_does_not_read_to_its_end_stops_before_the_first_question(self):
+        """What such a file names is not known, so it is not known to name nothing. Cut in the header's own fields, in its first bytes and at its last one, and with a name twice."""
+        for name, sampling in (("one that names nothing", {}), ("one that names some", HEADER)):
+            whole = a_gguf(sampling)
+            for content in (whole[:len(whole) // 2], whole[:20], whole[:-len(b"weights" * 10) - 1], a_gguf({"general.sampling.temp": 0.8}, twice=True)):
+                with self.subTest(name, bytes=len(content)):
+                    self.model.write_bytes(content)
+                    self.refused_here(self.job_for(), "the model file's own header cannot be read", fetched=True)
+
     def test_a_valid_header_without_a_temperature_names_no_usable_settings_and_changes_none(self):
         """Rule v1 takes no sampler from it, so the file is asked with all seven of the record. What the header names is in no request and in no record."""
         for header in ({"general.sampling.top_k": 7}, {"general.sampling.top_k": 7, "general.sampling.top_p": 0.5, "general.sampling.min_p": 0.125, "general.sampling.penalty_repeat": 1.5}):
