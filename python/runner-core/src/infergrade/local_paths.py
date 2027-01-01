@@ -181,7 +181,8 @@ def folders_of(request: Any) -> dict:
                 while above != os.path.dirname(above):
                     known.setdefault(above, (WITHHELD, above.startswith(own + os.sep)))
                     above = os.path.dirname(above)
-    return known
+    # Python writes a path in an error as `repr` does: with each backslash doubled, and a tab or another such sign as `\t`.
+    return {**{repr(path)[1:-1]: sent for path, sent in known.items()}, **known}
 
 
 def report_without_local_folders(value: Any, known: Optional[dict] = None) -> Any:

@@ -1,6 +1,7 @@
 import own_folders  # noqa: F401  first, see there
 
 import json
+import ntpath
 import os
 import tempfile
 import unittest
@@ -72,8 +73,8 @@ class ReportedJobTests(unittest.TestCase):
         self.assertEqual(failure["details"]["failed_check"]["details"],
                          {"path": "withheld", "error": "[Errno 13] Permission denied: 'withheld/x'"})
 
-    def checked(self, check, uri="hf://org/model/Tiny.gguf", above="", **environment):
-        """Run one job that the real readiness `check` stops, with its results under `Zeta Team`. Returns the failed check as sent."""
+    def checked(self, check, uri="hf://org/model/Tiny.gguf", above="", team="Zeta Team", **environment):
+        """Run one job that the real readiness `check` stops, with its results under the folder `team`. Returns the failed check as sent."""
         sent, config = [], {"run_config_id": "cfg", "request": {
             "run": {"model": "org/model", "backend": "llama.cpp", "execution_mode": "local_native"},
             "artifacts": {"quantized_weights": {"uri": uri}}}}
@@ -83,7 +84,7 @@ class ReportedJobTests(unittest.TestCase):
             return 200, config if path.startswith("/run-configs/") else {"runner": {"runner_id": "w"}, "run": {"worker_id": "w"}}
 
         with tempfile.TemporaryDirectory() as root:
-            team = os.path.join(root, "Zeta Team")
+            team = os.path.join(root, team)
             if not environment:
                 open(team, "w").close()  # a file where the folder should be
             with mock.patch.dict(os.environ, {"INFERGRADE_RUNNER_OUTPUT_ROOT": os.path.join(team, above), **environment}), \
@@ -102,6 +103,25 @@ class ReportedJobTests(unittest.TestCase):
                 code, details = self.checked(doctor._output_dir_check, above=above)
                 self.assertEqual((code, details["path"]), ("insufficient_disk", "withheld"))
                 self.assertRegex(details["error"], r"^\[\w+ \d+\] [\w ]+: '(withheld|deeper)'$")
+
+    @unittest.skipIf(os.name == "nt", "a tab cannot be in a name there")
+    def test_a_folder_that_python_spells_with_a_backslash_is_not_named(self):
+        for above in ("", "deeper/runs"):  # the folder that cannot be made is the checked one, or one above it
+            with self.subTest(above=above):
+                code, details = self.checked(doctor._output_dir_check, above=above, team="Top\tZeta Team")
+                self.assertEqual((code, details["path"]), ("insufficient_disk", "withheld"))
+                self.assertRegex(details["error"], r"^\[\w+ \d+\] [\w ]+: '(withheld|deeper)'$")
+
+    def test_a_windows_folder_in_an_error_of_python_is_not_named(self):
+        for field in ("output_dir", "quant_artifact_cache_dir"):
+            request = RunRequest(model="org/Tiny", backend="llama.cpp", tier="canary", **{field: r"C:\Users\Ann\Zeta Team\runs"})
+            with mock.patch("infergrade.local_paths.os.path", ntpath):
+                known = folders_of(request)
+            for folder in (r"C:\Users\Ann\Zeta Team\runs", r"C:\Users\Ann\Zeta Team"):
+                with self.subTest(field=field, folder=folder):
+                    error = str(FileExistsError(17, "File exists", folder))
+                    self.assertIn(r"\\Zeta Team", error)  # doubled, as Python writes it
+                    self.assertEqual(report_without_local_folders(error, known), "[Errno 17] File exists: 'withheld'")
 
     def test_a_local_file_that_looks_like_a_repository_is_named_without_its_folder(self):
         for uri, name in (("ZetaTeam/Tiny", "Tiny"), ("ZetaTeam/Tiny.gguf.part", "Tiny.gguf.part"), ("ZetaTeam/Tiny.gguf", "Tiny.gguf")):
