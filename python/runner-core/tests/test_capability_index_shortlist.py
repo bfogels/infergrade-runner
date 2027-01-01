@@ -37,7 +37,13 @@ SHORTLIST = {
     "medgemma-2-e4b": (5648984352, "dd1faa93f7ad4c163101340870d38a33d16d1006701290d96fc515fe5341da6f", [], batches.ON),
     "apriel-agent-26b-a4b": (17724680544, "39ea0522e219a87daec8baaa0bc93fdf0ea85ec087449459cb6cde83747e0984", [], batches.ON),
     "s5-nano": (2783446688, "c7040c0770c427d06eb22643e41f061a1bc30e267f07dbcad5a9861b4564003b", [], batches.ON),
+    # Listed on 1 January 2027: second files of three models above.
+    "nanbeige4.3-3b-q8_0": (4434786912, "ce7e36fe9782fbe45d960d3dcca0fce46026b7cffdc7c209ddb8b10b75aad097", [], batches.ON),
+    "cascade-3-30b-a3b-q8_0": (33585503488, "82900b52e767786fe6511b198df0c92202a45fbec642801479dcbc16b4f69537", [], batches.ON),
+    "nemochonk-nano-95b-a7b-ud-iq2_xxs": (26760020512, "72a642e0b534291b6af359d08813d31d674d33cd0c5312ee035c0dc081b55839", ["low", "high", "max"], "max"),
 }
+# Each of those, with the files of its model that were listed before it.
+SECOND = {"nanbeige4.3-3b-q8_0": ("nanbeige4.3-3b",), "cascade-3-30b-a3b-q8_0": ("cascade-3-30b-a3b", "cascade-3-30b-a3b-q4_0"), "nemochonk-nano-95b-a7b-ud-iq2_xxs": ("nemochonk-nano-95b-a7b-ud-q2_k_xl",)}
 
 
 class Shortlist(unittest.TestCase):
@@ -80,7 +86,8 @@ class Shortlist(unittest.TestCase):
         self.assertIn("its levels not declared", index.level_words(index.asked_to_think(index.load_model("flint-1.1"), None)["thinking"]["level"]))
 
     # What the templates of these make of thinking off: the level whose prompt it is. The other templates render another prompt than any level.
-    NO_OFF = {"minico-m2.1-1.7b": "low", "llm-jp-4.2-8b-thinking": "medium", "muse-glimmer-1.5-30b": "xhigh", "muse-glimmer-1.5-30b-q3_k_m": "xhigh", "nemochonk-nano-95b-a7b-ud-q2_k_xl": "high"}
+    NO_OFF = {"minico-m2.1-1.7b": "low", "llm-jp-4.2-8b-thinking": "medium", "muse-glimmer-1.5-30b": "xhigh", "muse-glimmer-1.5-30b-q3_k_m": "xhigh", "nemochonk-nano-95b-a7b-ud-q2_k_xl": "high",
+              "nemochonk-nano-95b-a7b-ud-iq2_xxs": "high"}
     ONE_PROMPT = ("flint-1.1", "flint-1.1-ud-q3_k_xl")
 
     def test_a_model_without_an_off_is_refused_before_anything_is_prepared(self):
@@ -208,6 +215,29 @@ class Shortlist(unittest.TestCase):
             with self.subTest(other):
                 self.assertEqual({key for key in index.MODELS[one] if index.MODELS[one][key] != index.MODELS[other][key]}, {"label", "file", "bytes", "sha256", "url"})
                 self.assertEqual(*(index.MODELS[name]["url"].rpartition("/")[0] for name in (one, other)))  # of one revision of one repository
+
+    def test_the_25_entries_from_before_the_second_files_are_what_they_were(self):
+        before = {name: one for name, one in index.MODELS.items() if name not in SECOND}
+        self.assertEqual(len(before), 25)
+        self.assertEqual(hashlib.sha256(json.dumps(before, sort_keys=True, separators=(",", ":")).encode()).hexdigest(), "f97b64484ef616825a71d8497db3e463aab1d38530b22576e9122d9e10e372bf")
+        self.assertEqual(set(index.MODELS) - set(before), set(SECOND))
+
+    def test_a_second_file_is_asked_as_the_file_of_its_model_that_was_listed_before_it(self):
+        for name, siblings in SECOND.items():
+            for sibling in siblings:
+                with self.subTest(name, sibling=sibling):
+                    one, other = index.load_model(name), index.load_model(sibling)
+                    self.assertEqual({key for key in {*one, *other} if one.get(key) != other.get(key)}, {"label", "file", "bytes", "sha256", "url"})
+                    self.assertEqual(one["url"].rpartition("/")[0], other["url"].rpartition("/")[0])  # of one revision of one repository
+                    self.assertEqual(index.asked_to_think(one, None), {**index.asked_to_think(other, None), **{key: value for key, value in index.asked_to_think(one, None).items() if key in ("label", "file", "bytes", "sha256", "url")}})
+                    self.assertEqual(*(lane.sampler({"protocol": index.PROTOCOL, "sampler": model["sampler"]}) for model in (one, other)))
+
+    def test_the_second_nemochonk_is_asked_at_max_and_not_at_its_templates_default(self):
+        """The header of the file has its card's sampler, and its template asks at high where nobody names a level. The entry names max, as the one of the file listed before it."""
+        model = index.load_model("nemochonk-nano-95b-a7b-ud-iq2_xxs")
+        self.assertEqual(model["sampler"]["settings"], {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005})
+        thinking = index.asked_to_think(model, None)["thinking"]
+        self.assertEqual((thinking["level"], thinking["server"], model["reasoning"]["no_off"]), ("max", ["--reasoning-effort", "max"], "high"))
 
     def test_the_definition_is_the_frozen_one_and_knows_nothing_of_the_list(self):
         self.assertEqual(definition.load()["sha256"], "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5")

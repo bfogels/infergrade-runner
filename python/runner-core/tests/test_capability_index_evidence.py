@@ -414,6 +414,23 @@ class WhatARunRecords(v01.Runs):
                 run(level, "--thinking", level)
                 self.assertEqual(self.given(level), {"thinking": level})
 
+    def test_a_report_of_a_second_file_says_what_one_of_the_first_says(self):
+        run, _ = self.begin()
+        own = ("label", "file", "sha256", "size_bytes", "source")
+        for name, sibling in (("nanbeige4.3-3b-q8_0", "nanbeige4.3-3b"), ("cascade-3-30b-a3b-q8_0", "cascade-3-30b-a3b"), ("nemochonk-nano-95b-a7b-ud-iq2_xxs", "nemochonk-nano-95b-a7b-ud-q2_k_xl")):
+            said = []
+            for one in (sibling, name):
+                listed = index.MODELS[one]
+                with mock.patch.object(index, "model_file", lambda model, *_: (str(self.root / "model.gguf"), listed["sha256"])), mock.patch.object(index, "_load_model", lambda *_: dict(listed)):  # noqa: B023
+                    run("plain-" + one)
+                    run("low-" + one, "--thinking", "low" if listed["reasoning"]["levels"] else "off")
+                setup = self.found("plain-" + one)["setup"]
+                self.assertEqual((setup["model"]["sha256"], setup["overrides"]), (listed["sha256"], []), one)  # nothing by hand, so nothing that would make it another run than the index asks for
+                said.append(({key: value for key, value in setup["model"].items() if key not in own}, setup["reasoning"], setup["overrides"], self.given("low-" + one)))
+            with self.subTest(name):
+                self.assertEqual(*said)
+                self.assertEqual(said[1][1]["level"], index.MODELS[sibling]["reasoning"]["levels"][-1] if index.MODELS[sibling]["reasoning"]["levels"] else "on")
+
     def test_everything_that_can_change_an_answer_is_named_with_its_value(self):
         run, _ = self.begin()
         sampler = {"settings": {"temperature": 0.6, "top_p": 0.95}, "source": stable.made.CandidateFiveRunTests.SOURCE}
