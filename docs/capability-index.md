@@ -83,11 +83,19 @@ describe` prints it. A published definition is never edited. A change is a new f
 definition and that file's digest.
 
 **Every version is kept in** `runtime/capability_index/index_history.json`: 0.1, the original benchmarks, which can still be
-run, then 0.2. Scores of the two are not comparable. The candidates and drafts on the way to 0.2 are listed there as development versions. A new definition needs an entry in it.
+run, then 0.2, and 0.2.1 beside it. Scores of 0.1 and 0.2 are not comparable. The candidates and drafts on the way to 0.2 are listed there as development versions. A new definition needs an entry in it.
 
 **Runs of an earlier definition** keep their own index and are never pooled with new ones. `migrate <run>` says what differs. v0.2 is the index.
 The last definition before it can still be asked by hand, with `--index capability-index-v1.0-candidate.16 --tier quick`, and is no
 longer taken as a Hub job.
+
+**v0.2.1 is for model files whose makers publish no settings.** It asks the questions of v0.2 and differs from it in one rule:
+the model is asked with the sampler that the file's own header names (`general.sampling.*`), and what the header does not
+name is switched off. Only a Hub job asks it, because the Hub reads the makers' pages to find out which files those are. Runner
+refuses a file that it lists, and one whose header does not name exactly the settings that the job quotes. The report says under
+`settings_rule` where each setting is from, with the mark `file_settings`. Such a run is never a reference run, and is never
+pooled or compared with a run of v0.2. The rule also names the server's own defaults for a file whose header says nothing. No
+file is asked that way yet: the defaults of the pinned builds are not on record.
 
 ## How a model is asked
 

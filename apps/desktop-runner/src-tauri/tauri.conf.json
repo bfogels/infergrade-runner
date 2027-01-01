@@ -46,6 +46,7 @@
       "../../../runtime/public_harness/aiperf-0.15.0.lock.txt": "runtime/public_harness/aiperf-0.15.0.lock.txt",
       "../../../runtime/public_harness/evalscope-1.16.0.lock.txt": "runtime/public_harness/evalscope-1.16.0.lock.txt",
       "../../../runtime/capability_index/capability-index-v0.2.json": "runtime/capability_index/capability-index-v0.2.json",
+      "../../../runtime/capability_index/capability-index-v0.2.1.json": "runtime/capability_index/capability-index-v0.2.1.json",
       "../../../runtime/capability_index/capability-index-v1.0-candidate.6.json": "runtime/capability_index/capability-index-v1.0-candidate.6.json",
       "../../../runtime/capability_index/capability-index-v1.0-candidate.7.json": "runtime/capability_index/capability-index-v1.0-candidate.7.json",
       "../../../runtime/capability_index/capability-index-v1.0-candidate.8.json": "runtime/capability_index/capability-index-v1.0-candidate.8.json",

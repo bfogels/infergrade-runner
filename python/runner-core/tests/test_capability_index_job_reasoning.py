@@ -109,7 +109,7 @@ class Reasoning(worker.RealRunHere):
     def test_a_claim_says_that_it_takes_the_instruction_and_in_which_words(self):
         said = self.offer()
         self.assertIs(said["job_reasoning"], True)  # the Hub counts an option only where it is exactly true
-        self.assertEqual(said["job_reasoning_asks"], {CURRENT: {"switch": ["on"], "levels": ["minimal", "low", "medium", "high", "xhigh", "max"]}})
+        self.assertEqual(said["job_reasoning_asks"], {name: {"switch": ["on"], "levels": ["minimal", "low", "medium", "high", "xhigh", "max"]} for name in (CURRENT, definition.V021)})
         self.assertEqual(index_job.LEVELS, settings_rule.LEVELS)
 
     def test_a_worker_that_cannot_honour_it_says_nothing_of_it(self):
@@ -119,7 +119,7 @@ class Reasoning(worker.RealRunHere):
             self.assertFalse({"job_reasoning", "job_reasoning_asks"} & set(self.offer()))
 
     def test_a_draft_that_says_nothing_of_thinking_is_not_in_the_claims_words(self):
-        self.assertEqual(list(self.offer(ANY_MODEL._replace(drafts=tuple(definition.DRAFTS)))["job_reasoning_asks"]), [CURRENT])
+        self.assertEqual(list(self.offer(ANY_MODEL._replace(drafts=tuple(definition.DRAFTS)))["job_reasoning_asks"]), [CURRENT, definition.V021])
 
     # 2. The job -------------------------------------------------------------------------------------
 
@@ -579,6 +579,7 @@ class Reasoning(worker.RealRunHere):
     def test_the_shared_rows_with_reasoning_hold(self):
         rows = OFFER["with_reasoning"]
         said = self.offer()
+        said["job_reasoning_asks"].pop(definition.V021)  # said in the same words, and no job of these rows is for it
         self.assertEqual({name: said[name] for name in rows["options"]}, rows["options"])
         self.assertEqual(rows["index_sha256"], VERSION)
         for row in rows["fits"]:

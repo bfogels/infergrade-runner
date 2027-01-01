@@ -56,7 +56,7 @@ class TheFile(unittest.TestCase):
         self.new, self.draft, self.old = (json.loads((definition.FOLDER / (name + ".json")).read_text(encoding="utf-8")) for name in (V02, DRAFT, CANDIDATE_16))
 
     def test_its_name_never_points_to_another_file(self):
-        """When this fails, somebody changed a frozen file. Put it back. A change is a new name, v0.2.1, with a file of its own."""
+        """When this fails, somebody changed a frozen file. Put it back. A change is a new name with a file of its own, as v0.2.1 is."""
         digest, name = (FILE.parent / (FILE.name + ".sha256")).read_text(encoding="utf-8").split()
         self.assertEqual((name, hashlib.sha256(FILE.read_bytes()).hexdigest()), (FILE.name, digest))
         self.assertEqual(digest, "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5")
@@ -116,7 +116,7 @@ class TheFile(unittest.TestCase):
         self.assertIn("ingle-reply question", self.new["reply_limits"]["asked_once"])
 
     def test_it_is_the_default_and_the_words_for_it_are_plain(self):
-        self.assertEqual((definition.CURRENT, index.INDEX, definition.frozen(), definition.offered()), (V02, V02, (V02,), (V02, definition.DRAFT, DRAFT, CANDIDATE_16)))
+        self.assertEqual((definition.CURRENT, index.INDEX, definition.frozen(), definition.offered()), (V02, V02, (V02, definition.V021), (V02, definition.V021, definition.DRAFT, DRAFT, CANDIDATE_16)))
         self.assertEqual((definition.index_words(definition.load()), definition.state_words(definition.load())), ("capability index v0.2", "experimental"))
         self.assertEqual(definition.index_words(definition.load(DRAFT)), "capability index")
 

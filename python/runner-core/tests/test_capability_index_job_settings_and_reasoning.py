@@ -234,7 +234,7 @@ class Both(SameMachine):
     def test_the_line_for_a_job_and_the_claim_name_both(self):
         self.assertIn(", reply limit 16384, reasoning xhigh, ", jobs.asked_for(dict(self.job, slots=4, reasoning=LEVEL, settings=SHORT)))
         said = self.offer()
-        self.assertEqual((said["job_reasoning"], list(said["job_reasoning_asks"]), list(said["settings"])), (True, [CURRENT], [CURRENT]))
+        self.assertEqual((said["job_reasoning"], list(said["job_reasoning_asks"]), list(said["settings"])), (True, [CURRENT, definition.V021], [CURRENT, definition.V021]))
 
     # The examples for both sides --------------------------------------------------------------------
 
@@ -300,6 +300,8 @@ class Both(SameMachine):
         made[customer] = {key: value for key, value in index.MODELS[customer].items() if key != "reasoning"}
         with mock.patch.object(index, "MODELS", made):
             said = self.offer()
+            for name in rows["options"]:
+                said[name].pop(definition.V021, None) if isinstance(said[name], dict) else None  # no job of these rows is for it
             self.assertEqual({name: said[name] for name in rows["options"]}, rows["options"])
             self.assertEqual((rows["index"], rows["index_sha256"]), (CURRENT, VERSION))
             options = {"builtin_models": models, **rows["options"]}

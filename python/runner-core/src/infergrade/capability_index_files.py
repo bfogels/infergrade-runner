@@ -68,8 +68,8 @@ def asked(found: Mapping[str, Any], on_request: bool, root: Optional[Path] = Non
 
 
 def needed(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
-    """Every file that a run reads, as a path below Runner's root: of the current index, and with `on_request` also of the last candidate,
-    which a person can still name.
+    """Every file that a run reads, as a path below Runner's root: of the current index, and with `on_request` also of the one beside it, which a job can name, and of the
+    last candidate, which a person can still name.
 
     With `on_request` False, only what the current index's tiers ask, which a copy of Runner must have to offer the index as a job. A file that
     cannot be read ends its part of the list: a definition that is not there names no panels, and it is in the list itself.
@@ -80,7 +80,7 @@ def needed(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
     if found is None or pins is None:
         return files + [STYLE]
     files.append(STYLE)
-    beside = [definition.LAST_CANDIDATE] if on_request and definition.LAST_CANDIDATE != definition.CURRENT else []
+    beside = [name for name in (*definition.frozen(), definition.LAST_CANDIDATE) if name != definition.CURRENT] if on_request else []
     files += [of(name) for name in beside]
     for one in (found, *filter(None, (_read(root, of(name)) for name in beside))):
         _add(files, one, pins, on_request, root)

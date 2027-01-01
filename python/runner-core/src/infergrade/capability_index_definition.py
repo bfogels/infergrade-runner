@@ -35,6 +35,9 @@ the ids of the candidates, which are stored and sent, and each has a `name`, whi
 capability-index-v0.2 is the current index, made from the second draft. Its state is `released`: its name never points to another file, and any
 worker offers it. A file can say since: a `name` of the index for people; and one limit alone in a tier's `limits`. Then every question is asked
 once (`asks_once`), and nothing about how it is asked is left to the machine. And `reasoning`: at which level of its thinking a model is asked.
+
+capability-index-v0.2.1 stands beside v0.2 and does not follow it. It is v0.2 with one rule more (`settings_without_a_maker`): with which settings a model file is asked whose
+maker publishes none. It is released too, is never the one that is asked by itself, and no run of it is taken together with one of v0.2, or set against one.
 """
 
 from __future__ import annotations
@@ -52,6 +55,7 @@ from .public_harness_documents import MAX_CONCURRENCY
 ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place
 FOLDER = ROOT / "runtime/capability_index"
 V02 = "capability-index-v0.2"
+V021 = "capability-index-v0.2.1"  # v0.2 for model files without their maker's settings. It stands beside v0.2, and only a job names it
 CURRENT = V02
 LAST_CANDIDATE = "capability-index-v1.0-candidate.16"  # what a run folder that names no index was asked under, or an earlier candidate: they name their tiers alike
 DRAFT = "capability-index-v0.1"  # asked only by name, with --index: nothing uses it by itself
@@ -61,6 +65,8 @@ RELEASED = "released"  # a state: the file is frozen, and a worker offers it wit
 # The values of a tier's `sampling_on_card`: for every model, or only for one with a plain sampler. A wish, never a condition of the run.
 WHERE_IT_WORKS, WHERE_PLAIN = "where_it_works", "where_the_sampler_is_plain"
 SCHEMA = "infergrade.capability_index_definition.experimental_v1"
+WITHOUT_A_MAKER = "settings_without_a_maker"  # the rule that v0.2.1 has and no other definition
+_STEPS = {"S3": ("file_header", "file_settings"), "S4": ("default", "default_settings")}  # the steps of settings rule v1 that it is for, each with the rule's own name for it and for its mark
 ROLES = ("counted", "diagnostic")  # a diagnostic is asked and shown, and never part of the number
 EXTENSION = "extension"  # a third role: asked only on request, reported as its own number beside the index, and in no category's score
 _NAMES = {"reply_limit_tokens": "reply", "context_tokens": "context", "reply_limit_escalates_to": "reply_ceiling", "counted_from_questions": "counted_from",
@@ -205,6 +211,11 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
             return "the extra %s has to run on request, and to say what it answers and how long it was seen to take" % one.get("component")
     if "reasoning" in definition and (definition["reasoning"].get("asked_at") != "highest" or not all(definition["reasoning"].get(key) for key in ("what", "set_by", "off", "cut_off"))):
         return "reasoning says that a model is asked at its highest level, what that is, how it is set, what thinking off is and what becomes of replies that are cut off"
+    if WITHOUT_A_MAKER in definition:
+        said, before = definition[WITHOUT_A_MAKER], definition.get("based_on") or {}
+        if said.get("rule") != "v1" or {step: (one.get("outcome"), one.get("mark")) for step, one in (said.get("steps") or {}).items()} != _STEPS or not all(
+                said.get(key) for key in ("what", "sent", "recorded", "never_a_reference")) or not before.get("index") or not re.fullmatch(r"[0-9a-f]{64}", str(before.get("sha256"))):
+            return "%s is for the steps S3 and S4 of settings rule v1, each with its name and its mark, and based_on has to name the definition that it is beside, with its digest" % WITHOUT_A_MAKER
     flags = [one.get("flag") for one in definition["on_request"].values()]
     for name, one in definition["on_request"].items():
         shape = r"--[a-z]+(-[a-z]+)*" if "panel" in one else r"--[a-z]+(-[a-z]+)* [A-Z]+" if "panels" in one else None  # a switch, or an option that takes the choice
@@ -248,15 +259,25 @@ def tier_name(definition: Mapping[str, Any], tier: str) -> str:
     return (definition["tiers"].get(tier) or {}).get("name") or tier
 
 
+def without_a_maker(definition: Mapping[str, Any]) -> bool:
+    """Whether this index is the one for model files whose makers publish no settings. A run of it is no measurement of any other index, and never a reference."""
+    return WITHOUT_A_MAKER in definition
+
+
+def _beside() -> Tuple[str, ...]:
+    return (V021,) if CURRENT == V02 else ()
+
+
 def offered() -> Tuple[str, ...]:
-    """The indexes that `--index` takes: the current one, the drafts, and the last candidate, also once it is no longer the current one."""
-    return tuple(dict.fromkeys((CURRENT, *DRAFTS, LAST_CANDIDATE)))
+    """The indexes that `--index` takes: the current one and the one beside it, the drafts, and the last candidate, also once it is no longer the current one.
+    The one beside it is there for its job's run and to read one: a person who asks it by hand is told why not."""
+    return tuple(dict.fromkeys((CURRENT, *_beside(), *DRAFTS, LAST_CANDIDATE)))
 
 
 def frozen() -> Tuple[str, ...]:
-    """The released indexes, which every worker offers to the Hub: their files never change. A draft is offered only where it was named, and a
-    candidate never. A person can still ask one by hand, see `offered`."""
-    return (CURRENT,)
+    """The released indexes, which a worker offers to the Hub: their files never change. The one beside the current is offered only by a worker that fetches what a job names
+    (`capability_index_job.runnable`). A draft is offered only where it was named, and a candidate never. A person can still ask one by hand, see `offered`."""
+    return (CURRENT, *_beside())
 
 
 def questions(definition: Mapping[str, Any], tier: str) -> int:
@@ -439,6 +460,9 @@ def described(definition: Mapping[str, Any]) -> str:
         lines.append("")
     if definition.get("reasoning"):
         lines += ["Reasoning: " + definition["reasoning"]["what"], *("  " + definition["reasoning"][key] for key in ("set_by", "off", "cut_off")), ""]
+    if without_a_maker(definition):
+        said = definition[WITHOUT_A_MAKER]
+        lines += ["Settings: " + said["what"], *("  %s: %s" % (step, one["what"]) for step, one in said["steps"].items()), *("  " + said[key] for key in ("sent", "recorded", "never_a_reference")), ""]
     customer = definition.get("customer")
     if customer:
         needs = ", ".join(one["name"] for one in definition["components"].values() if one.get("needs_customer"))

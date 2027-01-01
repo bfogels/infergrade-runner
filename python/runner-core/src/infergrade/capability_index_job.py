@@ -17,6 +17,9 @@ or one GGUF file on Hugging Face at a fixed revision with its SHA-256, or all th
 declares, with the page that says so. It changes no setting of the index, and a job without it is asked as before. A job can have both: then `reasoning` is the
 reference that `settings` changes.
 
+A job for the index beside the current one (capability-index-v0.2.1) is of a model file whose maker publishes no settings. It has no field of its own: it names the file by its link and
+quotes the sampler from that very file's header, which the run holds to the header of the file that it fetched (`capability_index_file_settings`).
+
 It also says what a worker can run, for the Hub: `offer` names the indexes with their tiers, the setups that allow
 the index, the format of the report and the options a job may use here, so that the Hub does not hand out a job that
 would fail here.
@@ -43,7 +46,7 @@ import sys
 import urllib.parse
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_evidence as evidence, capability_index_files as files, cleanup_hold, cuda_device_policy, llama_cpp_builds, metal_memory, pinned_files, public_harness as lane, split_model
+from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_evidence as evidence, capability_index_file_settings as file_settings, capability_index_files as files, cleanup_hold, cuda_device_policy, llama_cpp_builds, metal_memory, pinned_files, public_harness as lane, split_model
 from .atomic_json import write_json_atomic
 from .kept_folder import Gone, KeptFolder
 from .paths import runner_root
@@ -86,6 +89,7 @@ _ONE_OF_SEVERAL = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.ASCII)
 _KNOWN = (("an incomplete copy was left", "a fetched file could not be copied to its place on this machine's disk"),
           ("need Python", "the benchmark tools need a newer Python than this machine has"),
           ("cannot make an environment", "the Python on this machine cannot make an environment for the benchmark tools"),
+          *((one, one) for one in (file_settings.NO_HEADER, file_settings.NO_SETTINGS, file_settings.NOT_USABLE, file_settings.ANOTHER)),
           ("is not the one its sha256 names", "the model file is not the one the setup names"),
           ("there is no model file", "the model file of the setup is not there"),
           ("the server exited while loading the model", "the server exited while loading the model"),
@@ -219,6 +223,20 @@ def reasoning_problem(job: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def without_a_maker_problem(job: Mapping[str, Any]) -> Optional[str]:
+    """Why a job for the index of files without their maker's settings is refused, or None. Nothing is asked of a job for another index. That Runner does not list the file is asked when the
+    job is run (`_run_here`), and that the file's header names these settings once it was fetched."""
+    if not definition.without_a_maker(_definition(job["index"])):
+        return None
+    if "index_sha256" not in job:
+        return "a job for %s must name its version by index_sha256" % job["index"]
+    if file_settings.link_of(job.get("model") or {}) is None:
+        return "a job for %s must name its model file by its link, and no setup and no built-in model" % job["index"]
+    if not file_settings.cited_from_itself(job["model"], job["sampler"]):
+        return "a job for %s quotes its sampler from the header of its own model file, so sampler.source must be that file at the same commit" % job["index"]
+    return None
+
+
 def job_problem(job: Mapping[str, Any]) -> Optional[str]:
     """Why a capability-index job of the right shape is refused, or None. The Hub's rule, with this Runner's definitions."""
     if ("setup" in job) == ("model" in job):
@@ -231,7 +249,8 @@ def job_problem(job: Mapping[str, Any]) -> Optional[str]:
         return _batch_words(_definition(job["index"]))
     if "index_sha256" in job and not _SHA.fullmatch(job["index_sha256"]):
         return "index_sha256 must be the 64 hexadecimal digits of the definition file's SHA-256"
-    return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None) or (reasoning_problem(job) if "reasoning" in job else None) or (settings_problem(job, _definition(job["index"])) if "settings" in job else None)
+    return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None) or (reasoning_problem(job) if "reasoning" in job else None) or (settings_problem(job, _definition(job["index"])) if "settings" in job else None) \
+        or without_a_maker_problem(job)
 
 
 # One changed setting ------------------------------------------------------------------------------
@@ -290,7 +309,7 @@ def thinks_without(run: Any) -> List[str]:
             return bool((model.get("reasoning") or {}).get("switch")) and run.asked_to_think(model, batches.OFF)["thinking"]["level"] == batches.OFF
         except run.IndexError_:
             return False
-    return sorted({model["sha256"] for model in run.MODELS.values() if can(model)}) if run.DEFINITION.get("reasoning") else []
+    return sorted({model["sha256"] for model in run.MODELS.values() if can(model)}) if run.DEFINITION.get("reasoning") and not definition.without_a_maker(run.DEFINITION) else []
 
 
 def changes(run: Any, machine: Machine) -> Dict[str, Dict[str, Any]]:
@@ -448,7 +467,7 @@ def _as_asked(job: Mapping[str, Any], run: Any, model: Mapping[str, Any], setup:
         return False
 
 
-_SAVED = ("tier", "batch", "round", "panels", "left_out", "protocol", "definition", "seed", "hours", "slots", "slots_given", "at_once", "reply_limits", "reply_ceilings", "reasoning", "overrides", "model")
+_SAVED = ("tier", "batch", "round", "panels", "left_out", "protocol", "definition", "seed", "hours", "slots", "slots_given", "at_once", "reply_limits", "reply_ceilings", "reasoning", "overrides", "model", file_settings.FIELD)
 
 
 def _reasoned_as_asked(job: Mapping[str, Any], run: Any, model: Mapping[str, Any], setup: Mapping[str, Any], folder: Path) -> bool:
@@ -520,10 +539,11 @@ def offer_problem(setups: Mapping[str, Mapping[str, Any]], machine: Machine = Ma
     return not_carried() or llama_cpp_builds.lacks() or (None if machine.model_fetch or any(SETUP_KEY in setup for setup in setups.values()) else NOT_ALLOWED)
 
 
-def runnable() -> Dict[str, Dict[str, Any]]:
+def runnable(machine: Machine = Machine()) -> Dict[str, Dict[str, Any]]:
     """The indexes a job can name here without being a draft, each with its protocol and its tiers in the definition's order.
 
-    That is the released index, whose file never changes. No other, also where the definition file of an older one is still there, to read its
+    That is the released index, whose file never changes, and the one beside it for model files without their maker's settings. That one is asked only of a file that a job names by
+    its link, so a worker that fetches none does not offer it. No other, also where the definition file of an older one is still there, to read its
     runs with.
     """
     told: Dict[str, Dict[str, Any]] = {}
@@ -531,7 +551,7 @@ def runnable() -> Dict[str, Dict[str, Any]]:
         try:
             found = lane._load(runner_root() / files.of(name))
             tiers = [str(tier) for tier in found["tiers"]]
-            if tiers and (found["index"], found["protocol"]) == (name, PROTOCOL) and not _lacks(found):
+            if tiers and (found["index"], found["protocol"]) == (name, PROTOCOL) and not _lacks(found) and (machine.model_fetch or not definition.without_a_maker(found)):
                 told[name] = {"protocol": PROTOCOL, "tiers": tiers}
         except (OSError, ValueError, KeyError, TypeError):
             pass
@@ -561,7 +581,7 @@ def definitions(run: Any, machine: Machine) -> Dict[str, Dict[str, Any]]:
 
     A sibling of `indexes`: a Hub from before this reads `indexes` alone, and so never hears of a draft."""
     told: Dict[str, Dict[str, Any]] = {}
-    for name in (*(name for name in definition.frozen() if name == run.INDEX or name in runnable()), *machine.drafts):
+    for name in (*(name for name in definition.frozen() if name == run.INDEX or name in runnable(machine)), *machine.drafts):
         try:
             found = run.DEFINITION if run.DEFINITION["index"] == name else definition.load(name)  # what the run has in memory is what it would ask
         except (definition.DefinitionError, OSError, ValueError, KeyError, TypeError):
@@ -703,7 +723,7 @@ def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine
     allowed = {name: dict(setup[SETUP_KEY]) for name, setup in sorted(setups.items()) if SETUP_KEY in setup}
     try:
         run = index_run()
-        return {"capability_index": {"report_format": str(run.VERSION), "indexes": runnable(), "setups": allowed, "options": options(run, machine, ready),
+        return {"capability_index": {"report_format": str(run.VERSION), "indexes": runnable(machine), "setups": allowed, "options": options(run, machine, ready),
                                      "definitions": definitions(run, machine)}}
     except lane.HarnessError:
         return {"capability_index": {"indexes": {}, "setups": allowed}}
@@ -767,7 +787,7 @@ def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, ch
     used: the run starts the llama-server that the index pins, with the context each benchmark needs. For a job that
     names its model, `setup` is what `fetched_setup` made of it.
     """
-    model = {**setup["model"], "sampler": job["sampler"]}
+    model = {**setup["model"], "sampler": job["sampler"], **({file_settings.FROM: {"rule": file_settings.RULE, "step": file_settings.STEP}} if definition.without_a_maker(index_run().DEFINITION) else {})}
     # A job holds the tier's id. The line says it in the one form that can mean no other tier: in every candidate that is --tier and the id.
     words = ["run", "--model", str(folder / "index-model.json"), *definition.tier_arguments(index_run().DEFINITION, job["tier"]), "--hours", repr(hours_of(job["limits"]["component_wall_seconds"])),
              "--unattended", "--output", str(folder / "index"), "--files", str(files_folder(folder.parent, machine))]
@@ -1151,6 +1171,8 @@ def _own_words() -> Dict[Tuple[str, ...], Any]:
     return {
         ("setup", "reasoning", "asked"): levels | highest | {batches.OFF},
         ("setup", "reasoning", "server"): levels | {REASONING_EFFORT},
+        ("setup", file_settings.FIELD, "rule"): frozenset((file_settings.RULE,)), ("setup", file_settings.FIELD, "step"): frozenset((file_settings.STEP,)),
+        ("setup", file_settings.FIELD, "marks"): frozenset((file_settings.MARK, file_settings.TEMPLATE_DEFAULT)), ("setup", file_settings.FIELD, "origins", _ANY): frozenset(("file_header", file_settings.OFF)),
         ("setup", "overrides", "value", "asked"): components, ("setup", "overrides", "value", "not_asked"): components,  # of `components`
         ("setup", "overrides", "value", _ANY): panels,  # of `extras` and `extension`, by benchmark
         ("setup", "model", "source", "locator"): locator,
@@ -1397,6 +1419,8 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
         raise lane.HarnessError("this Runner's %s has batches 1 to %d and no other" % (index.INDEX, most_batches(index)))
     known: List[Tuple[str, str]] = []
     _not_lost(machine, index)
+    if definition.without_a_maker(index.DEFINITION) and index.listed_as(job.get("model") or {}):
+        raise lane.HarnessError("this Runner lists the job's model file with its maker's settings, which are asked under %s and not under %s" % (definition.CURRENT, index.INDEX))
     if setup is None:
         try:
             setup = fetched_setup(job, index, files_folder(folder.parent, machine))

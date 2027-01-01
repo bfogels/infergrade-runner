@@ -1,0 +1,86 @@
+"""The settings of a model file whose maker publishes none: what capability-index-v0.2.1 asks it with, and where each of them is from.
+
+A run under that definition is of a file for which the settings rule (`settings_rule`) ends at its step S3: the file's own header names the sampler, and nobody has established that
+its publisher is the model's maker. Which files those are follows from the maker's documents, which Runner does not read. The Hub applies the rule and names the step in its choice of
+the index. What Runner knows for itself is held here, for every such run:
+
+- the file is none that Runner lists: a listed file has its maker's settings;
+- the sampler is quoted from the very file that is asked, at its commit;
+- **the header of the file on this machine names exactly these settings**, by the rule's own reading of it. What it does not name is switched off.
+
+Step S4, a server's own defaults, is in the definition and is not asked by this version: there is no reviewed record of the defaults of a build that Runner pins, and none is guessed.
+Nothing here runs for any other index. The rule is loaded only when a run needs it.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import re
+from typing import Any, Dict, Mapping, Optional
+
+from . import capability_index_batches as batches, gguf, split_model
+
+RULE, STEP = "v1", "S3"  # of the settings rule, and the one of its steps that is asked here
+MARK, TEMPLATE_DEFAULT = "file_settings", "template_default_thinking"  # the rule's own names for the marks that such a run can have
+FROM = "settings_from"  # in the model file that a job writes for its run: which step of which rule the settings are of
+FIELD = "settings_rule"  # in a run's setup
+OFF = "off"  # where a setting is from that the header does not name
+_LINK = re.compile(r"https://huggingface\.co/([\w.-]+/[\w.-]+)/(?:resolve|blob)/([0-9a-f]{40})/([\w./+-]+)", re.ASCII)
+# What is wrong with a file, in words that a Hub may be told.
+NO_HEADER, NO_SETTINGS = "the model file's own header cannot be read", "the model file's own header names no settings"
+NOT_USABLE, ANOTHER = "the model file's own header names a setting that cannot be used", "the model file's own header does not name the settings that the job quotes"
+
+
+class NotItsSettings(ValueError):
+    """This file is not asked with these settings under this index. The words are one of the four above."""
+
+
+def link_of(model: Mapping[str, Any]) -> Optional[str]:
+    """The pinned link of a model file as a job names it. Of a model in several files it is the first one's, which has the header."""
+    if split_model.FIELD in model:
+        try:
+            return str(model[split_model.FIELD]["parts"][0]["url"])
+        except (KeyError, TypeError, IndexError):
+            return None
+    return model.get("url")
+
+
+def cited_from_itself(model: Mapping[str, Any], sampler: Mapping[str, Any]) -> bool:
+    """Whether a sampler's source is this very model file, at its commit."""
+    link, source = link_of(model), sampler.get("source")
+    file, cited = (_LINK.fullmatch(one) if isinstance(one, str) else None for one in (link, source))
+    return bool(file and cited and file.groups() == cited.groups())
+
+
+def of_run(model: Mapping[str, Any], path: Path, sha256: str, sent: Mapping[str, Any]) -> Dict[str, Any]:
+    """What the setup of a run records of its settings (`FIELD`), from the header of the file that is asked: for each setting that a maker, a file or a job can name, where it is from. What
+    Runner sends beside those with every request of every run is no such setting, and stands in `sampler_sent`. `path`: the file, or the first of several. `sent`: every setting that is sent
+    with a request. Raises `NotItsSettings` where the header does not say them."""
+    from . import settings_rule as rule
+    place = _LINK.fullmatch(str(link_of(model)))
+    if place is None:
+        raise NotItsSettings(ANOTHER)
+    repository, revision, name = place.groups()
+    try:
+        sampling = gguf.read_gguf_sampling(str(path))
+    except (OSError, ValueError):
+        raise NotItsSettings(NO_HEADER) from None
+    plain = rule.name_without_gguf(repository)
+    # The rule with this file alone. What its caller knows of the maker is not here, so it can only come to what the header says.
+    found = rule.resolve({"file": {"repository": repository, "revision": revision, "path": name, "sha256": sha256, "sampling": sampling, "template": None, "template_from": None},
+                          "lineage": [{"repository": repository, "base_model": None, "tags": None}], "upstream": {"revision": None, "generation_config": None, "templates": []},
+                          **({"same_owner_name": None} if plain else {})})["sampler"]
+    if found["step"] != STEP:
+        raise NotItsSettings(NO_SETTINGS if found["step"] else NOT_USABLE)
+    if found["effective"] != rule.as_sent(model["sampler"]["settings"]) or any(sent.get(setting) != value for setting, value in found["effective"].items()):
+        raise NotItsSettings(ANOTHER)
+    marks = [MARK, *([TEMPLATE_DEFAULT] if (model.get("thinking") or {}).get("level") == batches.TEMPLATES_OWN else [])]
+    return {"rule": rule.RULE, "step": found["step"], "outcome": found["outcome"], "origins": dict(found["origins"]), "marks": marks}
+
+
+def words(setup: Mapping[str, Any]) -> Optional[str]:
+    """For a reader of a report: whose settings a run was asked with. None for a run that says nothing of it, which is every run under another index."""
+    held = setup.get(FIELD)
+    if not held:
+        return None
+    named = [setting for setting, origin in held["origins"].items() if origin != OFF]
+    return "%s: the file's own header names them, and not its maker. Every other setting is off. Not a reference run" % ", ".join(named)

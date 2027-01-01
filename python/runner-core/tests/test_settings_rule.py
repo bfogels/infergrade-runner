@@ -655,9 +655,10 @@ class NoRunChangesTests(unittest.TestCase):
         self.assertEqual(len(index.MODELS), 25)
         self.assertEqual(hashlib.sha256(json.dumps(index.MODELS, sort_keys=True, separators=(",", ":")).encode()).hexdigest(), "f97b64484ef616825a71d8497db3e463aab1d38530b22576e9122d9e10e372bf")
 
-    def test_no_module_of_the_package_imports_the_rule(self):
+    def test_no_module_of_the_package_imports_the_rule_but_the_one_for_files_without_a_makers_settings(self):
+        """`capability_index_file_settings` reads the header of a file with it, for a run under capability-index-v0.2.1 and for no other: that it is not loaded otherwise is the next test."""
         for path in sorted(SOURCE.rglob("*.py")):
-            if path.name == "settings_rule.py":
+            if path.name in ("settings_rule.py", "capability_index_file_settings.py"):
                 continue
             text = path.read_text(encoding="utf-8")
             tree = ast.parse(text)

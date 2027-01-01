@@ -82,6 +82,9 @@ needed. What to know first, which it also prints each time it starts:
   Such a job names how many questions are asked at once, and the index's own time limit for a benchmark: `component_wall_seconds` is exactly 43200.
 - It takes only jobs that name their own model. For your own `--setups`, use the separate worker.
 
+- A job for `capability-index-v0.2.1` names its model file by its link and quotes the sampler from that file's own header. Runner takes one only where it
+  fetches the models that jobs name. [What v0.2.1 is for](capability-index.md#what-is-counted).
+
 The desktop app does the same while it listens: [capability index runs in the app](desktop.md#capability-index-runs).
 
 ## Pause

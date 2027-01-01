@@ -50,6 +50,7 @@ from infergrade import capability_index_definition as definition  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402 - `run --batch` and `pool`
 from infergrade import capability_index_html  # noqa: E402
 from infergrade import capability_index_evidence as evidence  # noqa: E402
+from infergrade import capability_index_file_settings as file_settings  # noqa: E402 - the settings of a file whose maker publishes none, for the index beside v0.2
 from infergrade import capability_index_migrate as migrate  # noqa: E402 - `migrate`: what two definitions differ in, and what a run is worth under another
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import __version__, agent_tasks  # noqa: E402
@@ -4631,8 +4632,22 @@ def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, 
 
 
 def model_of(args: argparse.Namespace) -> Dict[str, Any]:
-    return load_model(args.model, args.sampler, args.sampler_source, args.label, getattr(args, "thinking_levels", None), getattr(args, "thinking_source", None),
-                      getattr(args, "model_source", None))
+    if definition.without_a_maker(DEFINITION) and Path(args.model).suffix.lower() != ".json":
+        raise IndexError_(AS_A_JOB % (INDEX, definition.CURRENT))
+    model = load_model(args.model, args.sampler, args.sampler_source, args.label, getattr(args, "thinking_levels", None), getattr(args, "thinking_source", None),
+                       getattr(args, "model_source", None))
+    held = model.get(file_settings.FROM)
+    if definition.without_a_maker(DEFINITION):
+        if held != {"rule": file_settings.RULE, "step": file_settings.STEP} or listed_as(model) or not file_settings.cited_from_itself(model, model["sampler"]):
+            raise IndexError_(AS_A_JOB % (INDEX, definition.CURRENT))
+    elif held is not None:
+        raise IndexError_("the model file says that its settings are not its maker's, and %s takes no such model" % INDEX)
+    return model
+
+
+# Whether a maker publishes settings is read from the maker's own pages by the settings rule, and nothing here opens those. So it is never taken from a command line.
+AS_A_JOB = ("%s is asked as a Hub job names it, and not by hand: it is for model files whose makers publish no settings, which the Hub finds out from the makers' pages. "
+            "To ask a file by hand, name its sampler with --sampler and --sampler-source under %s")
 
 
 def set_by_hand(args: argparse.Namespace, setup: Mapping[str, Any], model: Mapping[str, Any], sha256: Optional[str], earlier: Sequence[Mapping[str, Any]] = (), pinned: bool = False) -> List[Dict[str, Any]]:
@@ -4657,7 +4672,11 @@ def by_hand(args: argparse.Namespace, asked: Mapping[str, Any], panels: Mapping[
     setup = {"panels": {**(before.get("panels") or {}), **panels}, "left_out": {**(before.get("left_out") or {}), **left}, "reply_limits": {name: limits[name] for name in panels}, "reply_ceilings": reply_ceilings(args),
              "reasoning": asked.get("thinking"), "batch": getattr(args, "batch", None), "hours": getattr(args, "hours", None) or evidence.HOURS,
              "server_sha256": digest, "terminal_bench_turns": (getattr(args, "terminal_bench_turns", None) or None) if "terminal_bench" in panels else None}
-    return evidence.by_hand_lines(set_by_hand(args, setup, model, model.get("sha256"), before.get("overrides") or [], bool(digest) and digest == before.get("server_sha256") and before.get("runtime") != batches.CUSTOM_SERVER), lambda name: COMPONENTS[name]["name"], {name: spec["reply"] for name, spec in COMPONENTS.items()})
+    given = set_by_hand(args, setup, model, model.get("sha256"), before.get("overrides") or [], bool(digest) and digest == before.get("server_sha256") and before.get("runtime") != batches.CUSTOM_SERVER)
+    lines = []
+    if definition.without_a_maker(DEFINITION):  # the sampler is the one that this index asks with, where the header turns out to name it
+        given, lines = [one for one in given if one["name"] != "sampler"], ["The sampler is quoted from the file's own header, and not from its maker. This run will not count as a reference run."]
+    return lines + evidence.by_hand_lines(given, lambda name: COMPONENTS[name]["name"], {name: spec["reply"] for name, spec in COMPONENTS.items()})
 
 
 def plan(args: argparse.Namespace) -> int:
@@ -4995,6 +5014,12 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             found["customer_label"] = MODELS[CUSTOMER["model"]]["label"]
             found["customer"], found["customer_sha256"] = model_file(MODELS[CUSTOMER["model"]], files, say)
     manifest = model.get(split_model.FIELD)
+    of_the_file = {}
+    if definition.without_a_maker(DEFINITION):  # before anything is written or asked: the header of the very file that is asked has to say these settings
+        try:
+            of_the_file = {file_settings.FIELD: file_settings.of_run(model, Path(found["model"]), manifest["parts"][0]["sha256"] if manifest else found["model_sha256"], lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}))}
+        except file_settings.NotItsSettings as error:
+            raise IndexError_("%s. Nothing was asked" % error) from None
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
              **libraries_in(found),
@@ -5012,6 +5037,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
              queue.FIELD: bool(getattr(args, "one_queue", False)),
              "asked_once": definition.asks_once(DEFINITION, args.tier),  # by the tier, whatever the machine holds
              "reasoning": model.get("thinking") or None,
+             **of_the_file,
              "sampling_on_card": card_for_sampling(args.tier, kind, model),
              "batch": args.batch or None,
              **({"round": args.batch_round} if args.batch else {})}  # which asking of that batch this is. Without a batch there is none
@@ -5593,6 +5619,8 @@ def note_words(note: Mapping[str, Any]) -> str:
         what = "it asked in other ways (%s; %s), which are not yet known to give the same scores" % tuple("in one queue with other benchmarks" if value else "by itself" for value in values)
     elif note["what"] == "reasoning":
         what = "reasoning that is not known to be the same (%s; %s)" % tuple(map(level_words, values))
+    elif note["what"] == file_settings.FIELD:
+        what = "settings that are not from one kind of source: one was asked under %s and the other under %s, and only the one of them asks with settings that are not the maker's" % tuple(map(migrate.short, values))
     elif note["what"] == "terminal_bench_turns":
         what = "another most number of turns (%s and %s), which is another measurement" % tuple("the default" if value is None else value for value in values)
     else:
@@ -5637,7 +5665,7 @@ def notes_in_lines(notes: Sequence[Mapping[str, Any]], names: Sequence[str], mad
                     "reasoning_history": "of one model file asked with and without its own earlier reasoning, which is another measurement",
                     "sandbox": "that tested the model's programs in other sandboxes", "panel": "whose panels share no question",
                     "one_queue": "of which one asked it in a queue with other benchmarks and one by itself",
-                    "reasoning": "whose reasoning is not known to be the same",
+                    "reasoning": "whose reasoning is not known to be the same", file_settings.FIELD: "of which some were asked with their maker's settings and some, under another version of the index, were not",
                     "sampling": "whose replies were sampled in other ways, or in ways that are not known to be alike"}[what], told))
     return lines
 
@@ -5701,6 +5729,9 @@ def compare(args: argparse.Namespace) -> int:
         sampled: Tuple[Dict[str, str], Dict[str, str]] = ({}, {})  # and where each sampled, for benchmarks that count as sampled alike in two places
         for name in [name for name in COMPONENTS if name in one["panels"] and name in other["panels"] and not COMPONENTS[name].get("extension")]:
             spec, about = COMPONENTS[name], {"component": name, "name": COMPONENTS[name]["name"], "runs": list(both), "at": (a, b)}
+            under = [(batches.asked_by(side) or {}).get("index") for side in (one, other)]
+            if (definition.V021 in under) and under[0] != under[1]:  # the same questions, and never the same thing: see the definition's own `never_a_reference`
+                notes.append({**about, "what": file_settings.FIELD, "values": [str(name_) for name_ in under], "done": "left_out", "shown": [migrate.short(str(name_)) for name_ in under]})
             # What each run was asked with: its row says it once it has asked, and until then its setup says what it would ask with.
             planned = [batches.planned_limits(side, name) for side in (one, other)]
             asked = [next((row.get("reply_limits_asked") for row in rows if row["component"] == name), None) for rows in (mine, theirs)]
@@ -5778,7 +5809,7 @@ def compare(args: argparse.Namespace) -> int:
         if others:
             notes.append({**about_both, "what": "settings", "differs_in": others, "values": [{key: pair[side] for key, pair in others.items()} for side in (0, 1)]})
     for note in notes:  # one line for all benchmarks of which the same is to be said
-        alike = [other["name"] for other in notes if all(other[key] == note[key] for key in ("what", "runs", "values", "done"))] if note["what"] in ("sampling", "scoring_version", "reply_limit", "one_queue", "reasoning") else [note["name"]]
+        alike = [other["name"] for other in notes if all(other[key] == note[key] for key in ("what", "runs", "values", "done"))] if note["what"] in ("sampling", "scoring_version", "reply_limit", "one_queue", "reasoning", file_settings.FIELD) else [note["name"]]
         note["words"] = note_words({**note, "name": ", ".join(alike) if note["name"] else None})
     scored = [{row["name"]: row for row in summary["components"] if row["score"] is not None and not COMPONENTS[row["component"]].get("extension")} for summary in summaries]
     apart = {(note["at"], note["component"]) for note in notes if note["done"] == "left_out"}  # the pairs of runs that do not match on a benchmark
@@ -6090,7 +6121,7 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
             sub.add_argument("--thinking-levels", metavar="LEVELS", help="For a model that Runner does not list: the efforts that its maker documents, the lowest first, such as low,high. on for one that has "
                                                                          "only on and off, none for one that does not think. Without it the model is asked at its chat template's default, and the report says so.")
             sub.add_argument("--thinking-source", metavar="URL", help="The maker's page that says so: https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md")
-        sub.add_argument("--index", choices=definition.offered(), help="Which index to ask. Default %s, which is the index. The others are an earlier definition and drafts: they can be asked by hand, and are not taken as Hub jobs." % definition.CURRENT)
+        sub.add_argument("--index", choices=definition.offered(), help="Which index to ask. Default %s, which is the index. The others are an earlier definition and drafts, which can be asked by hand and are not taken as Hub jobs, and %s, which only a Hub job can ask." % (definition.CURRENT, definition.V021))
         sub.set_defaults(options_of=DEFINITION)  # the index that these tiers and options are of, see `command`
         tier_option(sub, named)
         if DEFINITION.get("extras"):

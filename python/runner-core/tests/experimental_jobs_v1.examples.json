@@ -812,6 +812,35 @@
    "settings": {
     "thinking": "off"
    }
+  },
+  {
+   "job_version": 1,
+   "type": "capability-index",
+   "model": {
+    "label": "example-model-q4_k_m",
+    "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "size_bytes": 2600225280
+   },
+   "index": "capability-index-v0.2.1",
+   "tier": "quick",
+   "protocol": "reference_v1",
+   "sampler": {
+    "settings": {
+     "temperature": 0.6,
+     "top_p": 0.95,
+     "top_k": 20,
+     "min_p": 0.0,
+     "repeat_penalty": 1.0,
+     "presence_penalty": 0.0,
+     "frequency_penalty": 0.0
+    },
+    "source": "https://huggingface.co/example-org/example-model-GGUF/blob/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf"
+   },
+   "limits": {
+    "component_wall_seconds": 43200
+   },
+   "index_sha256": "7c77cdb062695cc637845fc2672b5fdd6c1392fbd164e8776c20ddadb2a8ed29"
   }
  ],
  "invalid": [
@@ -4978,6 +5007,158 @@
     "settings": {
      "reply_limit": 16384
     }
+   }
+  },
+  {
+   "why": "an index for files without their maker's settings, and a sampler from a page that is not the file itself",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "size_bytes": 2600225280
+    },
+    "index": "capability-index-v0.2.1",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repeat_penalty": 1.0,
+      "presence_penalty": 0.0,
+      "frequency_penalty": 0.0
+     },
+     "source": "https://huggingface.co/example-org/example-model-GGUF/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "7c77cdb062695cc637845fc2672b5fdd6c1392fbd164e8776c20ddadb2a8ed29"
+   }
+  },
+  {
+   "why": "the same, and a sampler from another file of the repository",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "size_bytes": 2600225280
+    },
+    "index": "capability-index-v0.2.1",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repeat_penalty": 1.0,
+      "presence_penalty": 0.0,
+      "frequency_penalty": 0.0
+     },
+     "source": "https://huggingface.co/example-org/example-model-GGUF/blob/0123456789abcdef0123456789abcdef01234567/Example-Model-Q8_0.gguf"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "7c77cdb062695cc637845fc2672b5fdd6c1392fbd164e8776c20ddadb2a8ed29"
+   }
+  },
+  {
+   "why": "the same, without the version of the index",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "size_bytes": 2600225280
+    },
+    "index": "capability-index-v0.2.1",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repeat_penalty": 1.0,
+      "presence_penalty": 0.0,
+      "frequency_penalty": 0.0
+     },
+     "source": "https://huggingface.co/example-org/example-model-GGUF/blob/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "the same, with a setup in the place of a file by its link",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "index": "capability-index-v0.2.1",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repeat_penalty": 1.0,
+      "presence_penalty": 0.0,
+      "frequency_penalty": 0.0
+     },
+     "source": "https://huggingface.co/example-org/example-model-GGUF/blob/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "7c77cdb062695cc637845fc2672b5fdd6c1392fbd164e8776c20ddadb2a8ed29",
+    "setup": "small-q4"
+   }
+  },
+  {
+   "why": "the same, with a built-in model",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "builtin": "example-4b",
+     "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    },
+    "index": "capability-index-v0.2.1",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repeat_penalty": 1.0,
+      "presence_penalty": 0.0,
+      "frequency_penalty": 0.0
+     },
+     "source": "https://huggingface.co/example-org/example-model-GGUF/blob/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "7c77cdb062695cc637845fc2672b5fdd6c1392fbd164e8776c20ddadb2a8ed29"
    }
   }
  ]

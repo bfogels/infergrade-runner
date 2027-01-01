@@ -139,6 +139,7 @@ class Settings(worker.RealRunHere):
 
     def test_a_claim_says_which_change_goes_with_which_index_tier_and_model_file(self):
         said = self.offer(drafts=tuple(definition.DRAFTS))["options"]["settings"]
+        self.assertEqual(said.pop(definition.V021), {"reply_limit": said[CURRENT]["reply_limit"]})  # thinking can be turned off for listed files alone, and that index asks none
         self.assertEqual(list(said), [CURRENT])  # no draft has both one reply limit and a way of asking to think
         self.assertEqual(said[CURRENT]["reply_limit"], {"quick": {"at_least": 64, "at_most": 65536, "not": [32768]}})  # the longer tier has two limits of its own
         off = said[CURRENT]["thinking"]["off"]

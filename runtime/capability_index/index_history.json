@@ -41,6 +41,24 @@
     "sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5"
    },
    "catalog": null
+  },
+  {
+   "id": "0.2.1",
+   "name": "Capability index v0.2.1",
+   "status": "beside",
+   "beside": "0.2",
+   "current_from": null,
+   "current_until": null,
+   "measured": [
+    "The questions of 0.2, for model files whose makers publish no settings that a program can read"
+   ],
+   "note": "Such a file is asked with the settings that the file itself names. Its run carries a mark, is never a reference result, and is not compared with a run of 0.2.",
+   "definition": {
+    "index": "capability-index-v0.2.1",
+    "file": "runtime/capability_index/capability-index-v0.2.1.json",
+    "sha256": "7c77cdb062695cc637845fc2672b5fdd6c1392fbd164e8776c20ddadb2a8ed29"
+   },
+   "catalog": null
   }
  ],
  "development": {
