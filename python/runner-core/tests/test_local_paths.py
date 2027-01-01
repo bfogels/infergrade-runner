@@ -163,6 +163,13 @@ class SimulatedUploadTests(unittest.TestCase):
                 self.assertEqual(summary["benchmark_subject_id"], subject["subject_id"])
                 self.assertEqual(subject["subject_id"][-11:], saved["benchmark_subject"]["subject_id"][-11:])
 
+    def test_a_folder_with_both_separators_is_not_sent_as_the_publisher(self):
+        for number, model in enumerate(("C:\\Users\\Ann\\Made-Up Team/Tiny.gguf", "C:\\Users\\Made-Up/Tiny.gguf", "C:\\Users\\Ann/Made-Up Team/Tiny.gguf",
+                                        "Made-Up\\Team/Tiny.gguf", "C:\\Users\\Ann/Made-Up\\Tiny.gguf")):
+            with self.subTest(model):
+                family = self.sent("local/Plain-Q8_0.gguf", model=model, output="run%d" % number)["results"][0]["ontology"]["model_family"]
+                self.assertEqual((family["publisher"], family["family_name"]), (None, "Tiny.gguf"))
+
 
 class WithoutLocalFoldersTests(unittest.TestCase):
     def sent(self, value):
@@ -196,6 +203,10 @@ class WithoutLocalFoldersTests(unittest.TestCase):
             with self.subTest(reference):
                 sent = self.sent({**kept, **reference})
                 self.assertEqual({key: sent[key] for key in kept}, kept)
+
+    def test_a_publisher_that_is_no_folder_of_the_model_stays(self):
+        given = {"checkpoint": {"upstream_model_ref": "C:\\Users\\Ann\\Team/Tiny.gguf"}, "model_family": {"publisher": "org"}}
+        self.assertEqual(self.sent(given)["model_family"], {"publisher": "org"})
 
     def test_a_remote_name_with_a_backslash_stays(self):
         kept = {"upstream_model_ref": "hf://org/Q4\\m", "checkpoint_name": "Q4\\m", "checkpoint_id": "ckpt_q4_m_0123456789"}

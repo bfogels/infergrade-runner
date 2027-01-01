@@ -114,11 +114,11 @@ def without_local_folders(value: Any, run_folder: str) -> Any:
         if isinstance(item, dict):
             sent = {name: walk(inner, str(name)) for name, inner in item.items()}
             model = (item.get("checkpoint") or {}).get("upstream_model_ref") if isinstance(item.get("checkpoint"), dict) else None
-            family = sent.get("model_family")
+            family = item.get("model_family")  # as recorded: in `sent`, an account's folder may already be cut out of it
             if isinstance(model, str) and _is_local_model(model) and isinstance(family, dict):
                 folders = re.split(r"[/\\]", model.rstrip("/\\"))[:-1]
                 if family.get("publisher") in folders + model.split("/"):  # ontology.py takes the folder of the model for its publisher
-                    sent["model_family"] = {**family, "publisher": None}
+                    sent["model_family"] = {**sent["model_family"], "publisher": None}
             return sent
         if isinstance(item, list):
             return [walk(inner, key) for inner in item]
