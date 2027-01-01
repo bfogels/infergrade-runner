@@ -10,6 +10,7 @@ from unittest import mock
 from infergrade import doctor, images
 from infergrade.local_paths import folders_of, report_without_local_folders
 from infergrade.models import RunRequest
+from infergrade.paths import runner_root
 from infergrade.worker.job import execute_run_job
 from infergrade.worker.status import RunnerStatus
 
@@ -113,9 +114,11 @@ class ReportedJobTests(unittest.TestCase):
                 self.assertRegex(details["error"], r"^\[\w+ \d+\] [\w ]+: '(withheld|deeper)'$")
 
     def test_a_windows_folder_in_an_error_of_python_is_not_named(self):
+        own = runner_root()  # found before the swap: it changes `os.path` for pathlib as well, which Python 3.11 does not take
         for field in ("output_dir", "quant_artifact_cache_dir"):
             request = RunRequest(model="org/Tiny", backend="llama.cpp", tier="canary", **{field: r"C:\Users\Ann\Zeta Team\runs"})
-            with mock.patch("infergrade.local_paths.os.path", ntpath):
+            with mock.patch("infergrade.local_paths.runner_root", return_value=own), \
+                    mock.patch("infergrade.local_paths.os.path", ntpath):
                 known = folders_of(request)
             for folder in (r"C:\Users\Ann\Zeta Team\runs", r"C:\Users\Ann\Zeta Team"):
                 with self.subTest(field=field, folder=folder):
