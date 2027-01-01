@@ -72,6 +72,68 @@ class ReportedJobTests(unittest.TestCase):
         self.assertEqual(failure["details"]["failed_check"]["details"],
                          {"path": "withheld", "error": "[Errno 13] Permission denied: 'withheld/x'"})
 
+    def checked(self, check, uri="hf://org/model/Tiny.gguf", above="", **environment):
+        """Run one job that the real readiness `check` stops, with its results under `Zeta Team`. Returns the failed check as sent."""
+        sent, config = [], {"run_config_id": "cfg", "request": {
+            "run": {"model": "org/model", "backend": "llama.cpp", "execution_mode": "local_native"},
+            "artifacts": {"quantized_weights": {"uri": uri}}}}
+
+        def hub(api_url, path, method="GET", payload=None, **rest):
+            sent.append((path, payload))
+            return 200, config if path.startswith("/run-configs/") else {"runner": {"runner_id": "w"}, "run": {"worker_id": "w"}}
+
+        with tempfile.TemporaryDirectory() as root:
+            team = os.path.join(root, "Zeta Team")
+            if not environment:
+                open(team, "w").close()  # a file where the folder should be
+            with mock.patch.dict(os.environ, {"INFERGRADE_RUNNER_OUTPUT_ROOT": os.path.join(team, above), **environment}), \
+                    mock.patch("infergrade.transport._json_request", side_effect=hub), \
+                    mock.patch("infergrade.worker.job.run_doctor", side_effect=lambda request, api_url: {"ok": False, "checks": [check(request)]}):
+                execute_run_job("http://localhost", {"run_id": "run_1", "run_config_id": "cfg"}, "w", api_token="made-up-token")
+        self.assertNotIn("Zeta", json.dumps(sent))
+        failure, = [payload for path, payload in sent if path.endswith("/fail")]
+        return failure["error_code"], failure["details"]["failed_check"]["details"]
+
+    def test_the_folder_above_the_results_is_not_named(self):
+        code, details = self.checked(doctor._output_dir_check, INFERGRADE_MIN_OUTPUT_FREE_GB="100000000")
+        self.assertEqual((code, details["path"], details["output_dir"]), ("insufficient_disk", "withheld", "withheld"))
+        for above in ("", "deeper/runs"):  # the folder that cannot be made is the checked one, or one above it
+            with self.subTest(above=above):
+                code, details = self.checked(doctor._output_dir_check, above=above)
+                self.assertEqual((code, details["path"]), ("insufficient_disk", "withheld"))
+                self.assertRegex(details["error"], r"^\[\w+ \d+\] [\w ]+: '(withheld|deeper)'$")
+
+    def test_a_local_file_that_looks_like_a_repository_is_named_without_its_folder(self):
+        for uri, name in (("ZetaTeam/Tiny", "Tiny"), ("ZetaTeam/Tiny.gguf.part", "Tiny.gguf.part"), ("ZetaTeam/Tiny.gguf", "Tiny.gguf")):
+            with self.subTest(uri):
+                self.assertEqual(self.checked(doctor._local_artifact_check, uri), ("artifact_download_failed", {"artifact": name}))
+
+    def test_a_repository_and_an_address_stay(self):
+        request = RunRequest(model="org/Tiny", backend="llama.cpp", tier="canary", quant_artifact="hf://org/Tiny-GGUF/Tiny.gguf")
+        said = {"model": "org/Tiny", "quant_artifact": "hf://org/Tiny-GGUF/Tiny.gguf", "message": "org/Tiny from org/Tiny-GGUF"}
+        self.assertEqual(report_without_local_folders(said, folders_of(request)), said)
+        request.quant_artifact = "org/Tiny"  # the model's own name, which is sent anyway
+        self.assertEqual(report_without_local_folders(said, folders_of(request)), said)
+
+    def test_the_usual_cache_folder_is_not_named_either(self):
+        request = RunRequest(model="org/Tiny", backend="llama.cpp", tier="canary")
+        with mock.patch.dict(os.environ, {"HOME": "/srv/Zeta Team", "USERPROFILE": "/srv/Zeta Team"}):
+            known = folders_of(request)
+            for given in ("/srv/Zeta Team", "/srv/Zeta Team/.cache/infergrade/artifacts"):
+                self.assertEqual(report_without_local_folders({"path": given, "error": "no '%s'" % given}, known),
+                                 {"path": "withheld", "error": "no 'withheld'"})
+
+    def test_folders_above_the_results_leave_other_names_and_runners_own_commands(self):
+        request = RunRequest(model="org/Tiny", backend="llama.cpp", tier="canary", output_dir="/srv/Zeta Team/runs/run_1")
+        with mock.patch("infergrade.local_paths.runner_root", return_value="/srv/Zeta Team"):
+            for given, wanted in (("no '/srv/Zeta Team/runs/tmp1'", "no 'withheld/tmp1'"), ("no /srv/Zeta Team/runs", "no withheld"),
+                                  ("build -f /srv/Zeta Team/c/Dockerfile /srv/Zeta Team", "build -f c/Dockerfile ."),
+                                  ("no '/srv/other/m.gguf'", "no 'm.gguf'"), ("no '/srv/Zeta'", "no 'Zeta'"), ("in '/srv'", "in 'withheld'"), ({"path": "/srv/Zeta Team"}, {"path": "withheld"})):
+                with self.subTest(given):
+                    self.assertEqual(report_without_local_folders(given, folders_of(request)), wanted)
+        with mock.patch("infergrade.local_paths.runner_root", return_value="/srv/elsewhere"):
+            self.assertEqual(report_without_local_folders("no '/srv/Zeta Team/runs/tmp1'", folders_of(request)), "no 'tmp1'")
+
 
 class ReportedMachineTests(unittest.TestCase):
     def test_the_readiness_of_a_machine_names_no_folder(self):

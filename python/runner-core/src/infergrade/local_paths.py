@@ -13,6 +13,7 @@ from contextlib import suppress
 from typing import Any, Optional
 
 from infergrade.artifact_address import WITHHELD
+from infergrade.artifacts import default_artifact_cache_dir
 from infergrade.ontology import _infer_family_name
 from infergrade.paths import runner_root
 from infergrade.utils import slugify
@@ -149,14 +150,21 @@ def without_local_folders(value: Any, run_folder: str) -> Any:
 
 
 def folders_of(request: Any) -> dict:
-    """The folders and files of this machine that a job's request names, each with what is sent in its place."""
-    places = {}
-    for field in ("output_dir", "quant_artifact_cache_dir"):
-        places[getattr(request, field, None)] = WITHHELD
-    for field in ("model", "quant_artifact", "quant_artifact_resolved_path", "quant_artifact_filename", "run_config_source",
-                  "llama_cpp_cli_path", "llama_cpp_server_path", "llama_cpp_perplexity_path"):
+    """The folders and files of this machine that a job's request names, each with what is sent in its place and whether that
+    also holds for the start of a longer path."""
+    places, own = {}, str(runner_root())
+    folders = [getattr(request, "output_dir", None), getattr(request, "quant_artifact_cache_dir", None) or default_artifact_cache_dir()]
+    for folder in folders:
+        places[folder] = WITHHELD
+    for field in ("model", "quant_artifact_filename"):
         value = getattr(request, field, None)
         if isinstance(value, str) and _is_local_model(value):
+            places[value] = _name(value)
+    for field in ("quant_artifact", "quant_artifact_resolved_path", "run_config_source",
+                  "llama_cpp_cli_path", "llama_cpp_server_path", "llama_cpp_perplexity_path"):
+        # Runner opens each of these as a file unless it is an address, also where it looks like a repository (`folder/name`).
+        value = getattr(request, field, None)
+        if isinstance(value, str) and not _REMOTE.match(value) and value != getattr(request, "model", None):
             places[value] = _name(value)
     known = {}
     for path, shown in places.items():
@@ -165,7 +173,14 @@ def folders_of(request: Any) -> dict:
             with suppress(OSError, ValueError):  # a name that this system cannot look up must not keep a failure from being reported
                 whole = os.path.expanduser(path)
                 forms += [whole, os.path.abspath(whole), os.path.realpath(whole)]
-            known.update({form: shown for form in forms if re.search(r"[/\\]", form.strip("/\\.~"))})
+            known.update({form: (shown, True) for form in forms if re.search(r"[/\\]", form.strip("/\\.~"))})
+            # A check makes the folders above these two as well, and names the one that failed. A longer path that starts with one
+            # is cut to its last name below, except in Runner's own folder, where the rest would stay.
+            for form in forms[2:] if path in folders else ():
+                above = os.path.dirname(form)
+                while above != os.path.dirname(above):
+                    known.setdefault(above, (WITHHELD, above.startswith(own + os.sep)))
+                    above = os.path.dirname(above)
     return known
 
 
@@ -175,15 +190,16 @@ def report_without_local_folders(value: Any, known: Optional[dict] = None) -> An
     `known` is from `folders_of`: it finds a relative path, or one with spaces, that the words around it do not show.
     """
     own = str(runner_root())  # a suggested command names files of Runner, and works from Runner's folder as well
-    places = [(re.compile(r"(?<![\w.~/\\-])%s(?![\w-])" % re.escape(path)), shown)
-              for path, shown in sorted((known or {}).items(), key=lambda item: len(item[0]), reverse=True)]
+    places = [(path, re.compile(r"(?<![\w.~/\\-])%s(?![\w-]%s)" % (re.escape(path), "" if also_start else r"|[/\\]+[^\s/\\]")), shown)
+              for path, (shown, also_start) in sorted((known or {}).items(), key=lambda item: len(item[0]), reverse=True)]
 
     def text(item: str) -> str:
         parts = _ADDRESS.split(item)
         for at in range(0, len(parts), 2):
             said = parts[at]
-            for path, shown in places:
-                said = path.sub(lambda _found, shown=shown: shown, said)
+            for path, pattern, shown in places:
+                if path != own:
+                    said = pattern.sub(lambda _found, shown=shown: shown, said)
             said = re.sub(r"(?<![\w.~/\\-])%s(?:[/\\]+(?=\w)|(?![\w-]))" % re.escape(own),
                           lambda found: "" if found.group()[-1] in "/\\" else ".", said)
             said = _QUOTED_PATH.sub(lambda found: found.group(1) + _name(found.group(2)) + found.group(1), said)
@@ -201,6 +217,6 @@ def report_without_local_folders(value: Any, known: Optional[dict] = None) -> An
         if key.endswith("_dir"):
             return WITHHELD
         if key in ("path", "requested") or key.endswith("_path"):
-            return next((shown for path, shown in places if path.fullmatch(item)), None) or _name(item)
+            return next((shown for _path, pattern, shown in places if pattern.fullmatch(item)), None) or _name(item)
         return text(item)
     return walk(value, "")
