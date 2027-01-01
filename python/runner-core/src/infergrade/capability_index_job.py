@@ -272,9 +272,9 @@ def changes(run: Any, machine: Machine) -> Dict[str, Dict[str, Any]]:
     return told
 
 
-def _components(job: Mapping[str, Any], run: Any) -> List[str]:
-    """The benchmarks that this job asks, by its tier or its batch."""
-    return list(batches.asked(run.TIERS, job["batch"], None, run.DEFINITION.get("batches"))[0] if "batch" in job else run.TIERS[job["tier"]])
+def _panels(job: Mapping[str, Any], run: Any) -> Dict[str, str]:
+    """The benchmarks that this job asks, by its tier or its batch, each with its panel."""
+    return dict(batches.asked(run.TIERS, job["batch"], None, run.DEFINITION.get("batches"))[0] if "batch" in job else run.TIERS[job["tier"]])
 
 
 def _setting_here(job: Mapping[str, Any], run: Any, sha256: Optional[str]) -> None:
@@ -286,27 +286,53 @@ def _setting_here(job: Mapping[str, Any], run: Any, sha256: Optional[str]) -> No
         raise lane.HarnessError("the job's sampler is not the one that this Runner lists for its model file, so the job would change more than one setting")
 
 
-def _as_asked(job: Mapping[str, Any], run: Any, setup: Mapping[str, Any], folder: Path, rows: Iterable[Mapping[str, Any]] = ()) -> bool:
-    """Whether a run was asked with the job's one change and no other: by its setup, by the lane's own record of each benchmark that was asked, and by the rows of its report.
-    Every benchmark is looked at. One that is not named counts as another limit, and never as the one that was wished."""
+def _as_asked(job: Mapping[str, Any], run: Any, model: Mapping[str, Any], setup: Mapping[str, Any], folder: Path) -> bool:
+    """Whether a run's setup is that of this job: its tier or batch, its model file (`model`, as the job or its setup names it), its one change and no other.
+
+    What is expected is taken from the job, the definition and Runner's own list, and never from the setup that is looked at. A benchmark that the job asks is
+    there, or the setup says why this machine left it out. The lane's own record of each benchmark that was asked has to show the same limit."""
     try:
+        expected, left = _panels(job, run), setup.get("left_out") or {}
+        here = {name: panel for name, panel in expected.items() if name in setup["panels"] or not left.get(name)}
         limit, off = job["settings"].get("reply_limit"), "thinking" in job["settings"]
-        limits = {name: limit or run.COMPONENTS[name]["reply"] for name in setup["panels"]}
-        given = {one["name"]: one for one in setup["overrides"]}
-        listed = run.listed_as(setup["model"])
+        limits = {name: limit or run.COMPONENTS[name]["reply"] for name in here}
+        listed = run.listed_as(model)
+        # The run's own way of asking this very file: without thinking, or as a reference run does.
+        asked = run.asked_to_think({"label": model["label"], "sha256": model.get("sha256"), "sampler": job["sampler"], **({"reasoning": listed["reasoning"]} if "reasoning" in listed else {})},
+                                   batches.OFF if off else None)
         follows = evidence.off_sampler({**listed, "sampler": job["sampler"]}) if off else []
-        recorded = {name: lane._load(folder / "runs" / name / "run.json")["identity"]["limits"] for name in limits if (folder / "runs" / name / "run.json").is_file()}
+        given = {one["name"]: one for one in setup["overrides"]}
+        recorded = {name: lane._load(folder / "runs" / name / "run.json")["identity"]["limits"] for name in here if (folder / "runs" / name / "run.json").is_file()}
         return bool(
-            limits and {name: setup["reply_limits"].get(name) for name in limits} == limits and not set(setup.get("reply_ceilings") or {}) & set(limits)
+            here and setup["panels"] == here and not set(here) & set(left) and (setup["tier"], setup.get("batch")) == (job["tier"], job.get("batch"))
+            and {name: setup["reply_limits"].get(name) for name in here} == limits and not set(setup.get("reply_ceilings") or {}) & set(here)
             and all(one["output_tokens_per_item"] == limits[name] for name, one in recorded.items())
-            and all(row["reply_limit"] == limits[row["component"]] for row in rows if row.get("answered"))
             and (setup["slots"], setup["slots_given"]) == (job["slots"], True)
-            and ((setup.get("reasoning") or {}).get("asked") == batches.OFF) == off and (batches.level_of(setup) == batches.OFF) == off
-            and setup["model"]["sampler"]["settings"] == (follows[0]["value"] if follows else job["sampler"])["settings"]
+            and split_model.identity_of(model) is not None and split_model.identity_of(setup["model"]) == split_model.identity_of(model)
+            and setup.get("reasoning") == asked.get("thinking") and setup["model"]["sampler"]["settings"] == asked["sampler"]["settings"]
             # A file that Runner does not list has its card's sampler among what was given, in a reference run too.
             and len(given) == len(setup["overrides"]) and set(given) == {*job["settings"], *(() if listed else ("sampler",))}
             and (given["thinking"]["value"] == batches.OFF and (given["thinking"].get(evidence.FOLLOWS) or []) == follows if off else given["reply_limit"]["value"] == limits))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, run.IndexError_):
+        return False
+
+
+_SAVED = ("tier", "batch", "round", "panels", "left_out", "protocol", "definition", "seed", "hours", "slots", "slots_given", "at_once", "reply_limits", "reply_ceilings", "reasoning", "overrides", "model")
+
+
+def _says_what_was_run(run: Any, report: Mapping[str, Any], saved: Mapping[str, Any]) -> bool:
+    """Whether a report agrees with the setup that the run saved in its folder, which `_as_asked` has held to the job: the same values, and exactly one row for each
+    benchmark of it, whether that brought a score or not. A partial run says so itself, and only a run in which every counted benchmark has its score is complete."""
+    try:
+        setup, rows, kept = report["setup"], report["components"], run.without_an_address(saved)
+        held, identity = {row["component"]: row for row in rows}, split_model.digest_field(saved["model"], "model_")
+        return bool(
+            all(setup.get(name) == kept.get(name) for name in _SAVED)
+            and len(rows) == len(held) and {name: row["panel"] for name, row in held.items()} == saved["panels"] and not (report.get("extension") or {}).get("components")
+            and all(row.get(name, digest) == digest for row in rows for name, digest in identity.items())
+            and all(row["reply_limit"] == saved["reply_limits"][row["component"]] for row in rows if row.get("answered"))
+            and (not report["index"].get("complete") or all(row["counted"] and row["state"] == "complete" for row in rows if not row["diagnostic"])))
+    except (KeyError, TypeError, AttributeError):
         return False
 
 
@@ -591,7 +617,7 @@ def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, ch
     for option in ("batch", "slots"):
         words += ["--" + option, str(job[option])] if option in job else []
     for name, value in job.get("settings", {}).items():  # one number for all becomes the limit of each benchmark that is asked
-        words += ["--thinking", value] if name == "thinking" else [word for component in _components(job, index_run()) for word in ("--reply-limit", "%s=%d" % (component, value))]
+        words += ["--thinking", value] if name == "thinking" else [word for component in _panels(job, index_run()) for word in ("--reply-limit", "%s=%d" % (component, value))]
     # A job names its index. The line does too where that index goes on from another one: there a tier's word alone can be refused as unclear.
     words += ["--index", index_run().INDEX] if index_run().DEFINITION.get("succeeds") else []
     return words + (["--cards", chosen_cards] if chosen_cards else []), model
@@ -1225,7 +1251,7 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
                  *([("It was left as it is; move it away", "other files have the names that the parts of the model need")] if manifest else [])]
     if "settings" in job:
         _setting_here(job, index, setup["model"].get("sha256"))
-        if record.is_file() and not _as_asked(job, index, lane._load(record)["setup"], folder / "index"):
+        if record.is_file() and not _as_asked(job, index, setup["model"], lane._load(record)["setup"], folder / "index"):
             raise lane.HarnessError("the folder of this job holds a run with another setup")
     words, model = arguments(job, setup, folder, cards(), machine)
     write_json_atomic(str(folder / "index-model.json"), model)
@@ -1275,6 +1301,11 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
     if not any(row.get("answered") for row in rows):
         why = next((str(row["problem"]) for row in rows if row.get("problem")), "its report gives no reason")
         raise lane.HarnessError("%s: %s" % (_fixed(why, "the capability index run could not ask a single question"), why))
-    if "settings" in job and not _as_asked(job, index, report.get("setup") or {}, folder / "index", rows):
-        raise lane.HarnessError(NOT_AS_ASKED)
+    if "settings" in job:
+        try:
+            saved = lane._load(record)["setup"]
+        except (OSError, ValueError, KeyError, TypeError):
+            saved = {}
+        if not _as_asked(job, index, setup["model"], saved, folder / "index") or not _says_what_was_run(index, report, saved):
+            raise lane.HarnessError(NOT_AS_ASKED)
     return without_local_folders(report, local_folders(folder, setup, machine), (Path.home().name, os.environ.get("USER"), os.environ.get("LOGNAME"), socket.gethostname()))

@@ -323,21 +323,105 @@ class Settings(worker.RealRunHere):
         record.write_text(json.dumps(held))
         self.assertEqual(self.done(job, "failed")[0]["reason"], "the folder of this job holds a run with another setup")
 
-    def test_a_report_that_does_not_show_the_change_is_not_sent(self):
+    @staticmethod
+    def changed(change):
+        """The report as the worker reads it, changed. The folder of the run is as the run left it."""
         load = lane._load
 
-        def changed(change):
-            def read(path):
-                found = load(path)
-                if str(path).endswith("index-report.json"):
-                    change(found)
-                return found
-            return mock.patch.object(lane, "_load", side_effect=read)
+        def read(path):
+            found = load(path)
+            if str(path).endswith("index-report.json"):
+                change(found)
+            return found
+        return mock.patch.object(lane, "_load", side_effect=read)
+
+    def not_sent(self, change, **more):
+        with self.changed(change):
+            outcome, report = self.done(by_name(WITH_A_SAMPLER_FOR_OFF, **{"slots": 4, "settings": {"reply_limit": 16384}, **more}), "failed")
+        self.assertEqual((outcome["reason"], report), ("the run was not asked with the setting that the job names", None))
+
+    def test_an_untouched_report_is_sent_with_one_row_for_each_benchmark_and_the_setup_that_the_run_saved(self):
+        _, report = self.done(by_name(WITH_A_SAMPLER_FOR_OFF, slots=4, settings={"reply_limit": 16384}))
+        saved = json.loads((self.folder / "index" / "index-run.json").read_text())["setup"]
+        self.assertEqual(([row["component"] for row in report["components"]], report["index"]["complete"]), (list(ONCE), True))
+        for name in ("panels", "left_out", "reply_limits", "reasoning", "slots", "overrides", "model"):
+            self.assertEqual(report["setup"][name], saved[name], name)
+
+    def test_a_report_without_the_row_of_a_benchmark_is_not_sent(self):
+        self.not_sent(lambda one: one["components"].pop(ONCE.index("livecodebench")))
+
+    def test_a_report_with_a_second_row_in_the_place_of_another_benchmarks_is_not_sent(self):
+        self.not_sent(lambda one: one["components"].__setitem__(ONCE.index("livecodebench"), copy.deepcopy(one["components"][0])))
+
+    def test_a_report_from_which_a_benchmark_is_gone_everywhere_is_not_sent(self):
+        def gone(one):
+            one["components"] = [row for row in one["components"] if row["component"] != "livecodebench"]
+            for held in (one["setup"]["panels"], one["setup"]["reply_limits"], one["setup"]["overrides"][0]["value"]):
+                del held["livecodebench"]
+        self.not_sent(gone)
+
+        def and_said_to_be_left_out(one):
+            gone(one)
+            one["setup"]["left_out"]["livecodebench"] = "Docker is not running here"
+        worker.shutil.rmtree(self.work / "state")
+        self.not_sent(and_said_to_be_left_out)  # the run's own record says that it was asked
+
+    def test_a_report_of_another_model_file_is_not_sent(self):
+        other = index.MODELS[WITHOUT_ONE]["sha256"]
+        self.not_sent(lambda one: one["setup"]["model"].update(sha256=other))
+        worker.shutil.rmtree(self.work / "state")
+        self.not_sent(lambda one: one["components"][1].update(model_sha256=other))
+
+    def test_a_report_with_another_way_of_reasoning_is_not_sent(self):
+        self.not_sent(lambda one: one["setup"]["reasoning"].update(asked="low", level="low"))
+        worker.shutil.rmtree(self.work / "state")
+        self.not_sent(lambda one: one["setup"]["reasoning"].update(asked="low", level="low"), settings={"thinking": "off"})
+
+    def test_a_folder_of_another_file_or_another_way_of_reasoning_is_not_gone_on_with(self):
+        job = by_name(WITH_A_SAMPLER_FOR_OFF, slots=4, settings={"reply_limit": 16384})
+        for change in (lambda setup: setup["model"].update(sha256=index.MODELS[WITHOUT_ONE]["sha256"]), lambda setup: setup["reasoning"].update(asked="low", level="low"),
+                       lambda setup: [held.pop("livecodebench") for held in (setup["panels"], setup["reply_limits"], setup["overrides"][0]["value"])]):
+            self.begun(job)
+            record = self.folder / "index" / "index-run.json"
+            held = json.loads(record.read_text())
+            change(held["setup"])
+            record.write_text(json.dumps(held))
+            count = len(self.words)
+            self.assertEqual((self.done(job, "failed")[0]["reason"], self.asked, len(self.words)), ("the folder of this job holds a run with another setup", [], count))
+            worker.shutil.rmtree(self.work / "state")
+
+    def test_a_partial_run_is_sent_as_one_and_not_as_a_whole_one(self):
+        job = by_name(WITH_A_SAMPLER_FOR_OFF, slots=4, settings={"reply_limit": 16384})
+        self.ends = lambda component: "wall_time" if component == "ifbench" else "finished"
+        _, report = self.done(job)
+        row = next(one for one in report["components"] if one["component"] == "ifbench")
+        self.assertEqual((row["state"], row["score"], report["index"]["complete"], report["index"]["components_missing"]), ("incomplete", None, False, ["ifbench"]))
+        worker.shutil.rmtree(self.work / "state")
+        self.not_sent(lambda one: one["index"].update(complete=True))
+        self.ends = lambda component: "finished"
+        worker.shutil.rmtree(self.work / "state")
+        self.no_sandbox = "there is none on this machine"
+        _, report = self.done(job)  # a benchmark that this machine cannot ask has no row, and the setup says why
+        self.assertEqual(([row["component"] for row in report["components"]], list(report["setup"]["left_out"]), report["index"]["estimated"]), (list(ONCE[:3]), ["livecodebench"], True))
+
+    def test_a_later_batch_is_held_to_the_benchmarks_that_it_asks(self):
+        for batch, asked in ((5, ["ifbench", "livecodebench"]), (7, ["ifbench"])):
+            for settings in ({"reply_limit": 16384}, {"thinking": "off"}):
+                with self.subTest(batch=batch, settings=settings):
+                    _, report = self.done(by_name(WITH_A_SAMPLER_FOR_OFF, slots=4, batch=batch, settings=settings))
+                    self.assertEqual(([row["component"] for row in report["components"]], list(report["setup"]["panels"]), report["setup"]["batch"]), (asked, asked, batch))
+                    worker.shutil.rmtree(self.work / "state")
+
+    def test_a_file_that_runner_does_not_list_is_held_to_its_own_digest_and_way_of_reasoning(self):
+        _, report = self.done(dict(self.job, slots=4, settings={"reply_limit": 16384}))
+        self.assertEqual((report["setup"]["reasoning"]["level"], report["setup"]["model"]["sha256"]), (index.TEMPLATES_OWN, self.setups["small-q4"]["model"]["sha256"]))
+
+    def test_a_report_that_does_not_show_the_change_is_not_sent(self):
         for settings, change in (({"thinking": "off"}, lambda one: one["setup"].update(overrides=[])), ({"thinking": "off"}, lambda one: one["setup"]["overrides"][0].pop("follows")),
                                  ({"thinking": "off"}, lambda one: one["setup"]["reasoning"].update(asked="highest", level="on")), ({"reply_limit": 16384}, lambda one: one["setup"]["overrides"][0]["value"].pop("ifbench")),
                                  ({"reply_limit": 16384}, lambda one: one["components"][0].update(reply_limit=32768)), ({"reply_limit": 16384}, lambda one: one["setup"].update(slots=3)),
                                  ({"reply_limit": 16384}, lambda one: one["setup"]["overrides"].append({"name": "hours", "value": 3}))):
-            with self.subTest(settings), changed(change):
+            with self.subTest(settings), self.changed(change):
                 outcome, report = self.done(by_name(WITH_A_SAMPLER_FOR_OFF, slots=4, settings=settings), "failed")
                 self.assertEqual((outcome["reason"], report), ("the run was not asked with the setting that the job names", None))
             worker.shutil.rmtree(self.work / "state")
