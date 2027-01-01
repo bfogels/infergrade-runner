@@ -1680,5 +1680,1460 @@
     }
    }
   ]
+ },
+ "with_other_reasoning": {
+  "about": "Claims that say other things of `reasoning`, or say them wrongly. The `options` of a row stand in the place of those of `with_reasoning`, and everything else is the same. A job with `reasoning` fits only where `job_reasoning` is exactly true and `job_reasoning_asks` has an object for the job's index. The two ways of asking are matched apart. A job that asks for `on` needs `on` in the list `switch`, whatever the levels are. A job that asks for a level has at least one in its `levels`, and needs every one of them in the list `levels`, whatever the switch is. What is missing or has another form offers nothing: the job does not fit, and nothing fails.",
+  "index": "capability-index-v0.2",
+  "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+  "fits": [
+   {
+    "why": "the switch, where both are offered",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where both are offered",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "the switch, where no level is offered",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": []
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where the switch is not offered",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where exactly its levels are offered",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "low",
+        "high",
+        "xhigh"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   }
+  ],
+  "does_not_fit": [
+   {
+    "why": "the switch, where the list of it is empty",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "the switch, where the claim has no list of it",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "the switch, where a word stands in the place of the list",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": "on",
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where another of the job's levels is not offered",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where that level is not offered",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where the claim has no list of them",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where null stands in the place of the list",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": null
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "the switch, where the claim does not say what it asks",
+    "options": {
+     "job_reasoning": true
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "the switch, where null stands in the place of what it asks",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": null
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "the switch, where the claim says it of no index",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {}
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "the switch, where the claim says it of another index",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.1": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "the switch, where null stands in the place of the index's own",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": null
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "the switch, where the claim has 1 in the place of true",
+    "options": {
+     "job_reasoning": 1,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "the switch, where the claim has the word true",
+    "options": {
+     "job_reasoning": "true",
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "the switch, where the claim says that it does not take it",
+    "options": {
+     "job_reasoning": false,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "the switch, where the claim does not say that it takes it",
+    "options": {
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "on",
+      "levels": [],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where the claim does not say what it asks",
+    "options": {
+     "job_reasoning": true
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where null stands in the place of what it asks",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": null
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where the claim says it of no index",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {}
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where the claim says it of another index",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.1": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where null stands in the place of the index's own",
+    "options": {
+     "job_reasoning": true,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": null
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where the claim has 1 in the place of true",
+    "options": {
+     "job_reasoning": 1,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where the claim has the word true",
+    "options": {
+     "job_reasoning": "true",
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where the claim says that it does not take it",
+    "options": {
+     "job_reasoning": false,
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   },
+   {
+    "why": "a level, where the claim does not say that it takes it",
+    "options": {
+     "job_reasoning_asks": {
+      "capability-index-v0.2": {
+       "switch": [
+        "on"
+       ],
+       "levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ]
+      }
+     }
+    },
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5",
+     "reasoning": {
+      "asked": "xhigh",
+      "levels": [
+       "low",
+       "high",
+       "xhigh"
+      ],
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/chat_template.jinja"
+     }
+    }
+   }
+  ]
  }
 }

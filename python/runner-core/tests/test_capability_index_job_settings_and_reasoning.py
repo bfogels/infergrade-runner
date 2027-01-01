@@ -3,6 +3,7 @@
 The same stand-in machine as in test_capability_index_job_reasoning.py. No model, no Hub and no network.
 """
 import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
+import contextlib
 import copy
 import json
 import unittest
@@ -239,20 +240,57 @@ class Both(SameMachine):
 
     @staticmethod
     def claimed(options, job):
-        """The rule by which a Hub matches the two fields with a claim's `options`."""
-        said, settings = job.get("reasoning"), job.get("settings", {})
+        """The rule by which a Hub matches the two fields with a claim's `options`. What is missing there, or has another form, offers nothing."""
+        def of(value, name, kind=dict):
+            found = value.get(name) if isinstance(value, dict) else None
+            return found if isinstance(found, kind) else kind()
         listed = {one["sha256"]: one for one in options["builtin_models"].values()}.get(job["model"]["sha256"])
-        if said and (options.get("job_reasoning") is not True or job["index"] not in options["job_reasoning_asks"]):
+        if "reasoning" in job:
+            said, asks = job["reasoning"], of(of(options, "job_reasoning_asks"), job["index"])
+            if options.get("job_reasoning") is not True:
+                return False
+            if said["asked"] == "on":
+                if "on" not in of(asks, "switch", list):
+                    return False
+            elif not said["levels"] or not all(level in of(asks, "levels", list) for level in said["levels"]) or not listed and len(said["levels"]) == 1:  # one level alone shows nothing
+                return False
+        if "settings" in job:
+            settings, can = job["settings"], of(of(options, "settings"), job["index"])
+            if listed and listed["sampler"]["settings"] != job["sampler"]["settings"]:
+                return False
+            if "thinking" in settings:
+                return job["model"]["sha256"] in of(of(can, "thinking"), "off", list)
+            limit = of(of(can, "reply_limit"), job["tier"])
+            return bool(limit) and limit["at_least"] <= settings["reply_limit"] <= limit["at_most"] and settings["reply_limit"] not in limit["not"]
+        return True
+
+    def test_the_shared_rows_of_claims_that_say_other_things_of_reasoning_hold(self):
+        rows, models = OFFER["with_other_reasoning"], OFFER["claim"]["capability_index"]["options"]["builtin_models"]
+        self.assertEqual((rows["index"], rows["index_sha256"]), (CURRENT, VERSION))
+        for row in (*rows["fits"], *rows["does_not_fit"]):
+            with self.subTest(row["why"]):
+                self.assertEqual(jobs.validate_job(copy.deepcopy(row["job"])), row["job"])  # the job is well formed: only the claim decides
+                self.assertIs(self.claimed({"builtin_models": models, **row["options"]}, row["job"]), row in rows["fits"])
+                self.assertTrue(self.claimed({"builtin_models": models, **OFFER["with_reasoning"]["options"]}, row["job"]))
+
+    def test_the_shared_rows_with_reasoning_hold_by_the_same_rule(self):
+        rows, models = OFFER["with_reasoning"], OFFER["claim"]["capability_index"]["options"]["builtin_models"]
+        for row in (*rows["fits"], *rows["does_not_fit"]):
+            with self.subTest(row["why"]):
+                fits = row["job"]["index_sha256"] == rows["index_sha256"] and self.claimed({"builtin_models": models, **rows["options"]}, row["job"])  # the version is matched with the claim's `definitions`
+                self.assertIs(fits, row in rows["fits"])
+
+    def test_what_a_claim_offers_is_what_a_job_can_say_here(self):
+        """This worker holds a job to the rule that its claim is made of, and never reads the claim back. So the two have to have the same words."""
+        asks = self.offer()["job_reasoning_asks"][CURRENT]
+
+        def taken(said):
+            with contextlib.suppress(jobs.JobError):
+                return bool(jobs.validate_job(dict(self.job, reasoning=said)))
             return False
-        if said and not (said["asked"] in options["job_reasoning_asks"][job["index"]]["switch"] or set(said["levels"]) <= set(options["job_reasoning_asks"][job["index"]]["levels"])):
-            return False
-        can = options.get("settings", {}).get(job["index"], {})
-        if settings and listed and listed["sampler"]["settings"] != job["sampler"]["settings"]:
-            return False
-        if "thinking" in settings:
-            return job["model"]["sha256"] in can.get("thinking", {}).get("off", [])
-        limit = can.get("reply_limit", {}).get(job["tier"])
-        return "reply_limit" not in settings or bool(limit) and limit["at_least"] <= settings["reply_limit"] <= limit["at_most"] and settings["reply_limit"] not in limit["not"]
+        words = ("on", "off", "highest", "none", "default", "template_default", "turbo", *index_job.LEVELS)
+        self.assertEqual([word for word in words if taken({**SWITCH, "asked": word})], asks["switch"])
+        self.assertEqual([word for word in words if taken({"asked": word, "levels": [word], "source": PAGE})], asks["levels"])
 
     def test_the_shared_rows_with_settings_hold(self):
         rows, models = OFFER["with_settings"], OFFER["claim"]["capability_index"]["options"]["builtin_models"]
