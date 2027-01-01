@@ -206,13 +206,15 @@ def limits_of_a_job(found: Mapping[str, Any], tier: str, batch: Optional[int] = 
     None where one number would be more than one change: where the tier does not ask every question once, because one limit would also end the asking again, and where
     the benchmarks do not all have the same limit, because it would lower some and raise others. A benchmark with a context of its own keeps it under every limit,
     so the limit has to leave room in it for the question."""
-    components, tiers = definition.tables(found)[:2]
-    names = (batches.asked(tiers, batch, None, found.get("batches"))[0] if batch else None) or tiers[tier]  # a batch that there is not is refused elsewhere
-    asked = [components[name] for name in names]
-    own = {one["reply"] for one in asked}
-    if not definition.asks_once(found, tier) or len(own) != 1:
+    if not definition.asks_once(found, tier):
         return None
-    return {"at_least": LEAST_REPLY, "at_most": min([MOST_REPLY, *(one["context"] - PROMPT_ROOM for one in asked if one.get("context"))]), "not": sorted(own)}
+    tiers = {name: one["panels"] for name, one in found["tiers"].items()}
+    names = (batches.asked(tiers, batch, None, found.get("batches"))[0] if batch else None) or tiers[tier]  # a batch that there is not is refused elsewhere
+    asked = [found["components"][name] for name in names]
+    own = {one["reply_limit_tokens"] for one in asked}
+    if len(own) != 1:
+        return None
+    return {"at_least": LEAST_REPLY, "at_most": min([MOST_REPLY, *(one["context_tokens"] - PROMPT_ROOM for one in asked if one.get("context_tokens"))]), "not": sorted(own)}
 
 
 def settings_problem(job: Mapping[str, Any], found: Mapping[str, Any]) -> Optional[str]:
