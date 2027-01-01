@@ -9,12 +9,18 @@ import re
 from typing import Any, Optional
 
 from infergrade.artifact_address import WITHHELD
+from infergrade.ontology import _infer_family_name
+from infergrade.utils import slugify
 
 _REMOTE = re.compile(r"(?i)\s*(?:https?|hf)://")
 _WHOLE_PATH = re.compile(r"(?i)[/\\~.]|[a-z]:[/\\]|file:")
 _REPOSITORY = re.compile(r"[\w.@:+-]+/[\w.@:+-]+")
 _WEIGHTS = re.compile(r"(?i)\.(?:gguf|ggml|safetensors|bin|pt|pth)$")
 _MODEL = {"upstream_model_ref", "model_source_repo"}
+_WEIGHTS_FILE = {"artifact_uri", "artifact_filename", "quant_label"}
+_FAMILY = {"family_name", "model_family"}
+# An id of ontology.py (`ckpt_<name>_<digest>`) or a tokenizer's id of runner.py. Both hold the name that they were made from.
+_ID = re.compile(r"((?:fam|ckpt|art|subj)_)(.+)(_[0-9a-f]{10})|()(.+)(_default)")
 # Files that only a run writes (capabilities.py). Nothing else is looked for in a run folder that was moved after the run.
 _EVIDENCE = {"benchmark_dir", "cases_path", "predictions_path", "raw_path", "summary_path", "capability_run_path", "capability_summary_path"}
 _IN_THE_RUN = re.compile(r"(?:.*[/\\])?(artifacts[/\\]capability[/\\].+)", re.S)
@@ -34,6 +40,13 @@ def _is_local_model(reference: str) -> bool:
     if _REMOTE.match(reference) or not re.search(r"[/\\]", reference):
         return False
     return bool(_WHOLE_PATH.match(reference) or _WEIGHTS.search(reference) or not _REPOSITORY.fullmatch(reference))
+
+
+def _copied_name(reference: str) -> Optional[str]:
+    """What a record takes for the name of this model or file, if that still holds folders: runner.py and ontology.py cut a
+    path at `/` only, and so does `basename` where the run was not on Windows."""
+    copied = reference.strip("/").split("/")[-1]
+    return copied if "\\" in copied and _name(copied) and not _REMOTE.match(reference) else None
 
 
 def _place_in_run(path: str, run_folder: str) -> Optional[str]:
@@ -69,18 +82,33 @@ def without_local_folders(value: Any, run_folder: str) -> Any:
     home = os.path.expanduser("~")
     own_home = re.compile(r"(?<![\w.-])%s(?![\w.-])" % re.escape(home)) if len(home) > 1 else None
     repositories = set()
+    names, families = {}, {}  # a name with folders in it, and the same without
 
     def models(item: Any) -> None:
         for name, inner in item.items() if isinstance(item, dict) else enumerate(item) if isinstance(item, (list, tuple)) else ():
             if name in _MODEL and isinstance(inner, str) and not _is_local_model(inner):
                 repositories.add(inner)
+            copied = _copied_name(inner) if name in _MODEL | _WEIGHTS_FILE and isinstance(inner, str) else None
+            if copied:
+                names[copied] = _name(copied)
+                if name in _MODEL:
+                    families[_infer_family_name(copied)] = _infer_family_name(_name(copied))
             models(inner)
 
     def text(item: str) -> str:
         parts = _ADDRESS.split(item)
         for at in range(0, len(parts), 2):
+            for copied in sorted(names, key=len, reverse=True):
+                parts[at] = parts[at].replace(copied, names[copied]).replace(copied.lower(), names[copied].lower())
             parts[at] = _ACCOUNT.sub("~", own_home.sub("~", parts[at]) if own_home else parts[at])
         return "".join(parts)
+
+    def without_folders_in_id(item: str) -> str:
+        made = _ID.fullmatch(item)
+        if not made:
+            return item
+        before, label, after = [part for part in made.groups() if part is not None]
+        return before + labels.get(label, label) + after
 
     def walk(item: Any, key: str) -> Any:
         if isinstance(item, dict):
@@ -89,14 +117,17 @@ def without_local_folders(value: Any, run_folder: str) -> Any:
             family = sent.get("model_family")
             if isinstance(model, str) and _is_local_model(model) and isinstance(family, dict):
                 folders = re.split(r"[/\\]", model.rstrip("/\\"))[:-1]
-                if family.get("publisher") in folders:  # ontology.py takes the folder of the model for its publisher
+                if family.get("publisher") in folders + model.split("/"):  # ontology.py takes the folder of the model for its publisher
                     sent["model_family"] = {**family, "publisher": None}
             return sent
         if isinstance(item, list):
             return [walk(inner, key) for inner in item]
         if not isinstance(item, str) or not item:
             return item
+        if key in _FAMILY and item in families:
+            return families[item]
         shown = _shown(key, item, run_folder, repositories)
-        return text(item) if shown is None else shown
+        return without_folders_in_id(text(item)) if shown is None else shown
     models(value)
+    labels = {slugify(copied): slugify(plain) for copied, plain in {**families, **names}.items()}
     return walk(value, "")

@@ -2,6 +2,7 @@ import own_folders  # noqa: F401  first, see there
 
 import json
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -95,7 +96,7 @@ class SimulatedUploadTests(unittest.TestCase):
             "artifacts": {"quantized_weights": {"uri": weights}} if weights else {},
             "runtime": {"artifact_cache_dir": cache, "backend_image": "example/image:1"}}, simulate=True, run_config_source=source))
         sent = transport.bundle_payload(output)
-        self.assertNotIn("Made-Up", json.dumps(sent))
+        self.assertNotIn("madeup", re.sub("[^a-z0-9]", "", json.dumps(sent).lower()))  # also not in small letters or inside an id
         return sent
 
     def addresses(self, sent):
@@ -134,6 +135,34 @@ class SimulatedUploadTests(unittest.TestCase):
                 self.assertIsNone(result["ontology"]["model_family"]["publisher"])
                 self.assertEqual(result["provenance"]["run_config_source"], "config.json")
 
+    def test_a_windows_path_is_sent_without_folders_in_every_name_made_from_it(self):
+        plain = "C:\\Made-Up Team\\Plain-Q8_0.gguf"
+        for number, (model, weights, name, family) in enumerate((
+                ("Made-Up Team\\Tiny-Q4_K_M.gguf", "local/Plain-Q8_0.gguf", "Tiny-Q4_K_M.gguf", "Tiny-Q4_K_M.gguf"),
+                ("C:\\Users\\Made-Up\\Made-Up Team\\Tiny-Q4_K_M.gguf", plain, "Tiny-Q4_K_M.gguf", "Tiny-Q4_K_M.gguf"),
+                ("Made-Up-7b-x\\Tiny-3b-chat", plain, "Tiny-3b-chat", "Tiny"),  # the family's name stops before the size
+                ("Made-Up\\x/Tiny-3b-chat", plain, "Tiny-3b-chat", "Tiny"),
+                ("org/model", plain, "model", "model"))):
+            with self.subTest(model=model, weights=weights):
+                output = "run%d" % number
+                sent = self.sent(weights, model=model, output=output)
+                result, summary = sent["results"][0], sent["summary"]
+                ontology, configuration = result["ontology"], result["configuration"]
+                self.assertEqual((configuration["model_instance_name"], configuration["model_base"], ontology["checkpoint"]["checkpoint_name"],
+                                  summary["checkpoint_name"]), (name, name.lower(), name, name))
+                self.assertEqual((ontology["model_family"]["family_name"], summary["model_family"]), (family, family))
+                self.assertEqual((configuration["quant_label"], ontology["artifact"]["artifact_filename"], ontology["quantization"]["quantization_label"]),
+                                 ("Plain-Q8_0.gguf",) * 3)
+                # An id keeps its digest, and what refers to it still does.
+                with open(os.path.join(output, "results", "interactive_chat_v1.json"), encoding="utf-8") as handle:
+                    saved = json.load(handle)["ontology"]
+                subject = ontology["benchmark_subject"]
+                for key, part in (("family_id", "model_family"), ("checkpoint_id", "checkpoint"), ("artifact_id", "artifact")):
+                    self.assertEqual(subject[key], ontology[part][key])
+                    self.assertEqual(subject[key][-11:], saved[part][key][-11:])
+                self.assertEqual(summary["benchmark_subject_id"], subject["subject_id"])
+                self.assertEqual(subject["subject_id"][-11:], saved["benchmark_subject"]["subject_id"][-11:])
+
 
 class WithoutLocalFoldersTests(unittest.TestCase):
     def sent(self, value):
@@ -159,6 +188,18 @@ class WithoutLocalFoldersTests(unittest.TestCase):
         for given, wanted in (("Ann/m.gguf", "m.gguf"), ("./weights", "weights"), ("C:/weights", "weights"), ("org/model", "org/model")):
             with self.subTest(given):
                 self.assertEqual(self.sent({"upstream_model_ref": given, "artifact_uri": given}), {"upstream_model_ref": wanted, "artifact_uri": wanted})
+
+    def test_a_name_that_is_not_made_from_the_windows_path_stays(self):
+        kept = {"family_name": "Tiny", "family_id": "fam_tiny_0123456789", "tokenizer_id": "tiny_default", "answer": "a\\b", "verdict": "Ann"}
+        for reference in ({"artifact_uri": "Tiny-7b-x\\m.gguf"}, {"upstream_model_ref": "\\"}, {"upstream_model_ref": "Ann-7b-x\\m.gguf"},
+                          {"artifact_uri": "hf://org/model/Q4\\m.gguf", "artifact_filename": "m.gguf"}):
+            with self.subTest(reference):
+                sent = self.sent({**kept, **reference})
+                self.assertEqual({key: sent[key] for key in kept}, kept)
+
+    def test_a_remote_name_with_a_backslash_stays(self):
+        kept = {"upstream_model_ref": "hf://org/Q4\\m", "checkpoint_name": "Q4\\m", "checkpoint_id": "ckpt_q4_m_0123456789"}
+        self.assertEqual(self.sent(kept), kept)
 
     def test_only_evidence_of_the_run_is_looked_for_in_a_moved_run_folder(self):
         self.assertEqual(self.sent({"log_path": "/x/artifacts/capability/Ann/a.log"}), {"log_path": "a.log"})
