@@ -18,6 +18,7 @@ from infergrade.artifact_address import without_traces
 from infergrade.local_paths import without_local_folders
 from infergrade.pairing import TokenIdentity, load_runner_profile
 from infergrade.run_configs import build_run_config_document
+from infergrade.shown_backend_flags import WITHHELD, shown_backend_flags
 from infergrade.tls import verified_https_context
 from infergrade.utils import env_value, read_json
 
@@ -34,6 +35,10 @@ class InsecureApiUrlError(ValueError):
 
 class TokenOriginError(InsecureApiUrlError):
     """Raised when the token of the saved pairing would go to another place than the Hub it was issued by."""
+
+
+class PrivateBackendOptionError(ValueError):
+    """A run config was not sent, because its backend options may hold something private."""
 
 
 class RunnerTokenInvalidError(RuntimeError):
@@ -629,7 +634,21 @@ def publish_run_config(
     created_by: str = None,
     api_token: str = None,
 ) -> Dict[str, Any]:
-    """Publish a run config derived from a local request payload."""
+    """Publish a run config derived from a local request payload.
+
+    Backend options that may hold something private are refused and not replaced: a config with a placeholder in it would run
+    with that placeholder.
+    """
+    flags = (request_payload.get("overrides") or {}).get("backend_flags") or []
+    flags = [flags] if isinstance(flags, str) else list(flags)
+    shown = shown_backend_flags(flags)
+    if shown != flags or any(WITHHELD in str(flag) for flag in flags):  # the second: copied from an uploaded result
+        raise PrivateBackendOptionError(
+            "The run config was not sent. Its backend options hold a key, a file, an address or a name, or an option that "
+            "Runner does not know, and a published config would pass that on. [redacted] marks each one: %s. Leave those "
+            "options out of the config. If a run needs them, give them to `infergrade run --backend-flags` on the machine "
+            "that runs it." % " ".join(map(str, shown))
+        )
     payload = build_run_config_document(
         request_payload=request_payload,
         name=name,
