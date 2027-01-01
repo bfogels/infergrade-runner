@@ -11,7 +11,7 @@ from unittest import mock
 import test_capability_index_job_reasoning as reasoning
 from with_linux_servers import setUpModule, tearDownModule  # noqa: F401
 from test_capability_index_job import EXAMPLES, OFFER, index, index_job
-from test_capability_index_job_reasoning import ANOTHER, ANY_MODEL, CURRENT, LEVEL, NO_RECORD, ONCE, PAGE, SWITCH, VERSION, WITH_A_SWITCH, WITH_LEVELS, by_name, of_the_list
+from test_capability_index_job_reasoning import ANOTHER, ANY_MODEL, BOTH_FILES, CURRENT, LEVEL, NO_RECORD, ONCE, PAGE, SPOILED, SWITCH, VERSION, WITH_A_SWITCH, WITH_LEVELS, by_name, of_the_list
 from infergrade import capability_index_definition as definition, experimental_jobs as jobs
 from infergrade import public_harness as lane
 
@@ -32,7 +32,7 @@ class RecordsOfAChangedSetting(SameMachine):
 
     def test_answers_without_a_record_of_their_own_are_not_gone_on_with(self):
         for job in self.jobs():
-            for wrong in range(6):
+            for wrong in range(SPOILED):
                 self.again()
                 self.begun(job)
                 words, spoil = self.spoiled()[wrong]
@@ -40,38 +40,59 @@ class RecordsOfAChangedSetting(SameMachine):
                     spoil()
                     self.stopped_with_everything_left(job, NO_RECORD, words)
 
-    def test_a_lane_report_of_another_panel_or_model_is_not_gone_on_with(self):
-        for job in self.jobs():
-            for words, change in (("another panel", lambda identity: identity.update(panel_id="another-panel")), ("another model file", lambda identity: identity["model"].update(sha256="0" * 64))):
-                with self.subTest(words, settings=job["settings"]):
+    def disagreeing_with(self, job):
+        """`disagreeing`, for the way that this job is asked: one without thinking sends false, and no level."""
+        if job["settings"] != OFF:
+            return self.disagreeing(True)
+
+        def switch(value):
+            return lambda: self.rewritten(lambda identity: identity["generation"]["extra_body"]["chat_template_kwargs"].update(enable_thinking=value), files=("report.json",))
+        return (("with thinking", switch(True)), ("zero for false", switch(0)), ("without its mark for off", lambda: self.rewritten(lambda identity: identity.pop("thinking"), files=("report.json",))),
+                *(one for one in self.disagreeing(True) if one[0] not in ("without thinking", "one for true")))
+
+    def test_a_lane_report_that_was_asked_otherwise_than_its_record_is_neither_gone_on_with_nor_sent(self):
+        for job in (*self.jobs(), dict(self.job, slots=4, reasoning=LEVEL, settings=SHORT)):
+            for wrong in range(len(self.disagreeing_with(job))):
+                words, spoil = self.disagreeing_with(job)[wrong]
+                with self.subTest(words, settings=job["settings"], both="reasoning" in job, when="before it goes on"):
                     self.again()
                     self.begun(job)
-                    place = self.record().with_name("report.json")
-                    held = json.loads(place.read_text())
-                    change(held["identity"])
-                    place.write_text(json.dumps(held))
+                    spoil()
                     self.stopped_with_everything_left(job, NO_RECORD, words)
+                with self.subTest(words, settings=job["settings"], both="reasoning" in job, when="before it is sent"):
+                    self.again()
+                    self.assertEqual(self.spoiled_at_the_return(job, spoil), (NO_RECORD, None, 1))
+            with self.subTest("as the lane leaves them", settings=job["settings"], both="reasoning" in job):
+                self.again()
+                self.begun(job)  # one was finished, one was cut off, and two were never asked
+                self.assertEqual([name for name in ONCE if self.record(name).exists()], ["gpqa_diamond", "mmlu_pro"])
+                self.assertEqual({row["state"] for row in self.done(job)[1]["components"]}, {"complete"})
+
+    def test_a_partial_run_is_sent(self):
+        for job in self.jobs():
+            self.again()
+            self.ends = lambda component: "wall_time" if component == "ifbench" else "finished"
+            self.assertEqual(self.done(job)[1]["index"]["components_missing"], ["ifbench"])
+
+    def test_an_index_report_with_null_in_the_place_of_an_object_is_not_sent(self):
+        for name in ("setup", "index"):
+            with self.subTest(name):
+                self.again()
+                self.not_sent(self.jobs()[1], lambda one: one.update({name: None}), NOT_SET)  # noqa: B023
 
     def test_a_report_whose_records_went_while_it_was_made_is_not_sent(self):
         for job in self.jobs():
             for words, spoil in (*self.spoiled(), ("every one is gone", lambda: [self.record(name).unlink() for name in ONCE])):
                 self.again()
-                load, ran = lane._load, []
-
-                def read(path):
-                    if str(path).endswith("index-report.json") and not ran:
-                        ran.append(spoil())  # noqa: B023
-                    return load(path)  # noqa: B023
-                with self.subTest(words, settings=job["settings"]), mock.patch.object(lane, "_load", side_effect=read):
-                    outcome, report = self.done(job, "failed")
-                    self.assertEqual((outcome["reason"], report, len(ran)), (NO_RECORD, None, 1))
+                with self.subTest(words, settings=job["settings"]):
+                    self.assertEqual(self.spoiled_at_the_return(job, spoil), (NO_RECORD, None, 1))
 
     def test_a_request_that_was_made_otherwise_is_not_gone_on_with(self):
         for job, name, value in ((self.jobs()[1], "one for true", 1), (self.jobs()[1], "off", False), (self.jobs()[0], "zero for false", 0), (self.jobs()[0], "on", True)):
             with self.subTest(name):
                 self.again()
                 self.begun(job)
-                self.rewritten(lambda identity: identity["generation"]["extra_body"]["chat_template_kwargs"].update(enable_thinking=value))  # noqa: B023
+                self.rewritten(lambda identity: identity["generation"]["extra_body"]["chat_template_kwargs"].update(enable_thinking=value), files=BOTH_FILES)  # noqa: B023
                 self.stopped_with_everything_left(job, ANOTHER, name)
 
     def test_answers_without_the_runs_own_setup_are_not_gone_on_with(self):
@@ -201,7 +222,7 @@ class Both(SameMachine):
 
     def test_a_job_with_both_is_held_to_the_records_too(self):
         job = dict(self.job, slots=4, reasoning=LEVEL, settings=SHORT)
-        for wrong in range(6):
+        for wrong in range(SPOILED):
             self.again()
             self.begun(job)
             words, spoil = self.spoiled()[wrong]

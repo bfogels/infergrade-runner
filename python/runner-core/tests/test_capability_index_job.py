@@ -1314,14 +1314,16 @@ def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished
 
 
 def with_the_lanes_record(asks):
-    """`lane_stand_in`, with what the real lane keeps of each benchmark in its run.json: the identity of the very request, and the context that the server said of itself."""
+    """`lane_stand_in`, with what the real lane keeps of each benchmark: the identity of the very request, the same in its run.json and in its report.json."""
     def run(request, folder, cache, **more):
         report = asks(request, folder, cache, **more)
         record = json.loads((folder / "run.json").read_text())
-        real = lane._identity(request, lane.load_panel(request["panel"]), {}, 1, 2 if "customer" in request else None)
-        record.update(identity=real, identity_sha256=lane._digest(real))
-        record["attempts"][0]["server"] = {"context_tokens_per_slot": request["server"]["context_tokens"]}
+        identity = lane._identity(request, lane.load_panel(request["panel"]), report["identity"].get("harness") or {}, 1, 2 if "customer" in request else None)
+        record.update(identity=identity, identity_sha256=lane._digest(identity))
+        record["attempts"][0]["server"] = {"context_tokens_per_slot": request["server"]["context_tokens"]}  # as llama-server says it of itself
         (folder / "run.json").write_text(json.dumps(record))
+        report.update(identity=identity, identity_sha256=record["identity_sha256"])
+        left_by_the_lane(folder, report, regrade=None)
         return report
     return run
 

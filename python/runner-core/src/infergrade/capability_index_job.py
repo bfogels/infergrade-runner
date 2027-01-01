@@ -360,7 +360,10 @@ def _recorded(job: Mapping[str, Any], run: Any, model: Mapping[str, Any], folder
     """Whether whatever was asked in this run's folder has its record there: of each benchmark of the job, at its own place, of its own panel and of the job's model file.
 
     The places are those of the job, and not the records that are found. A benchmark without a record is one that was never asked, unless its folder holds what only asking
-    leaves, or the report has answers of it (`answered`)."""
+    leaves, or the report has answers of it (`answered`).
+
+    The lane writes one identity into the record and into its own report beside it, whether the benchmark was finished or not. So where that report is there, its identity is
+    that of the record, whole and in its types, by the lane's own digest."""
     try:
         expected, runs, digest = _panels(job, run), folder / "runs", split_model.identity_of(model)
         for name in sorted({*expected, *answered, *(place.name for place in runs.glob("*") if place.is_dir())}):
@@ -369,10 +372,11 @@ def _recorded(job: Mapping[str, Any], run: Any, model: Mapping[str, Any], folder
                 if name in answered or run.unclear(place):
                     return False
                 continue
-            for path in (place / "run.json", place / "report.json"):
-                identity = lane._load(path)["identity"] if path.is_file() else None
-                if identity is not None and (identity["panel_id"] != expected[name] or digest is None or split_model.identity_of(identity["model"]) != digest):
-                    return False
+            identity = lane._load(place / "run.json")["identity"]
+            if not isinstance(identity, dict) or identity["panel_id"] != expected[name] or digest is None or split_model.identity_of(identity["model"]) != digest:
+                return False
+            if (place / "report.json").is_file() and lane._digest(lane._load(place / "report.json")["identity"]) != lane._digest(identity):
+                return False
         return True
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False

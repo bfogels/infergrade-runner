@@ -43,6 +43,14 @@ class Settings(worker.RealRunHere):
         def kept(words):
             self.words.append(list(words))
             return main(words)
+
+        def with_a_server(request, folder, cache, **more):  # the stand-in that the digests of `ORDINARY` were taken with
+            report = asks(request, folder, cache, **more)
+            record = json.loads((folder / "run.json").read_text())
+            record["attempts"][0]["server"] = {"context_tokens_per_slot": request["server"]["context_tokens"]}  # as llama-server says it of itself
+            (folder / "run.json").write_text(json.dumps(record))
+            return report
+        self.without_a_record = with_a_server
         for target, name, value in ((index, "main", kept), (lane, "run", worker.with_the_lanes_record(asks)), (index, "model_file", lambda model, files, say: (str(self.model), model["sha256"])),
                                     (index_job, "_free_bytes", lambda folder: 10**12)):
             patch = mock.patch.object(target, name, value)
@@ -112,7 +120,8 @@ class Settings(worker.RealRunHere):
                                 ("listed", by_name(WITH_A_SAMPLER_FOR_OFF, tier="standard", slots=4), ["--slots", "4"])):
             with self.subTest(name):
                 self.asked.clear()
-                _, report = self.done(job)
+                with mock.patch.object(lane, "run", self.without_a_record):
+                    _, report = self.done(job)
                 self.assertEqual(self.words[-1], ["run", "--model", str(self.folder / "index-model.json"), "--tier-name", "complete" if name == "listed" else "standard", "--hours", "12.0", "--unattended",
                                                   "--output", str(self.folder / "index"), "--files", str(self.work / "state" / index_job.FILES), *more, "--index", CURRENT])
                 del report["written"], report["version"]  # the time, and the format's name, which goes up by itself
@@ -310,10 +319,11 @@ class Settings(worker.RealRunHere):
             self.assertEqual((self.asked, len(self.words)), ([], count))
             worker.shutil.rmtree(self.work / "state")
         self.begun(job)  # and by the lane's own record of a benchmark that was asked
-        record = self.folder / "index" / "runs" / "gpqa_diamond" / "run.json"
-        held = json.loads(record.read_text())
-        held["identity"]["limits"]["output_tokens_per_item"] = 32768
-        record.write_text(json.dumps(held))
+        for name in ("run.json", "report.json"):  # and the lane's report beside it, which has the same identity
+            record = self.folder / "index" / "runs" / "gpqa_diamond" / name
+            held = json.loads(record.read_text())
+            held["identity"]["limits"]["output_tokens_per_item"] = 32768
+            record.write_text(json.dumps(held))
         self.assertEqual(self.done(job, "failed")[0]["reason"], "the folder of this job holds a run with another setup")
 
     @staticmethod
