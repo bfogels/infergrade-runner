@@ -10,6 +10,9 @@ The model is that of a setup of this machine, or one that the job names itself (
 or one GGUF file on Hugging Face at a fixed revision with its SHA-256, or all the files of one that is split into parts
 (`split_model`). Such files are fetched and checked by the run's own code, and only where the worker's owner allowed it (`Machine.model_fetch`).
 
+`reasoning` is how the reference run asks a model file that Runner does not list to think: with the switch on, or at the highest of the levels that its maker
+declares, with the page that says so. It changes no setting of the index, and a job without it is asked as before.
+
 It also says what a worker can run, for the Hub: `offer` names the indexes with their tiers, the setups that allow
 the index, the format of the report and the options a job may use here, so that the Hub does not hand out a job that
 would fail here.
@@ -59,6 +62,9 @@ _REFUSAL = "capability index: "  # how the run's command line begins the sentenc
 _SOURCE = re.compile(r"https://huggingface\.co/[\w.-]+/[\w.-]+/blob/[0-9a-f]{40}/[\w./-]+", re.ASCII)
 MOST_AT_ONCE = 16  # the run's own `--slots 1-16`
 MOST_MODEL_BYTES = 1_000_000_000_000
+REASONING = ("asked", "levels", "source")  # the fields of a job's `reasoning`
+LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")  # what a level can be called there, the lowest first: word for word `settings_rule.LEVELS`, which no module imports
+NOT_ASKED_SO = "the run was not asked to reason as the job says"
 _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _SHA = re.compile(r"[0-9a-f]{64}")
 _WRONG_SHA = "model.sha256 must be the 64 hexadecimal digits of the file's SHA-256"
@@ -175,6 +181,33 @@ def _file_problem(value: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def reasoning_problem(job: Mapping[str, Any]) -> Optional[str]:
+    """Why a job's `reasoning` is refused, or None. `asked` is `on`, for a template with a switch and no levels, or the highest of `levels`, which are all that the maker
+    declares: the index asks every model at its highest, and a server shows a level by rendering another one otherwise. `source` is the page that says so, a citation that
+    Runner does not open. The instruction is of one file under one version of an index, so the job has to name both by their digests. Whether Runner lists the file is asked
+    when the job is run (`_reasoning_here`)."""
+    said, model = job["reasoning"], job.get("model") or {}
+    if not isinstance(said, dict) or set(said) != set(REASONING) or not isinstance(said["asked"], str) or not isinstance(said["levels"], list) or not isinstance(said["source"], str):
+        return "reasoning must have exactly asked, levels and source"
+    if not _definition(job["index"]).get("reasoning"):
+        return "%s does not say how a model is asked to think, so a job for it has no reasoning" % job["index"]
+    if "index_sha256" not in job:
+        return "a job with reasoning must name the version of its index by index_sha256"
+    if "sha256" not in model and split_model.FIELD not in model:
+        return "a job with reasoning must name its model file by its SHA-256"
+    if len(said["source"]) > 300 or not _SOURCE.fullmatch(said["source"]):
+        return "reasoning.source must be a Hugging Face file link at a fixed revision"
+    if said["levels"] != [level for level in LEVELS if level in said["levels"]]:
+        return "reasoning.levels must be what the maker declares, each once and the lowest first, and allows only: %s" % ", ".join(LEVELS)
+    if said["asked"] == batches.ON:
+        return "reasoning.asked is either on, for the switch, or a level, and never both" if said["levels"] else None
+    if said["asked"] not in LEVELS:
+        return "reasoning.asked must be on or one of: %s" % ", ".join(LEVELS)
+    if said["asked"] not in said["levels"][-1:]:
+        return "reasoning.asked must be the highest of reasoning.levels, which is what the index asks at"
+    return None
+
+
 def job_problem(job: Mapping[str, Any]) -> Optional[str]:
     """Why a capability-index job of the right shape is refused, or None. The Hub's rule, with this Runner's definitions."""
     if ("setup" in job) == ("model" in job):
@@ -187,7 +220,65 @@ def job_problem(job: Mapping[str, Any]) -> Optional[str]:
         return _batch_words(_definition(job["index"]))
     if "index_sha256" in job and not _SHA.fullmatch(job["index_sha256"]):
         return "index_sha256 must be the 64 hexadecimal digits of the definition file's SHA-256"
-    return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None)
+    return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None) or (reasoning_problem(job) if "reasoning" in job else None)
+
+
+# How the reference run asks a file ----------------------------------------------------------------
+
+def reasoning_asks(run: Any, machine: Machine) -> Dict[str, Dict[str, List[str]]]:
+    """What a job's `reasoning` can say here, by index: how the switch can stand and the words for a level. Empty where this worker fetches no model that a job names,
+    or has no index that says how a model is asked to think."""
+    return {name: {"switch": [batches.ON], "levels": list(LEVELS)} for name in (definitions(run, machine) if machine.model_fetch else ()) if _definition(name).get("reasoning")}
+
+
+def _entry(job: Mapping[str, Any]) -> Dict[str, Any]:
+    """A job's `reasoning` in the words of a listed model's entry."""
+    return {"switch": True, "levels": list(job["reasoning"]["levels"]), "source": job["reasoning"]["source"]}
+
+
+def _reasoning_here(job: Mapping[str, Any], run: Any, model: Mapping[str, Any]) -> None:
+    """Refuse, before anything is fetched, what this Runner knows otherwise or could not show. Of a file that Runner lists its own entry is the one that says how it is
+    asked, so the job has to say exactly that. Of any other file the job's word is taken, which a server cannot show for one level alone."""
+    listed, said = run.listed_as(model), job["reasoning"]
+    if listed:
+        own = listed.get("reasoning") or {}
+        level = run.asked_to_think({"label": listed["label"], "sha256": model.get("sha256"), "sampler": listed["sampler"], **({"reasoning": own} if own else {})}, None)["thinking"]["level"]
+        if said != {"asked": level, "levels": own.get("levels"), "source": own.get("source")}:
+            raise lane.HarnessError("this Runner lists the job's model file, and not with the reasoning that the job names")
+    elif len(said["levels"]) == 1:
+        raise lane.HarnessError("the job names one level of reasoning alone, and no server can show that its model took it")
+
+
+def _reasoned_as_asked(job: Mapping[str, Any], run: Any, model: Mapping[str, Any], setup: Mapping[str, Any], folder: Path) -> bool:
+    """Whether the setup that a run saved in `folder` is one of this job's tier, index, file, sampler and reasoning, and every benchmark's own request was made with it.
+
+    What is expected is taken from the job and from Runner's own entry of the file (`model`, as the job names it), never from the setup that is looked at."""
+    try:
+        said, listed = job["reasoning"], run.listed_as(model)
+        entry = listed["reasoning"] if listed else _entry(job)
+        asked = run.asked_to_think({"label": model["label"], "sha256": model.get("sha256"), "sampler": job["sampler"], "reasoning": entry}, None)["thinking"]
+        by_the_job = [one["value"] for one in setup["overrides"] if one["name"] == "thinking_levels"]
+        requests = [lane._load(path)["identity"] for path in sorted((folder / "runs").glob("*/run.json"))]
+        return bool(
+            (setup["tier"], setup.get("batch")) == (job["tier"], job.get("batch")) and setup["definition"] == {"index": job["index"], "sha256": job["index_sha256"]}
+            and split_model.identity_of(model) is not None and split_model.identity_of(setup["model"]) == split_model.identity_of(model) and setup["model"]["sampler"] == job["sampler"]
+            and asked["level"] == said["asked"] and setup["reasoning"] == asked
+            and by_the_job == ([] if listed else [{"levels": said["levels"], "source": said["source"]}])
+            and all(one["server"].get(lane.EFFORT) == (said["asked"] if said["levels"] else None) and one["server"].get(lane.LEVELS, []) == said["levels"]
+                    and one["generation"]["extra_body"]["chat_template_kwargs"] == {"enable_thinking": True} for one in requests))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, run.IndexError_):
+        return False
+
+
+def _reports_what_was_saved(run: Any, report: Mapping[str, Any], saved: Mapping[str, Any]) -> bool:
+    """Whether a report says of how it was asked what the run saved in its folder, which `_reasoned_as_asked` has held to the job, with one row for each benchmark of it."""
+    try:
+        kept, digest = run.without_an_address(saved), split_model.digest_field(saved["model"], "model_")
+        return all(report["setup"].get(name) == kept.get(name) for name in ("tier", "batch", "panels", "definition", "model", "reasoning", "overrides")) \
+            and sorted(row["component"] for row in report["components"]) == sorted(kept["panels"]) \
+            and all(row.get(name, value) == value for row in report["components"] for name, value in digest.items())
+    except (KeyError, TypeError, AttributeError):
+        return False
 
 
 # What this machine offers -------------------------------------------------------------------------
@@ -367,14 +458,16 @@ def options(run: Any, machine: Machine, ready: bool) -> Dict[str, Any]:
     `ready` is for jobs that name their model what the claim's list `ready` is for setups: whether one could start now.
     `builtin_identity`: a job may name a built-in model's SHA-256 beside its name, and is refused here where that is another file.
     `split_models`: a job may name a model that is split into several files, by its `split_manifest`.
+    `job_reasoning`: a job may say in `reasoning` how the reference run asks its file to think, in the words that `job_reasoning_asks` has for its index.
     """
-    described = hardware(run)
+    described, asks = hardware(run), reasoning_asks(run, machine)
     memory, free, holds = run.memory_gb(), _free_bytes(machine.files) if machine.files else None, model_memory_bytes(run)
     return {"batch": most_batches(run), "slots": MOST_AT_ONCE, "model_fetch": machine.model_fetch, "ready": bool(machine.model_fetch and ready),
             "builtin_identity": True, "split_models": True, "builtin_models": {name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]}
                                for name, model in sorted(run.MODELS.items())},
             **({} if free is None else {"free_disk_bytes": free}), **({} if memory is None else {"memory_bytes": round(memory * 2**30)}),
-            **({} if holds is None else {"model_memory_bytes": holds}), **({"machine": described} if described else {})}
+            **({} if holds is None else {"model_memory_bytes": holds}), **({"machine": described} if described else {}),
+            **({"job_reasoning": True, "job_reasoning_asks": asks} if asks else {})}
 
 
 def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine: Machine = Machine(), ready: bool = False) -> Dict[str, Any]:
@@ -469,6 +562,8 @@ def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, ch
              "--unattended", "--output", str(folder / "index"), "--files", str(files_folder(folder.parent, machine))]
     for option in ("batch", "slots"):
         words += ["--" + option, str(job[option])] if option in job else []
+    if "reasoning" in job and not index_run().listed_as(model):  # a listed file is asked as its entry says, which is what the job says too
+        words += ["--thinking-levels", ",".join(job["reasoning"]["levels"]) or batches.ON, "--thinking-source", job["reasoning"]["source"]]
     # A job names its index. The line does too where that index goes on from another one: there a tier's word alone can be refused as unclear.
     words += ["--index", index_run().INDEX] if index_run().DEFINITION.get("succeeds") else []
     return words + (["--cards", chosen_cards] if chosen_cards else []), model
@@ -1100,6 +1195,10 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
         known = [_KNOWN[0], *(one for name in names for one in (("could not fetch %s:" % name, "the model file could not be fetched"),
                                                                 ("%s is not the pinned file" % name, "the fetched model file is not the one its sha256 names"))),
                  *([("It was left as it is; move it away", "other files have the names that the parts of the model need")] if manifest else [])]
+    if "reasoning" in job:
+        _reasoning_here(job, index, setup["model"])
+        if record.is_file() and not _reasoned_as_asked(job, index, setup["model"], lane._load(record)["setup"], folder / "index"):
+            raise lane.HarnessError("the folder of this job holds a run with another setup")
     words, model = arguments(job, setup, folder, cards(), machine)
     write_json_atomic(str(folder / "index-model.json"), model)
     asked = _attempts(folder / "index" / "runs")
@@ -1148,4 +1247,11 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
     if not any(row.get("answered") for row in rows):
         why = next((str(row["problem"]) for row in rows if row.get("problem")), "its report gives no reason")
         raise lane.HarnessError("%s: %s" % (_fixed(why, "the capability index run could not ask a single question"), why))
+    if "reasoning" in job:
+        try:
+            saved = lane._load(record)["setup"]
+        except (OSError, ValueError, KeyError, TypeError):
+            saved = {}
+        if not _reasoned_as_asked(job, index, setup["model"], saved, folder / "index") or not _reports_what_was_saved(index, report, saved):
+            raise lane.HarnessError(NOT_ASKED_SO)
     return without_local_folders(report, local_folders(folder, setup, machine), (Path.home().name, os.environ.get("USER"), os.environ.get("LOGNAME"), socket.gethostname()))
