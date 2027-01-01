@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
-from . import capability_index_batches as batches, capability_index_definition as definition, llama_cpp_builds, public_harness as lane
+from . import capability_index_batches as batches, capability_index_definition as definition, llama_cpp_builds, public_harness as lane, llama_cpp_sampler_defaults
 from .paths import runner_root
 
 SERVERS = llama_cpp_builds.TABLE  # where the run reads which llama-server to fetch
@@ -82,7 +82,9 @@ def needed(on_request: bool = True, root: Optional[Path] = None) -> List[str]:
     files.append(STYLE)
     beside = [name for name in (*definition.frozen(), definition.LAST_CANDIDATE) if name != definition.CURRENT] if on_request else []
     files += [of(name) for name in beside]
-    for one in (found, *filter(None, (_read(root, of(name)) for name in beside))):
+    others = [one for one in (_read(root, of(name)) for name in beside) if one]
+    files += [llama_cpp_sampler_defaults.FILE] if any(definition.without_a_maker(one) for one in others) else []  # with which a file is asked that names no settings either
+    for one in (found, *others):
         _add(files, one, pins, on_request, root)
     return list(dict.fromkeys(files))
 

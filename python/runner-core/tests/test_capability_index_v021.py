@@ -199,6 +199,7 @@ class AnOffer(Ran):
         self.assertEqual(said["options"]["settings"][V021], {"reply_limit": said["options"]["settings"][V02]["reply_limit"]})  # thinking can be turned off for listed files alone, and none is asked here
         for place in (said["definitions"], said["indexes"], said["options"]["job_reasoning_asks"], said["options"]["settings"]):
             del place[V021]
+        del said["options"]["default_settings"]  # of v0.2.1 alone
         self.assertEqual(json.dumps(said), before[ANY_MODEL])  # and of v0.2 to the last byte what it said
 
     def test_not_where_its_definition_is_not_there(self):
@@ -407,7 +408,7 @@ class Apart(Ran):
     def test_they_are_two_setups_that_differ_in_the_definition(self):
         self.assertEqual(self.setups[0]["model"]["sampler"], self.setups[1]["model"]["sampler"])
         self.assertFalse(batches.same_run_setup(*self.setups))
-        self.assertEqual(batches.run_wide_apart(*map(batches.recorded_setup, self.setups)), ["definition"])
+        self.assertEqual(batches.run_wide_apart(*map(batches.recorded_setup, self.setups)), ["definition", "settings from"])
 
     def test_they_are_never_pooled(self):
         for name in (V02, V021):
@@ -415,7 +416,7 @@ class Apart(Ran):
             self.assertNotEqual(code, 0, said)
             self.assertIn("no two are of one setup", said)
             self.assertLess(len(found["pooled_runs"]), 2, said)
-            self.assertEqual([(len(one["differs_in"]), one["differs_in"][0].split(" (")[0]) for one in found["separated"]], [(1, "definition")] * 4)
+            self.assertEqual([[words.split(" (")[0] for words in one["differs_in"]] for one in found["separated"]], [["definition", "settings from"]] * 4)
 
     def test_they_are_never_set_against_each_other(self):
         code, said, found = self.told("compare")

@@ -49,7 +49,11 @@ run folder goes on only with the server that began it. No new index definition i
    calls, sampling, the KV cache, Metal or CUDA. Any `bNNNNN` build will do.
 2. On a branch, write the entry with `python3 scripts/propose_llama_cpp_pin.py b13714`. It downloads the archives, compares their digests with
    GitHub's, and prints what is left to do.
-3. Build the Linux archives. Until they are published, the index does not run on Linux, unless `--server-binary` names a server:
+3. Put the build's sampler defaults on record: read them in its source at the build's commit (`common/common.h`), write the record to
+   `runtime/llama_cpp_sampler_defaults.json`, and pin its digest in `llama_cpp_sampler_defaults.py`. A test fails until that is done. Then, on
+   each kind of machine, `python3 scripts/check_llama_cpp_sampler_defaults.py --build b13714 --kind metal --archive <archive> --model <small GGUF> --write`
+   holds it to the server. Without that check, a worker of that kind offers no run with a server's defaults.
+4. Build the Linux archives. Until they are published, the index does not run on Linux, unless `--server-binary` names a server:
 
    ```bash
    gh workflow run portable-linux-runtime.yml --ref <branch> -f index_build=b13714
@@ -57,7 +61,7 @@ run folder goes on only with the server that began it. No new index definition i
    python3 scripts/propose_llama_cpp_pin.py b13714      # again: adds them
    ```
 
-4. On each kind of machine that will collect results, run one small model twice on the old build and twice on the new one. `--server-binary`
+5. On each kind of machine that will collect results, run one small model twice on the old build and twice on the new one. `--server-binary`
    takes the old server. The new build has to finish and be verified, keep thinking apart from the answer, repeat its own replies as well as
    the old one does, and be about as fast. Look at each grade that changed.
 

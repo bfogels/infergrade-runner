@@ -18,7 +18,8 @@ declares, with the page that says so. It changes no setting of the index, and a 
 reference that `settings` changes.
 
 A job for the index beside the current one (capability-index-v0.2.1) is of a model file where InferGrade could not establish the maker's settings. It has no field of its own: it names the file by its link and
-quotes the sampler from that very file's header, which the run holds to the header of the file that it fetched (`capability_index_file_settings`).
+quotes the sampler from that very file's header, which the run holds to the header of the file that it fetched (`capability_index_file_settings`). Where the header names no usable one, its
+sampler has `defaults` in the place of `source`: the step S4, the build and the record of the server's own defaults (`llama_cpp_sampler_defaults`).
 
 It also says what a worker can run, for the Hub: `offer` names the indexes with their tiers, the setups that allow
 the index, the format of the report and the options a job may use here, so that the Hub does not hand out a job that
@@ -46,7 +47,7 @@ import sys
 import urllib.parse
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_evidence as evidence, capability_index_file_settings as file_settings, capability_index_files as files, cleanup_hold, cuda_device_policy, llama_cpp_builds, metal_memory, pinned_files, public_harness as lane, split_model
+from . import capability_index_batches as batches, capability_index_definition as definition, capability_index_evidence as evidence, capability_index_file_settings as file_settings, capability_index_files as files, cleanup_hold, cuda_device_policy, llama_cpp_builds, llama_cpp_sampler_defaults as sampler_defaults, metal_memory, pinned_files, public_harness as lane, split_model
 from .atomic_json import write_json_atomic
 from .kept_folder import Gone, KeptFolder
 from .paths import runner_root
@@ -89,7 +90,7 @@ _ONE_OF_SEVERAL = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.ASCII)
 _KNOWN = (("an incomplete copy was left", "a fetched file could not be copied to its place on this machine's disk"),
           ("need Python", "the benchmark tools need a newer Python than this machine has"),
           ("cannot make an environment", "the Python on this machine cannot make an environment for the benchmark tools"),
-          *((one, one) for one in (file_settings.NO_HEADER, file_settings.NO_SETTINGS, file_settings.NOT_USABLE, file_settings.ANOTHER)),
+          *((one, one) for one in file_settings.WORDS),
           ("is not the one its sha256 names", "the model file is not the one the setup names"),
           ("there is no model file", "the model file of the setup is not there"),
           ("the server exited while loading the model", "the server exited while loading the model"),
@@ -118,7 +119,26 @@ def sampler_problem(value: Any) -> Optional[str]:
         return "sampler must have exactly settings and source"
     if len(value["source"]) > 300 or not _SOURCE.fullmatch(value["source"]):
         return "sampler.source must be a Hugging Face file link at a fixed revision"
-    settings = value["settings"]
+    return _settings_problem(value["settings"])
+
+
+def job_sampler_problem(job: Mapping[str, Any]) -> Optional[str]:
+    """Why a job's sampler is refused, or None: `sampler_problem`, and for the index of files without their maker's settings also the other form, `{"settings", "defaults"}`. That one
+    names the defaults of a pinned server by their build and record, and no page: the link of the job's model says which file is asked, and is no citation of a server."""
+    value = job["sampler"]
+    if not definition.without_a_maker(_definition(job["index"])):
+        return sampler_problem(value)
+    if not isinstance(value, dict) or set(value) not in ({"settings", "source"}, {"settings", "defaults"}):
+        return "sampler must have exactly settings and source, or settings and defaults"
+    if not sampler_defaults.names_them(value):
+        return sampler_problem(value)
+    if not isinstance(value["settings"], dict):
+        return "sampler.settings must be an object"
+    return sampler_defaults.named_problem(value["defaults"]) or (None if set(value["settings"]) == set(lane.SAMPLER_RANGES) else "a sampler with defaults names every one of the seven settings") \
+        or _settings_problem(value["settings"])
+
+
+def _settings_problem(settings: Mapping[str, Any]) -> Optional[str]:
     if set(settings) - set(lane.SAMPLER_RANGES) or "temperature" not in settings:
         return "sampler.settings needs temperature, and allows only: %s" % ", ".join(sorted(lane.SAMPLER_RANGES))
     for name, setting in settings.items():
@@ -232,7 +252,7 @@ def without_a_maker_problem(job: Mapping[str, Any]) -> Optional[str]:
         return "a job for %s must name its version by index_sha256" % job["index"]
     if file_settings.link_of(job.get("model") or {}) is None:
         return "a job for %s must name its model file by its link, and no setup and no built-in model" % job["index"]
-    if not file_settings.cited_from_itself(job["model"], job["sampler"]):
+    if file_settings.step_of(job["sampler"]) == file_settings.STEP and not file_settings.cited_from_itself(job["model"], job["sampler"]):
         return "a job for %s quotes its sampler from the header of its own model file, so sampler.source must be that file at the same commit" % job["index"]
     return None
 
@@ -249,7 +269,7 @@ def job_problem(job: Mapping[str, Any]) -> Optional[str]:
         return _batch_words(_definition(job["index"]))
     if "index_sha256" in job and not _SHA.fullmatch(job["index_sha256"]):
         return "index_sha256 must be the 64 hexadecimal digits of the definition file's SHA-256"
-    return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None) or (reasoning_problem(job) if "reasoning" in job else None) or (settings_problem(job, _definition(job["index"])) if "settings" in job else None) \
+    return job_sampler_problem(job) or (model_problem(job["model"], job["sampler"]) if "model" in job else None) or (reasoning_problem(job) if "reasoning" in job else None) or (settings_problem(job, _definition(job["index"])) if "settings" in job else None) \
         or without_a_maker_problem(job)
 
 
@@ -689,16 +709,20 @@ def options(run: Any, machine: Machine, ready: bool) -> Dict[str, Any]:
     `builtin_identity`: a job may name a built-in model's SHA-256 beside its name, and is refused here where that is another file.
     `split_models`: a job may name a model that is split into several files, by its `split_manifest`.
     `job_reasoning`: a job may say in `reasoning` how the reference run asks its file to think, in the words that `job_reasoning_asks` has for its index.
+    `default_settings`: by index, the defaults of this machine's pinned server that a job's sampler may name, as it has to name them: the step S4, the build and the digest of their record.
+    Without it no job with them fits.
     `settings`: what a job may change in its `settings`, by index (`changes`). Without it no job with `settings` fits, whether the claim is new or renews an earlier one.
     """
     described, changed, asks = hardware(run), changes(run, machine), reasoning_asks(run, machine)
+    beside = [name for name in (definitions(run, machine) if machine.model_fetch else ()) if definition.without_a_maker(_definition(name))]
+    own = sampler_defaults.offered(run.accelerator()) if beside else None
     memory, free, holds = run.memory_gb(), _free_bytes(machine.files) if machine.files else None, model_memory_bytes(run)
     return {"batch": most_batches(run), "slots": MOST_AT_ONCE, "model_fetch": machine.model_fetch, "ready": bool(machine.model_fetch and ready),
             "builtin_identity": True, "split_models": True, "builtin_models": {name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]}
                                for name, model in sorted(run.MODELS.items())},
             **({} if free is None else {"free_disk_bytes": free}), **({} if memory is None else {"memory_bytes": round(memory * 2**30)}),
             **({} if holds is None else {"model_memory_bytes": holds}), **({"machine": described} if described else {}), **({"settings": changed} if changed else {}),
-            **({"job_reasoning": True, "job_reasoning_asks": asks} if asks else {})}
+            **({"job_reasoning": True, "job_reasoning_asks": asks} if asks else {}), **({"default_settings": {name: dict(own) for name in beside}} if own else {})}
 
 
 def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine: Machine = Machine(), ready: bool = False) -> Dict[str, Any]:
@@ -1171,8 +1195,9 @@ def _own_words() -> Dict[Tuple[str, ...], Any]:
     return {
         ("setup", "reasoning", "asked"): levels | highest | {batches.OFF},
         ("setup", "reasoning", "server"): levels | {REASONING_EFFORT},
-        ("setup", file_settings.FIELD, "rule"): frozenset((file_settings.RULE,)), ("setup", file_settings.FIELD, "step"): frozenset((file_settings.STEP,)),
-        ("setup", file_settings.FIELD, "marks"): frozenset((file_settings.MARK, file_settings.TEMPLATE_DEFAULT)), ("setup", file_settings.FIELD, "origins", _ANY): frozenset(("file_header", file_settings.OFF)),
+        ("setup", file_settings.FIELD, "rule"): frozenset((file_settings.RULE,)), ("setup", file_settings.FIELD, "step"): frozenset((file_settings.STEP, sampler_defaults.STEP)),
+        ("setup", file_settings.FIELD, "marks"): frozenset((file_settings.MARK, file_settings.DEFAULT_MARK, file_settings.TEMPLATE_DEFAULT)), ("setup", file_settings.FIELD, "origins", _ANY): frozenset(("file_header", "default", file_settings.OFF)),
+        **{(*place, "defaults", "step"): frozenset((sampler_defaults.STEP,)) for place in (("setup", file_settings.FIELD), ("setup", "model", "sampler"), ("setup", "overrides", "value"))},
         ("setup", "overrides", "value", "asked"): components, ("setup", "overrides", "value", "not_asked"): components,  # of `components`
         ("setup", "overrides", "value", _ANY): panels,  # of `extras` and `extension`, by benchmark
         ("setup", "model", "source", "locator"): locator,
@@ -1421,6 +1446,11 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
     _not_lost(machine, index)
     if definition.without_a_maker(index.DEFINITION) and index.listed_as(job.get("model") or {}):
         raise lane.HarnessError("this Runner lists the job's model file with its maker's settings, which are asked under %s and not under %s" % (definition.CURRENT, index.INDEX))
+    if sampler_defaults.names_them(job["sampler"]):  # of this build, this record and this kind of machine, before anything is fetched
+        try:
+            file_settings.defaults_here(job["sampler"], index.accelerator())
+        except file_settings.NotItsSettings as error:
+            raise lane.HarnessError(str(error)) from None
     if setup is None:
         try:
             setup = fetched_setup(job, index, files_folder(folder.parent, machine))

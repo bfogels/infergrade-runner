@@ -841,6 +841,39 @@
     "component_wall_seconds": 43200
    },
    "index_sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
+  },
+  {
+   "job_version": 1,
+   "type": "capability-index",
+   "model": {
+    "label": "example-model-q4_k_m",
+    "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "size_bytes": 2600225280
+   },
+   "index": "capability-index-v0.2.1",
+   "tier": "quick",
+   "protocol": "reference_v1",
+   "sampler": {
+    "settings": {
+     "temperature": 0.8,
+     "top_p": 0.95,
+     "top_k": 40,
+     "min_p": 0.05,
+     "repeat_penalty": 1.0,
+     "presence_penalty": 0.0,
+     "frequency_penalty": 0.0
+    },
+    "defaults": {
+     "step": "S4",
+     "build": "b13714",
+     "record_sha256": "d5c98cf91368271a2f073297ac9774900c1b55abc09f839ac344061805088f2f"
+    }
+   },
+   "limits": {
+    "component_wall_seconds": 43200
+   },
+   "index_sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
   }
  ],
  "invalid": [
@@ -5159,6 +5192,292 @@
      "component_wall_seconds": 43200
     },
     "index_sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
+   }
+  },
+  {
+   "why": "the defaults of a server, and the link of the file cited for them",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "size_bytes": 2600225280
+    },
+    "index": "capability-index-v0.2.1",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "top_k": 40,
+      "min_p": 0.05,
+      "repeat_penalty": 1.0,
+      "presence_penalty": 0.0,
+      "frequency_penalty": 0.0
+     },
+     "defaults": {
+      "step": "S4",
+      "build": "b13714",
+      "record_sha256": "d5c98cf91368271a2f073297ac9774900c1b55abc09f839ac344061805088f2f"
+     },
+     "source": "https://huggingface.co/example-org/example-model-GGUF/blob/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
+   }
+  },
+  {
+   "why": "the same, under an index that asks with the maker's settings",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "size_bytes": 2600225280
+    },
+    "index": "capability-index-v0.2",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "top_k": 40,
+      "min_p": 0.05,
+      "repeat_penalty": 1.0,
+      "presence_penalty": 0.0,
+      "frequency_penalty": 0.0
+     },
+     "defaults": {
+      "step": "S4",
+      "build": "b13714",
+      "record_sha256": "d5c98cf91368271a2f073297ac9774900c1b55abc09f839ac344061805088f2f"
+     }
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5"
+   }
+  },
+  {
+   "why": "the same, called the step of a file's own settings",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "size_bytes": 2600225280
+    },
+    "index": "capability-index-v0.2.1",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "top_k": 40,
+      "min_p": 0.05,
+      "repeat_penalty": 1.0,
+      "presence_penalty": 0.0,
+      "frequency_penalty": 0.0
+     },
+     "defaults": {
+      "step": "S3",
+      "build": "b13714",
+      "record_sha256": "d5c98cf91368271a2f073297ac9774900c1b55abc09f839ac344061805088f2f"
+     }
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
+   }
+  },
+  {
+   "why": "the same, without the record of the defaults",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "size_bytes": 2600225280
+    },
+    "index": "capability-index-v0.2.1",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "top_k": 40,
+      "min_p": 0.05,
+      "repeat_penalty": 1.0,
+      "presence_penalty": 0.0,
+      "frequency_penalty": 0.0
+     },
+     "defaults": {
+      "step": "S4",
+      "build": "b13714"
+     }
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
+   }
+  },
+  {
+   "why": "the same, with a build that is no build",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "size_bytes": 2600225280
+    },
+    "index": "capability-index-v0.2.1",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "top_k": 40,
+      "min_p": 0.05,
+      "repeat_penalty": 1.0,
+      "presence_penalty": 0.0,
+      "frequency_penalty": 0.0
+     },
+     "defaults": {
+      "step": "S4",
+      "build": "latest",
+      "record_sha256": "d5c98cf91368271a2f073297ac9774900c1b55abc09f839ac344061805088f2f"
+     }
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
+   }
+  },
+  {
+   "why": "the same, with six of the seven settings",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "size_bytes": 2600225280
+    },
+    "index": "capability-index-v0.2.1",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "top_k": 40,
+      "min_p": 0.05,
+      "repeat_penalty": 1.0,
+      "presence_penalty": 0.0
+     },
+     "defaults": {
+      "step": "S4",
+      "build": "b13714",
+      "record_sha256": "d5c98cf91368271a2f073297ac9774900c1b55abc09f839ac344061805088f2f"
+     }
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
+   }
+  },
+  {
+   "why": "the same, with a setting out of its range",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "size_bytes": 2600225280
+    },
+    "index": "capability-index-v0.2.1",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "top_k": 40,
+      "min_p": 1.5,
+      "repeat_penalty": 1.0,
+      "presence_penalty": 0.0,
+      "frequency_penalty": 0.0
+     },
+     "defaults": {
+      "step": "S4",
+      "build": "b13714",
+      "record_sha256": "d5c98cf91368271a2f073297ac9774900c1b55abc09f839ac344061805088f2f"
+     }
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    },
+    "index_sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
+   }
+  },
+  {
+   "why": "the same, without the version of the index",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "model": {
+     "label": "example-model-q4_k_m",
+     "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "size_bytes": 2600225280
+    },
+    "index": "capability-index-v0.2.1",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.8,
+      "top_p": 0.95,
+      "top_k": 40,
+      "min_p": 0.05,
+      "repeat_penalty": 1.0,
+      "presence_penalty": 0.0,
+      "frequency_penalty": 0.0
+     },
+     "defaults": {
+      "step": "S4",
+      "build": "b13714",
+      "record_sha256": "d5c98cf91368271a2f073297ac9774900c1b55abc09f839ac344061805088f2f"
+     }
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
    }
   }
  ]

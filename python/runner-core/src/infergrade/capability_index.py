@@ -4653,7 +4653,8 @@ def model_of(args: argparse.Namespace) -> Dict[str, Any]:
         raise IndexError_(AS_A_JOB % (INDEX, definition.CURRENT))
     model = load_model(args.model, args.sampler, args.sampler_source, args.label, getattr(args, "thinking_levels", None), getattr(args, "thinking_source", None),
                        getattr(args, "model_source", None))
-    if definition.without_a_maker(DEFINITION) and (any(model.get(name) != value for name, value in (job or {}).items()) or listed_as(model) or not file_settings.cited_from_itself(model, model["sampler"])):
+    if definition.without_a_maker(DEFINITION) and (any(model.get(name) != value for name, value in (job or {}).items()) or listed_as(model)
+                                                       or file_settings.step_of(model["sampler"]) == file_settings.STEP and not file_settings.cited_from_itself(model, model["sampler"])):
         raise IndexError_(AS_A_JOB % (INDEX, definition.CURRENT))
     return model
 
@@ -4688,7 +4689,9 @@ def by_hand(args: argparse.Namespace, asked: Mapping[str, Any], panels: Mapping[
     given = set_by_hand(args, setup, model, model.get("sha256"), before.get("overrides") or [], bool(digest) and digest == before.get("server_sha256") and before.get("runtime") != batches.CUSTOM_SERVER)
     lines = []
     if definition.without_a_maker(DEFINITION):  # the sampler is the one that this index asks with, where the header turns out to name it
-        given, lines = [one for one in given if one["name"] != "sampler"], ["The sampler is quoted from the file's own header. This run will not count as a reference run."]
+        given, lines = [one for one in given if one["name"] != "sampler"], [
+            "The sampler is %s. This run will not count as a reference run." % ("quoted from the file's own header" if file_settings.step_of(model["sampler"]) == file_settings.STEP else
+                                                                                 "the defaults of llama.cpp %s, as the job names them" % model["sampler"]["defaults"]["build"])]
     return lines + evidence.by_hand_lines(given, lambda name: COMPONENTS[name]["name"], {name: spec["reply"] for name, spec in COMPONENTS.items()})
 
 
@@ -5030,7 +5033,8 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     of_the_file = {}
     if definition.without_a_maker(DEFINITION):  # before anything is written or asked: the header of the very file that is asked has to say these settings
         try:
-            of_the_file = {file_settings.FIELD: file_settings.of_run(model, Path(found["model"]), manifest["parts"][0]["sha256"] if manifest else found["model_sha256"], lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}))}
+            of_the_file = {file_settings.FIELD: file_settings.of_run(model, Path(found["model"]), manifest["parts"][0]["sha256"] if manifest else found["model_sha256"], lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
+                                                                     kind, (found["server_sha256"], found.get(LIBRARIES)))}
         except file_settings.NotItsSettings as error:
             raise IndexError_("%s. Nothing was asked" % error) from None
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
@@ -5081,6 +5085,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         # A draft changes under one name, and a frozen file could only by mistake. The folder keeps the definition it began under, so its later benchmarks would be another one's under that label.
         changed += ["version of %s" % INDEX] if DEFINITION.get("succeeds") and (before.get("definition") or {}).get("index") == INDEX and before["definition"].get("sha256") != DEFINITION["sha256"] else []
         changed += [key for key in ("sha256", split_model.FIELD, "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
+        changed += ["where its settings are from"] if before.get(file_settings.FIELD) != setup.get(file_settings.FIELD) else []
         changed += ["reply limit of %s" % name for name, limit in setup["reply_limits"].items() if before["reply_limits"].get(name) not in (None, limit)]
         # One fixed limit and limits that escalate are two measurements. A benchmark that this folder has not asked yet may come with either.
         changed += ["escalating reply limits of %s" % name for name in panels if name in before["panels"] and (before.get("reply_ceilings") or {}).get(name) != rising.get(name)]

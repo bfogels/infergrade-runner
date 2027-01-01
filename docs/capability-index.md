@@ -94,8 +94,11 @@ the model is asked with the sampler that the file's own header names (`general.s
 name is switched off. Only a Hub job asks it, because the Hub looks for the makers' settings. A model file in JSON cannot ask it either, also not one that a job wrote. Runner
 refuses a file that it lists, and one whose header does not name exactly the settings that the job quotes. The report says under
 `settings_rule` where each setting is from, with the mark `file_settings`. Such a run is never a reference run, and is never
-pooled or compared with a run of v0.2. The rule also names the server's own defaults for a file whose header names no usable settings. No
-file is asked that way yet: the defaults of the pinned builds are not on record.
+pooled or compared with a run of v0.2. A file whose header names no usable settings is asked with the defaults
+of the pinned llama-server build, all seven sent with each request. They are on record in `runtime/llama_cpp_sampler_defaults.json`, read from
+that build's source and held to its running server. The job names the build and the digest of its record, and the report repeats both, with the
+mark `default_settings`. Another build or record is refused, also where the numbers are the same. So far the record was held to the Metal
+server alone: a worker on CUDA or on a processor does not offer these defaults.
 
 ## How a model is asked
 

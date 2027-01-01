@@ -57,6 +57,7 @@ from infergrade import public_harness_sandbox as sandbox
 from infergrade import public_harness_scicode as scicode
 from infergrade import public_harness_scoring as scoring
 from infergrade import public_harness_tau2 as tau2
+from infergrade import llama_cpp_sampler_defaults
 from infergrade import split_model
 from infergrade.atomic_json import write_json_atomic
 from infergrade.paths import runner_root
@@ -352,8 +353,14 @@ def _checked_escalation(request: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def _check_sampler(value: Any) -> None:
-    chosen = _exact(value, "sampler", {"settings": dict, "source": str})
-    if not re.fullmatch(r"https://huggingface\.co/[\w.-]+/[\w.-]+/blob/[0-9a-f]{40}/[\w./-]+", chosen["source"]):
+    if llama_cpp_sampler_defaults.names_them(value):  # the defaults of a pinned server, named by its build and their record. That is no page, and stands in the place of one
+        chosen = _exact(value, "sampler", {"settings": dict, "defaults": dict})
+        problem = llama_cpp_sampler_defaults.named_problem(chosen["defaults"]) or (None if set(chosen["settings"]) == set(SAMPLER_RANGES) else "a sampler with defaults names every one of the seven settings")
+        if problem:
+            raise HarnessError(problem)
+    else:
+        chosen = _exact(value, "sampler", {"settings": dict, "source": str})
+    if "source" in chosen and not re.fullmatch(r"https://huggingface\.co/[\w.-]+/[\w.-]+/blob/[0-9a-f]{40}/[\w./-]+", chosen["source"]):
         raise HarnessError("sampler.source must be a Hugging Face file link at a fixed revision")
     unknown = sorted(set(chosen["settings"]) - set(SAMPLER_RANGES))
     if unknown or "temperature" not in chosen["settings"]:

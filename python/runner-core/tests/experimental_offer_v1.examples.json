@@ -3135,5 +3135,131 @@
     }
    }
   ]
+ },
+ "with_default_settings": {
+  "about": "The claim of a Runner that asks a model file with its own server's defaults, for an index that asks files without their maker's settings. `options` are beside those of `claim`. `default_settings` has for each such index how a job's sampler has to name them, in the place of a `source`: the step of the settings rule, the build of llama.cpp and the SHA-256 of the record of its defaults. Such a Runner also names `index` in its `definitions`, with `index_sha256`, and takes a model that a job names. A job whose sampler has `defaults` fits only where all three are the same. A claim without `default_settings` fits no such job, whether the claim is new or renews an earlier one. Equal numbers decide nothing. A job whose sampler has a `source` is not held to it.",
+  "index": "capability-index-v0.2.1",
+  "index_sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6",
+  "options": {
+   "default_settings": {
+    "capability-index-v0.2.1": {
+     "step": "S4",
+     "build": "b13714",
+     "record_sha256": "d5c98cf91368271a2f073297ac9774900c1b55abc09f839ac344061805088f2f"
+    }
+   }
+  },
+  "fits": [
+   {
+    "why": "the defaults of the very build and record that the claim names",
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2.1",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.8,
+       "top_p": 0.95,
+       "top_k": 40,
+       "min_p": 0.05,
+       "repeat_penalty": 1.0,
+       "presence_penalty": 0.0,
+       "frequency_penalty": 0.0
+      },
+      "defaults": {
+       "step": "S4",
+       "build": "b13714",
+       "record_sha256": "d5c98cf91368271a2f073297ac9774900c1b55abc09f839ac344061805088f2f"
+      }
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
+    }
+   }
+  ],
+  "does_not_fit": [
+   {
+    "why": "the defaults of an earlier build, which has the same numbers",
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2.1",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.8,
+       "top_p": 0.95,
+       "top_k": 40,
+       "min_p": 0.05,
+       "repeat_penalty": 1.0,
+       "presence_penalty": 0.0,
+       "frequency_penalty": 0.0
+      },
+      "defaults": {
+       "step": "S4",
+       "build": "b13368",
+       "record_sha256": "17df3fcf28aef0418edfbd1c700f1299bd555c800c48adcef656518fbff3a8f4"
+      }
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
+    }
+   },
+   {
+    "why": "the same build, by another record",
+    "job": {
+     "job_version": 1,
+     "type": "capability-index",
+     "model": {
+      "label": "example-model-q4_k_m",
+      "url": "https://huggingface.co/example-org/example-model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/Example-Model-Q4_K_M.gguf",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 2600225280
+     },
+     "index": "capability-index-v0.2.1",
+     "tier": "quick",
+     "protocol": "reference_v1",
+     "sampler": {
+      "settings": {
+       "temperature": 0.8,
+       "top_p": 0.95,
+       "top_k": 40,
+       "min_p": 0.05,
+       "repeat_penalty": 1.0,
+       "presence_penalty": 0.0,
+       "frequency_penalty": 0.0
+      },
+      "defaults": {
+       "step": "S4",
+       "build": "b13714",
+       "record_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     },
+     "limits": {
+      "component_wall_seconds": 43200
+     },
+     "index_sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
+    }
+   }
+  ]
  }
 }
