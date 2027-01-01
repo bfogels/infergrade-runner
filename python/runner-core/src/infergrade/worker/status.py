@@ -8,6 +8,7 @@ from infergrade import transport
 from infergrade.admission import admission_heartbeat_metadata
 from infergrade.cuda_device_policy import policy_heartbeat_metadata
 from infergrade.cuda_job_choices import heartbeat_metadata as choice_heartbeat_metadata
+from infergrade.local_paths import report_without_local_folders
 
 
 @dataclass(frozen=True, repr=False)
@@ -24,7 +25,7 @@ class RunnerStatus:
 
     def fields(self, message: Optional[str] = None) -> Dict[str, Any]:
         """Build the common fields sent to both Hub runner endpoints."""
-        metadata = admission_heartbeat_metadata({"message": message} if message else None)
+        metadata = admission_heartbeat_metadata({"message": report_without_local_folders(message)} if message else None)
         metadata = policy_heartbeat_metadata(metadata)
         return {
             "runner_id": self.worker_id,
@@ -34,7 +35,7 @@ class RunnerStatus:
             "instance_type_id": self.instance_type_id,
             "environment": self.snapshot.get("environment"),
             "contract": self.snapshot.get("contract"),
-            "diagnostics": self.snapshot.get("diagnostics"),
+            "diagnostics": report_without_local_folders(self.snapshot.get("diagnostics")),
             "metadata": choice_heartbeat_metadata(metadata),
         }
 

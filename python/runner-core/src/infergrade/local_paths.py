@@ -3,13 +3,18 @@
 A result on disk names its files by their path, and such a path usually holds the name of the user's account. The Hub cannot
 open any of them. So the copy that is sent names a file of the run by its place in the run folder and any other file by its
 name alone, and does not name any other folder. The files on disk are not changed.
+
+What a job or this machine reports in words (an error, a log line, a readiness check) gets the same treatment in
+`report_without_local_folders`.
 """
 import os
 import re
+from contextlib import suppress
 from typing import Any, Optional
 
 from infergrade.artifact_address import WITHHELD
 from infergrade.ontology import _infer_family_name
+from infergrade.paths import runner_root
 from infergrade.utils import slugify
 
 _REMOTE = re.compile(r"(?i)\s*(?:https?|hf)://")
@@ -29,6 +34,16 @@ _ADDRESS = re.compile(r"(?i)((?<![\w+.-])(?!file:)[a-z][a-z0-9+.-]*://[^\s'\"<>,
 # An account's folder inside a sentence or an option. Its name can hold spaces, which counts where a separator or a quote ends it.
 _ACCOUNT = re.compile(r"(?i)(?<![\w.-])(?:[a-z]:)?[/\\]+(?:Users|home)[/\\]+(?!Shared(?:[/\\\s'\",;:)]|$))"
                       r"(?:(?:[^/\\'\"\n,;:)]|'(?=\w))+(?=[/\\'\"])|[^/\\\s'\",;:)]+)")
+
+# A path inside a text. The Hub's own paths stay, because it tells some failures apart by them.
+_START = r"(?!/(?:v1|api)/)(?:~|[a-z]:)?[/\\]"
+_QUOTED_PATH = re.compile(r"(?i)(['\"`])(%s[^\n]*?)\1" % _START)
+# A drive's name can hold spaces, as an account's can.
+_DRIVE = re.compile(r"(?i)(?<![\w.~/\\-])/Volumes/[^/'\"\n,;:)]+(?=/)")
+# Without quotes a path ends at a space, unless the next word goes on with a separator ("/srv/My models/x").
+_PART = r"[^\s/\\'\"`,;:()<>|]+"
+_BARE_PATH = re.compile(r"(?i)(?<![\w.~/\\-])(?!/(?:v1|api)/)(?:~|(?:[a-z]:)?[/\\]+%(part)s)(?:[/\\]+%(part)s)+"
+                        r"(?:(?<!\.\w{2})(?<!\.\w{3})(?<!\.\w{4}) %(part)s(?:[/\\]+%(part)s)+)?[/\\]*" % {"part": _PART})
 
 
 def _name(path: str) -> str:
@@ -130,4 +145,62 @@ def without_local_folders(value: Any, run_folder: str) -> Any:
         return without_folders_in_id(text(item)) if shown is None else shown
     models(value)
     labels = {slugify(copied): slugify(plain) for copied, plain in {**families, **names}.items()}
+    return walk(value, "")
+
+
+def folders_of(request: Any) -> dict:
+    """The folders and files of this machine that a job's request names, each with what is sent in its place."""
+    places = {}
+    for field in ("output_dir", "quant_artifact_cache_dir"):
+        places[getattr(request, field, None)] = WITHHELD
+    for field in ("model", "quant_artifact", "quant_artifact_resolved_path", "quant_artifact_filename", "run_config_source",
+                  "llama_cpp_cli_path", "llama_cpp_server_path", "llama_cpp_perplexity_path"):
+        value = getattr(request, field, None)
+        if isinstance(value, str) and _is_local_model(value):
+            places[value] = _name(value)
+    known = {}
+    for path, shown in places.items():
+        if isinstance(path, str) and shown:
+            forms = [path]
+            with suppress(OSError, ValueError):  # a name that this system cannot look up must not keep a failure from being reported
+                whole = os.path.expanduser(path)
+                forms += [whole, os.path.abspath(whole), os.path.realpath(whole)]
+            known.update({form: shown for form in forms if re.search(r"[/\\]", form.strip("/\\.~"))})
+    return known
+
+
+def report_without_local_folders(value: Any, known: Optional[dict] = None) -> Any:
+    """A copy of a message, or of a record of messages and checks, that names files of this machine by their name alone.
+
+    `known` is from `folders_of`: it finds a relative path, or one with spaces, that the words around it do not show.
+    """
+    own = str(runner_root())  # a suggested command names files of Runner, and works from Runner's folder as well
+    places = [(re.compile(r"(?<![\w.~/\\-])%s(?![\w-])" % re.escape(path)), shown)
+              for path, shown in sorted((known or {}).items(), key=lambda item: len(item[0]), reverse=True)]
+
+    def text(item: str) -> str:
+        parts = _ADDRESS.split(item)
+        for at in range(0, len(parts), 2):
+            said = parts[at]
+            for path, shown in places:
+                said = path.sub(lambda _found, shown=shown: shown, said)
+            said = re.sub(r"(?<![\w.~/\\-])%s(?:[/\\]+(?=\w)|(?![\w-]))" % re.escape(own),
+                          lambda found: "" if found.group()[-1] in "/\\" else ".", said)
+            said = _QUOTED_PATH.sub(lambda found: found.group(1) + _name(found.group(2)) + found.group(1), said)
+            said = _DRIVE.sub("/Volumes/drive", _ACCOUNT.sub("~", said))
+            parts[at] = _BARE_PATH.sub(lambda found: _name(found.group()), said)
+        return "".join(parts)
+
+    def walk(item: Any, key: str) -> Any:
+        if isinstance(item, dict):
+            return {name: walk(inner, "path" if key == "binaries" else str(name)) for name, inner in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [walk(inner, key) for inner in item]
+        if not isinstance(item, str) or not item:
+            return item
+        if key.endswith("_dir"):
+            return WITHHELD
+        if key in ("path", "requested") or key.endswith("_path"):
+            return next((shown for path, shown in places if path.fullmatch(item)), None) or _name(item)
+        return text(item)
     return walk(value, "")
