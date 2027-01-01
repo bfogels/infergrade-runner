@@ -7,7 +7,7 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
-- **A capability index job can change one setting.** Experimental. Its `settings` hold exactly one change: `{"thinking": "off"}`, or `{"reply_limit": TOKENS}`, one number for every benchmark that the job asks. Such a job must
+- **A capability index job can change one setting.** Experimental. Its `settings` hold exactly one change: `{"thinking": "off"}`, or `{"reply_limit": TOKENS}`, one number for every benchmark that the job asks, in a tier whose benchmarks all have the same limit. Such a job must
   say how many questions are asked at once. A claim says in `options.settings` which reply limits each tier takes and which model files can be asked without thinking, so a Hub gives such a job only to a Runner
   that takes it. The report names the change, and the maker's other sampler where thinking off brings one. A report that does not show the change for every benchmark is not sent, and a job does not continue a run with
   another setting. A job without `settings` runs as before. By hand, `--reply-limit` now refuses a benchmark that is named twice, where the last one used to win.

@@ -138,7 +138,7 @@ class Settings(worker.RealRunHere):
     def test_a_claim_says_which_change_goes_with_which_index_tier_and_model_file(self):
         said = self.offer(drafts=tuple(definition.DRAFTS))["options"]["settings"]
         self.assertEqual(list(said), [CURRENT])  # no draft has both one reply limit and a way of asking to think
-        self.assertEqual(said[CURRENT]["reply_limit"], {"quick": {"at_least": 64, "at_most": 65536, "not": [32768]}, "standard": {"at_least": 64, "at_most": 40960, "not": [8192, 32768]}})
+        self.assertEqual(said[CURRENT]["reply_limit"], {"quick": {"at_least": 64, "at_most": 65536, "not": [32768]}})  # the longer tier has two limits of its own
         off = said[CURRENT]["thinking"]["off"]
         self.assertEqual(off, sorted(set(off)))
         for name, one in index.MODELS.items():
@@ -188,7 +188,7 @@ class Settings(worker.RealRunHere):
     # 4. One reply limit for every benchmark ---------------------------------------------------------
 
     def test_one_number_becomes_the_limit_of_every_benchmark_that_the_tier_or_the_batch_asks(self):
-        for more, asked in (({}, ONCE), ({"tier": "standard"}, (*ONCE, "tau2_retail")), ({"batch": 2}, ONCE)):
+        for more, asked in (({}, ONCE), ({"batch": 2}, ONCE)):
             with self.subTest(more):
                 job = by_name(WITHOUT_ONE, slots=4, settings={"reply_limit": 16384}, **more)
                 words = index_job.arguments(job, {"model": {}}, self.folder, None)[0]
@@ -196,27 +196,40 @@ class Settings(worker.RealRunHere):
                 self.assertEqual(sorted(given), sorted("%s=16384" % name for name in asked))
                 self.asked.clear()
                 _, report = self.done(job)
-                here = [name for name in asked if name not in report["setup"]["left_out"]]  # this stand-in machine has no room for a second model
-                self.assertEqual({name: request["limits"]["output_tokens_per_item"] for name, _, request in self.asked}, dict.fromkeys(here, 16384))
-                self.assertEqual(report["setup"]["reply_limits"], dict.fromkeys(here, 16384))
-                self.assertEqual(report["setup"]["overrides"], [{"name": "reply_limit", "value": dict.fromkeys(here, 16384)}])
+                self.assertEqual({name: request["limits"]["output_tokens_per_item"] for name, _, request in self.asked}, dict.fromkeys(asked, 16384))
+                self.assertEqual(report["setup"]["reply_limits"], dict.fromkeys(asked, 16384))
+                self.assertEqual(report["setup"]["overrides"], [{"name": "reply_limit", "value": dict.fromkeys(asked, 16384)}])
                 self.assertEqual({row["reply_limit"] for row in report["components"]}, {16384})
                 self.assertEqual(set(report["setup"]["context_tokens"].values()), {40960})  # a smaller limit keeps the context
                 worker.shutil.rmtree(self.work / "state")
 
-    def test_the_conversations_of_the_longer_tier_get_the_same_limit_and_are_still_held_one_at_a_time(self):
-        with mock.patch.object(index, "memory_gb", lambda: 64.0):  # room for the second model that they need
-            _, report = self.done(by_name(WITHOUT_ONE, tier="standard", slots=4, settings={"reply_limit": 16384}))
-        every = (*ONCE, "tau2_retail")
-        self.assertEqual((report["setup"]["left_out"], report["setup"]["overrides"]), ({}, [{"name": "reply_limit", "value": dict.fromkeys(every, 16384)}]))
-        self.assertEqual({row["component"]: (row["reply_limit"], *index.batches.at_once_of(row)) for row in report["components"]}, {**dict.fromkeys(ONCE, (16384, 4)), "tau2_retail": (16384, 1)})
-        self.assertEqual(report["setup"]["context_tokens"], {**dict.fromkeys(ONCE, 40960), "tau2_retail": 49152})  # the definition's own
+    MIXED = "the benchmarks of this job do not all have the same reply limit in capability-index-v0.2, so one number for all would be more than one change"
 
-    def test_a_limit_that_is_the_indexs_own_is_no_change_and_one_that_has_no_room_is_no_limit(self):
-        job = by_name(WITHOUT_ONE, slots=4)
-        for tier, limit in (("quick", 32768), ("standard", 32768), ("standard", 8192)):  # tau2 retail's own in the longer tier
-            self.refused(dict(job, tier=tier, settings={"reply_limit": limit}), "settings.reply_limit is a limit that the index has itself in this tier, so it would change nothing for a benchmark")
-        self.refused(dict(job, tier="standard", settings={"reply_limit": 40961}), "settings.reply_limit must be a whole number of tokens from 64 to 40960")
+    def test_a_tier_whose_benchmarks_have_different_limits_is_not_offered_and_its_job_is_refused(self):
+        self.assertNotIn("standard", self.offer()["options"]["settings"][CURRENT]["reply_limit"])
+        job = by_name(WITHOUT_ONE, tier="standard", slots=4)
+        for limit in (4096, 8192, 16384, 32768, 65536):
+            self.refused(dict(job, settings={"reply_limit": limit}), self.MIXED)
+        jobs.validate_job(dict(job, settings={"thinking": "off"}))  # one change in every tier
+
+    def test_whether_a_tier_takes_one_limit_is_read_from_the_definition_and_for_a_batch_from_what_it_asks(self):
+        found, own = definition.load(CURRENT), {"at_least": 64, "at_most": 65536, "not": [32768]}
+        self.assertEqual([index_job.limits_of_a_job(found, tier) for tier in ("quick", "standard")], [own, None])
+        alike = copy.deepcopy(found)
+        alike["components"]["tau2_retail"]["reply_limit_tokens"] = 32768
+        self.assertEqual(index_job.limits_of_a_job(alike, "standard"), {**own, "at_most": 40960})  # its context stays 49,152 and needs room for the question
+        mixed = copy.deepcopy(found)
+        mixed["components"]["ifbench"]["reply_limit_tokens"] = 8192
+        job = by_name(WITHOUT_ONE, slots=4, settings={"reply_limit": 16384})
+        self.assertIsNone(index_job.limits_of_a_job(mixed, "quick"))
+        self.assertEqual(index_job.settings_problem(job, mixed), self.MIXED)
+        self.assertEqual(index_job.settings_problem(dict(job, batch=2), mixed), self.MIXED)
+        panels = {name: panel for name, panel in index.batches.asked(index.TIERS, 2, None, found["batches"])[0].items() if name != "ifbench"}
+        with mock.patch.object(index_job.batches, "asked", return_value=(panels, {"ifbench": "it has no such batch"})):
+            self.assertIsNone(index_job.settings_problem(dict(job, batch=2), mixed))
+
+    def test_a_limit_that_is_the_indexs_own_is_no_change(self):
+        self.refused(by_name(WITHOUT_ONE, slots=4, settings={"reply_limit": 32768}), "settings.reply_limit is the limit that the index has itself, so it would change nothing")
         self.assertEqual(index_job.PROMPT_ROOM, index.PROMPT_ROOM)
 
     def test_a_larger_limit_changes_the_context_too_and_the_report_shows_both(self):

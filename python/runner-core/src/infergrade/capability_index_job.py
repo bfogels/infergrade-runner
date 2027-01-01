@@ -200,16 +200,19 @@ def job_problem(job: Mapping[str, Any]) -> Optional[str]:
 
 # One changed setting ------------------------------------------------------------------------------
 
-def limits_of_a_job(found: Mapping[str, Any], tier: str) -> Optional[Dict[str, Any]]:
-    """The reply limits that a job may set for this tier: the least, the most, and those that one of its benchmarks has anyway (`not`).
+def limits_of_a_job(found: Mapping[str, Any], tier: str, batch: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """The reply limits that a job may set for this tier, or for what this batch of it asks: the least, the most, and the one that the index has itself (`not`).
 
-    None where the tier does not ask every question once: there one limit would also end the asking again, which is a second change. A benchmark with a
-    context of its own, such as a conversation, keeps it under every limit, so the limit has to leave room in it for the question."""
-    if not definition.asks_once(found, tier):
-        return None
+    None where one number would be more than one change: where the tier does not ask every question once, because one limit would also end the asking again, and where
+    the benchmarks do not all have the same limit, because it would lower some and raise others. A benchmark with a context of its own keeps it under every limit,
+    so the limit has to leave room in it for the question."""
     components, tiers = definition.tables(found)[:2]
-    asked = [components[name] for name in tiers[tier]]
-    return {"at_least": LEAST_REPLY, "at_most": min([MOST_REPLY, *(one["context"] - PROMPT_ROOM for one in asked if one.get("context"))]), "not": sorted({one["reply"] for one in asked})}
+    names = (batches.asked(tiers, batch, None, found.get("batches"))[0] if batch else None) or tiers[tier]  # a batch that there is not is refused elsewhere
+    asked = [components[name] for name in names]
+    own = {one["reply"] for one in asked}
+    if not definition.asks_once(found, tier) or len(own) != 1:
+        return None
+    return {"at_least": LEAST_REPLY, "at_most": min([MOST_REPLY, *(one["context"] - PROMPT_ROOM for one in asked if one.get("context"))]), "not": sorted(own)}
 
 
 def settings_problem(job: Mapping[str, Any], found: Mapping[str, Any]) -> Optional[str]:
@@ -225,13 +228,15 @@ def settings_problem(job: Mapping[str, Any], found: Mapping[str, Any]) -> Option
         if "sha256" not in job.get("model", {}):
             return "a job that turns thinking off must name its model file by model.sha256"
     else:
-        allowed, limit = limits_of_a_job(found, job["tier"]), settings["reply_limit"]
-        if allowed is None:
+        allowed, limit = limits_of_a_job(found, job["tier"], job.get("batch")), settings["reply_limit"]
+        if not definition.asks_once(found, job["tier"]):
             return "%s does not ask every question once with one reply limit, so a job cannot change it" % job["index"]
+        if allowed is None:
+            return "the benchmarks of this job do not all have the same reply limit in %s, so one number for all would be more than one change" % job["index"]
         if type(limit) is not int or not allowed["at_least"] <= limit <= allowed["at_most"]:
             return "settings.reply_limit must be a whole number of tokens from %d to %d" % (allowed["at_least"], allowed["at_most"])
         if limit in allowed["not"]:
-            return "settings.reply_limit is a limit that the index has itself in this tier, so it would change nothing for a benchmark"
+            return "settings.reply_limit is the limit that the index has itself, so it would change nothing"
     if "slots" not in job:
         return "a job with settings must say in slots how many questions are asked at once"
     if job["limits"]["component_wall_seconds"] != COMPONENT_SECONDS:
