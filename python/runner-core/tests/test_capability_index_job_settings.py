@@ -43,14 +43,7 @@ class Settings(worker.RealRunHere):
         def kept(words):
             self.words.append(list(words))
             return main(words)
-
-        def with_a_server(request, folder, cache, **more):
-            report = asks(request, folder, cache, **more)
-            record = json.loads((folder / "run.json").read_text())
-            record["attempts"][0]["server"] = {"context_tokens_per_slot": request["server"]["context_tokens"]}  # as llama-server says it of itself
-            (folder / "run.json").write_text(json.dumps(record))
-            return report
-        for target, name, value in ((index, "main", kept), (lane, "run", with_a_server), (index, "model_file", lambda model, files, say: (str(self.model), model["sha256"])),
+        for target, name, value in ((index, "main", kept), (lane, "run", worker.with_the_lanes_record(asks)), (index, "model_file", lambda model, files, say: (str(self.model), model["sha256"])),
                                     (index_job, "_free_bytes", lambda folder: 10**12)):
             patch = mock.patch.object(target, name, value)
             patch.start()

@@ -1313,6 +1313,19 @@ def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished
     return run
 
 
+def with_the_lanes_record(asks):
+    """`lane_stand_in`, with what the real lane keeps of each benchmark in its run.json: the identity of the very request, and the context that the server said of itself."""
+    def run(request, folder, cache, **more):
+        report = asks(request, folder, cache, **more)
+        record = json.loads((folder / "run.json").read_text())
+        real = lane._identity(request, lane.load_panel(request["panel"]), {}, 1, 2 if "customer" in request else None)
+        record.update(identity=real, identity_sha256=lane._digest(real))
+        record["attempts"][0]["server"] = {"context_tokens_per_slot": request["server"]["context_tokens"]}
+        (folder / "run.json").write_text(json.dumps(record))
+        return report
+    return run
+
+
 class RealRunHere(Worker):
     """The real index run on a stand-in machine: the lane, the downloads and the machine are replaced."""
 

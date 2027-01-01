@@ -13,6 +13,10 @@ The model is that of a setup of this machine, or one that the job names itself (
 or one GGUF file on Hugging Face at a fixed revision with its SHA-256, or all the files of one that is split into parts
 (`split_model`). Such files are fetched and checked by the run's own code, and only where the worker's owner allowed it (`Machine.model_fetch`).
 
+`reasoning` is how the reference run asks a model file that Runner does not list to think: with the switch on, or at the highest of the levels that its maker
+declares, with the page that says so. It changes no setting of the index, and a job without it is asked as before. A job can have both: then `reasoning` is the
+reference that `settings` changes.
+
 It also says what a worker can run, for the Hub: `offer` names the indexes with their tiers, the setups that allow
 the index, the format of the report and the options a job may use here, so that the Hub does not hand out a job that
 would fail here.
@@ -29,6 +33,7 @@ import datetime
 import functools
 import importlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -67,6 +72,10 @@ LEAST_REPLY, MOST_REPLY = 64, 65536  # the run's own `--reply-limit`
 PROMPT_ROOM = 8192  # the run's own: what a context has beside the reply, for the question
 COMPONENT_SECONDS = int(evidence.HOURS * 3600)  # the index's own time limit for one benchmark. Another one is a setting that was given too
 NOT_AS_ASKED = "the run was not asked with the setting that the job names"
+REASONING = ("asked", "levels", "source")  # the fields of a job's `reasoning`
+LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")  # what a level can be called there, the lowest first: word for word `settings_rule.LEVELS`, which no module imports
+NOT_ASKED_SO = "the run was not asked to reason as the job says"
+NO_RECORD = "the folder of this job holds answers without the record of how they were asked"
 _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _SHA = re.compile(r"[0-9a-f]{64}")
 _WRONG_SHA = "model.sha256 must be the 64 hexadecimal digits of the file's SHA-256"
@@ -183,6 +192,33 @@ def _file_problem(value: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def reasoning_problem(job: Mapping[str, Any]) -> Optional[str]:
+    """Why a job's `reasoning` is refused, or None. `asked` is `on`, for a template with a switch and no levels, or the highest of `levels`, which are all that the maker
+    declares: the index asks every model at its highest, and a server shows a level by rendering another one otherwise. `source` is the page that says so, a citation that
+    Runner does not open. The instruction is of one file under one version of an index, so the job has to name both by their digests. Whether Runner lists the file is asked
+    when the job is run (`_reasoning_here`)."""
+    said, model = job["reasoning"], job.get("model") or {}
+    if not isinstance(said, dict) or set(said) != set(REASONING) or not isinstance(said["asked"], str) or not isinstance(said["levels"], list) or not isinstance(said["source"], str):
+        return "reasoning must have exactly asked, levels and source"
+    if not _definition(job["index"]).get("reasoning"):
+        return "%s does not say how a model is asked to think, so a job for it has no reasoning" % job["index"]
+    if "index_sha256" not in job:
+        return "a job with reasoning must name the version of its index by index_sha256"
+    if "sha256" not in model and split_model.FIELD not in model:
+        return "a job with reasoning must name its model file by its SHA-256"
+    if len(said["source"]) > 300 or not _SOURCE.fullmatch(said["source"]):
+        return "reasoning.source must be a Hugging Face file link at a fixed revision"
+    if said["levels"] != [level for level in LEVELS if level in said["levels"]]:
+        return "reasoning.levels must be what the maker declares, each once and the lowest first, and allows only: %s" % ", ".join(LEVELS)
+    if said["asked"] == batches.ON:
+        return "reasoning.asked is either on, for the switch, or a level, and never both" if said["levels"] else None
+    if said["asked"] not in LEVELS:
+        return "reasoning.asked must be on or one of: %s" % ", ".join(LEVELS)
+    if said["asked"] not in said["levels"][-1:]:
+        return "reasoning.asked must be the highest of reasoning.levels, which is what the index asks at"
+    return None
+
+
 def job_problem(job: Mapping[str, Any]) -> Optional[str]:
     """Why a capability-index job of the right shape is refused, or None. The Hub's rule, with this Runner's definitions."""
     if ("setup" in job) == ("model" in job):
@@ -195,7 +231,7 @@ def job_problem(job: Mapping[str, Any]) -> Optional[str]:
         return _batch_words(_definition(job["index"]))
     if "index_sha256" in job and not _SHA.fullmatch(job["index_sha256"]):
         return "index_sha256 must be the 64 hexadecimal digits of the definition file's SHA-256"
-    return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None) or (settings_problem(job, _definition(job["index"])) if "settings" in job else None)
+    return sampler_problem(job["sampler"]) or (model_problem(job["model"], job["sampler"]) if "model" in job else None) or (reasoning_problem(job) if "reasoning" in job else None) or (settings_problem(job, _definition(job["index"])) if "settings" in job else None)
 
 
 # One changed setting ------------------------------------------------------------------------------
@@ -272,11 +308,6 @@ def changes(run: Any, machine: Machine) -> Dict[str, Dict[str, Any]]:
     return told
 
 
-def _panels(job: Mapping[str, Any], run: Any) -> Dict[str, str]:
-    """The benchmarks that this job asks, by its tier or its batch, each with its panel."""
-    return dict(batches.asked(run.TIERS, job["batch"], None, run.DEFINITION.get("batches"))[0] if "batch" in job else run.TIERS[job["tier"]])
-
-
 def _setting_here(job: Mapping[str, Any], run: Any, sha256: Optional[str]) -> None:
     """Refuse a change that this Runner does not offer for this model file, before anything is fetched."""
     if "thinking" in job["settings"] and sha256 not in thinks_without(run):
@@ -286,32 +317,128 @@ def _setting_here(job: Mapping[str, Any], run: Any, sha256: Optional[str]) -> No
         raise lane.HarnessError("the job's sampler is not the one that this Runner lists for its model file, so the job would change more than one setting")
 
 
+# How the reference run asks a file ----------------------------------------------------------------
+
+def reasoning_asks(run: Any, machine: Machine) -> Dict[str, Dict[str, List[str]]]:
+    """What a job's `reasoning` can say here, by index: how the switch can stand and the words for a level. Empty where this worker fetches no model that a job names,
+    or has no index that says how a model is asked to think."""
+    return {name: {"switch": [batches.ON], "levels": list(LEVELS)} for name in (definitions(run, machine) if machine.model_fetch else ()) if _definition(name).get("reasoning")}
+
+
+def _entry(job: Mapping[str, Any]) -> Dict[str, Any]:
+    """A job's `reasoning` in the words of a listed model's entry."""
+    return {"switch": True, "levels": list(job["reasoning"]["levels"]), "source": job["reasoning"]["source"]}
+
+
+def _reasoning_here(job: Mapping[str, Any], run: Any, model: Mapping[str, Any]) -> None:
+    """Refuse, before anything is fetched, what this Runner knows otherwise or could not show. Of a file that Runner lists its own entry is the one that says how it is
+    asked, so the job has to say exactly that. Of any other file the job's word is taken, which a server cannot show for one level alone."""
+    listed, said = run.listed_as(model), job["reasoning"]
+    if listed:
+        own = listed.get("reasoning") or {}
+        level = run.asked_to_think({"label": listed["label"], "sha256": model.get("sha256"), "sampler": listed["sampler"], **({"reasoning": own} if own else {})}, None)["thinking"]["level"]
+        if said != {"asked": level, "levels": own.get("levels"), "source": own.get("source")}:
+            raise lane.HarnessError("this Runner lists the job's model file, and not with the reasoning that the job names")
+    elif len(said["levels"]) == 1:
+        raise lane.HarnessError("the job names one level of reasoning alone, and no server can show that its model took it")
+
+
+# What a run was asked, held to its job ------------------------------------------------------------
+# For a job with `settings`, with `reasoning` or with both. What is expected is taken from the job, the definition and Runner's own list, and never from what is looked at.
+
+def _panels(job: Mapping[str, Any], run: Any) -> Dict[str, str]:
+    """The benchmarks that this job asks, by its tier or its batch, each with its panel."""
+    return dict(batches.asked(run.TIERS, job["batch"], None, run.DEFINITION.get("batches"))[0] if "batch" in job else run.TIERS[job["tier"]])
+
+
+def _exactly(one: Any, other: Any) -> bool:
+    """Whether two values of a JSON file are the same, in their types too: to Python 1 is equal to true."""
+    return json.dumps(one, sort_keys=True) == json.dumps(other, sort_keys=True)
+
+
+def _recorded(job: Mapping[str, Any], run: Any, model: Mapping[str, Any], folder: Path, answered: Iterable[str] = ()) -> bool:
+    """Whether whatever was asked in this run's folder has its record there: of each benchmark of the job, at its own place, of its own panel and of the job's model file.
+
+    The places are those of the job, and not the records that are found. A benchmark without a record is one that was never asked, unless its folder holds what only asking
+    leaves, or the report has answers of it (`answered`)."""
+    try:
+        expected, runs, digest = _panels(job, run), folder / "runs", split_model.identity_of(model)
+        for name in sorted({*expected, *answered, *(place.name for place in runs.glob("*") if place.is_dir())}):
+            place = runs / name
+            if not (place / "run.json").is_file():
+                if name in answered or run.unclear(place):
+                    return False
+                continue
+            for path in (place / "run.json", place / "report.json"):
+                identity = lane._load(path)["identity"] if path.is_file() else None
+                if identity is not None and (identity["panel_id"] != expected[name] or digest is None or split_model.identity_of(identity["model"]) != digest):
+                    return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _answered(report: Mapping[str, Any]) -> List[str]:
+    """The benchmarks that a report has answers or a score of."""
+    return [str(row.get("component")) for row in report["components"] if isinstance(row, dict) and (row.get("answered") or row.get("score") is not None)]
+
+
+def _saved_setup(record: Path) -> Dict[str, Any]:
+    """The setup that a run keeps in its folder, or nothing where that cannot be read."""
+    try:
+        return dict(lane._load(record)["setup"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _asked_model(job: Mapping[str, Any], run: Any, model: Mapping[str, Any]) -> Dict[str, Any]:
+    """The run's own way of asking this very file (`model`, as the job or its setup names it): as a reference run does, by Runner's entry of it or by the job's `reasoning`,
+    or without thinking where the job's `settings` say that. With `thinking`, as the run records it, and the sampler that goes with it."""
+    listed = run.listed_as(model)
+    known = {"reasoning": listed["reasoning"]} if "reasoning" in listed else {"reasoning": _entry(job)} if "reasoning" in job and not listed else {}
+    return run.asked_to_think({"label": model["label"], "sha256": model.get("sha256"), "sampler": job["sampler"], **known}, batches.OFF if "thinking" in job.get("settings", {}) else None)
+
+
+def _requests(job: Mapping[str, Any], run: Any, folder: Path) -> Dict[str, Dict[str, Any]]:
+    """The identity of each benchmark's own request, as the lane keeps it. That one that was asked has one is `_recorded`'s to say."""
+    places = {name: folder / "runs" / name / "run.json" for name in _panels(job, run)}
+    return {name: lane._load(path)["identity"] for name, path in places.items() if path.is_file()}
+
+
+_AS_IT_IS = {"level": None, "levels": None, "server": [], "sent": {"enable_thinking": True}}  # under an index that says nothing of how a model is asked to think
+
+
+def _asks_to_think_so(request: Mapping[str, Any], thinking: Mapping[str, Any]) -> bool:
+    """Whether a request asked as `thinking` says: the level that its server was started with, the levels that it was to be told from, and the switch."""
+    off, levels = thinking["level"] == batches.OFF, thinking["levels"] or []
+    return _exactly([request["server"].get(lane.EFFORT), request["server"].get(lane.LEVELS, []), request["generation"]["extra_body"]["chat_template_kwargs"], request.get(lane.THINKING)],
+                    [thinking["level"] if thinking["server"] else None, levels if thinking["server"] or off else [], thinking["sent"], lane.OFF if off else None])
+
+
 def _as_asked(job: Mapping[str, Any], run: Any, model: Mapping[str, Any], setup: Mapping[str, Any], folder: Path) -> bool:
     """Whether a run's setup is that of this job: its tier or batch, its model file (`model`, as the job or its setup names it), its one change and no other.
 
-    What is expected is taken from the job, the definition and Runner's own list, and never from the setup that is looked at. A benchmark that the job asks is
-    there, or the setup says why this machine left it out. The lane's own record of each benchmark that was asked has to show the same limit."""
+    A benchmark that the job asks is there, or the setup says why this machine left it out. The lane's own record of each benchmark that was asked has to show the same
+    limit and the same way of thinking."""
     try:
         expected, left = _panels(job, run), setup.get("left_out") or {}
         here = {name: panel for name, panel in expected.items() if name in setup["panels"] or not left.get(name)}
         limit, off = job["settings"].get("reply_limit"), "thinking" in job["settings"]
         limits = {name: limit or run.COMPONENTS[name]["reply"] for name in here}
         listed = run.listed_as(model)
-        # The run's own way of asking this very file: without thinking, or as a reference run does.
-        asked = run.asked_to_think({"label": model["label"], "sha256": model.get("sha256"), "sampler": job["sampler"], **({"reasoning": listed["reasoning"]} if "reasoning" in listed else {})},
-                                   batches.OFF if off else None)
+        asked = _asked_model(job, run, model)
         follows = evidence.off_sampler({**listed, "sampler": job["sampler"]}) if off else []
         given = {one["name"]: one for one in setup["overrides"]}
-        recorded = {name: lane._load(folder / "runs" / name / "run.json")["identity"]["limits"] for name in here if (folder / "runs" / name / "run.json").is_file()}
+        requests, more = _requests(job, run, folder), () if listed else ("sampler", "thinking_levels") if "reasoning" in job else ("sampler",)
         return bool(
             here and setup["panels"] == here and not set(here) & set(left) and (setup["tier"], setup.get("batch")) == (job["tier"], job.get("batch"))
             and {name: setup["reply_limits"].get(name) for name in here} == limits and not set(setup.get("reply_ceilings") or {}) & set(here)
-            and all(one["output_tokens_per_item"] == limits[name] for name, one in recorded.items())
+            and all(one["limits"]["output_tokens_per_item"] == limits[name] and _asks_to_think_so(one, asked["thinking"] if "thinking" in asked else _AS_IT_IS) for name, one in requests.items() if name in here)
             and (setup["slots"], setup["slots_given"]) == (job["slots"], True)
             and split_model.identity_of(model) is not None and split_model.identity_of(setup["model"]) == split_model.identity_of(model)
-            and setup.get("reasoning") == asked.get("thinking") and setup["model"]["sampler"]["settings"] == asked["sampler"]["settings"]
-            # A file that Runner does not list has its card's sampler among what was given, in a reference run too.
-            and len(given) == len(setup["overrides"]) and set(given) == {*job["settings"], *(() if listed else ("sampler",))}
+            and _exactly(setup.get("reasoning"), asked.get("thinking")) and setup["model"]["sampler"]["settings"] == asked["sampler"]["settings"]
+            # A file that Runner does not list has its card's sampler among what was given, and the levels that its job names, in a reference run too.
+            and len(given) == len(setup["overrides"]) and set(given) == {*job["settings"], *more}
             and (given["thinking"]["value"] == batches.OFF and (given["thinking"].get(evidence.FOLLOWS) or []) == follows if off else given["reply_limit"]["value"] == limits))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, run.IndexError_):
         return False
@@ -320,16 +447,40 @@ def _as_asked(job: Mapping[str, Any], run: Any, model: Mapping[str, Any], setup:
 _SAVED = ("tier", "batch", "round", "panels", "left_out", "protocol", "definition", "seed", "hours", "slots", "slots_given", "at_once", "reply_limits", "reply_ceilings", "reasoning", "overrides", "model")
 
 
-def _says_what_was_run(run: Any, report: Mapping[str, Any], saved: Mapping[str, Any]) -> bool:
-    """Whether a report agrees with the setup that the run saved in its folder, which `_as_asked` has held to the job: the same values, and exactly one row for each
-    benchmark of it, whether that brought a score or not. A partial run says so itself, and only a run in which every counted benchmark has its score is complete."""
+def _reasoned_as_asked(job: Mapping[str, Any], run: Any, model: Mapping[str, Any], setup: Mapping[str, Any], folder: Path) -> bool:
+    """Whether the setup that a run saved in `folder` is one of this job's tier, index, file, sampler and reasoning, and every benchmark's own request was made with it.
+    Where the job's `settings` turn thinking off, the run was asked without, and its setup still has the levels and the page of the reference."""
     try:
-        setup, rows, kept = report["setup"], report["components"], run.without_an_address(saved)
-        held, identity = {row["component"]: row for row in rows}, split_model.digest_field(saved["model"], "model_")
+        said, listed, panels, asked = job["reasoning"], run.listed_as(model), _panels(job, run), _asked_model(job, run, model)
+        reference = _asked_model({name: value for name, value in job.items() if name != "settings"}, run, model)["thinking"]
+        by_the_job = [one["value"] for one in setup["overrides"] if one["name"] == "thinking_levels"]
         return bool(
-            all(setup.get(name) == kept.get(name) for name in _SAVED)
-            and len(rows) == len(held) and {name: row["panel"] for name, row in held.items()} == saved["panels"] and not (report.get("extension") or {}).get("components")
-            and all(row.get(name, digest) == digest for row in rows for name, digest in identity.items())
+            (setup["tier"], setup.get("batch")) == (job["tier"], job.get("batch")) and setup["panels"].items() <= panels.items()
+            and setup["definition"] == {"index": job["index"], "sha256": job["index_sha256"]}
+            and split_model.identity_of(model) is not None and split_model.identity_of(setup["model"]) == split_model.identity_of(model) and setup["model"]["sampler"] == asked["sampler"]
+            and _exactly([reference["level"], reference["levels"], reference["source"]], [said["asked"], said["levels"], said["source"]]) and _exactly(setup["reasoning"], asked["thinking"])
+            and _exactly(by_the_job, [] if listed else [{"levels": said["levels"], "source": said["source"]}])
+            and all(_asks_to_think_so(one, asked["thinking"]) for one in _requests(job, run, folder).values()))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, run.IndexError_):
+        return False
+
+
+def _held_to(job: Mapping[str, Any], run: Any, model: Mapping[str, Any], setup: Mapping[str, Any], folder: Path) -> bool:
+    """Whether a run's saved setup and its requests are those of this job: of its changed setting, of its reasoning, or of both."""
+    return ("settings" not in job or _as_asked(job, run, model, setup, folder)) and ("reasoning" not in job or _reasoned_as_asked(job, run, model, setup, folder))
+
+
+def _reports_what_was_saved(run: Any, report: Mapping[str, Any], saved: Mapping[str, Any]) -> bool:
+    """Whether a report agrees with the setup that the run saved in its folder, which `_held_to` has held to the job: the same values, and exactly one row for each
+    benchmark of it, whether that brought a score or not. A partial run says so itself, and only a run in which every counted benchmark has its score is complete.
+    A row with answers names the model file itself, by the digest of its kind. One without may name none, and never another."""
+    try:
+        setup, rows, kept, answered = report["setup"], report["components"], run.without_an_address(saved), _answered(report)
+        digest, names = split_model.digest_field(saved["model"], "model_"), ("model_sha256", "model_split_manifest_sha256")
+        return bool(
+            all(_exactly(setup.get(name), kept.get(name)) for name in _SAVED)
+            and len(rows) == len(kept["panels"]) and {row["component"]: row["panel"] for row in rows} == kept["panels"] and not (report.get("extension") or {}).get("components")
+            and all({name: row[name] for name in names if name in row} in ((digest,) if row["component"] in answered else (digest, {})) for row in rows)
             and all(row["reply_limit"] == saved["reply_limits"][row["component"]] for row in rows if row.get("answered"))
             and (not report["index"].get("complete") or all(row["counted"] and row["state"] == "complete" for row in rows if not row["diagnostic"])))
     except (KeyError, TypeError, AttributeError):
@@ -513,15 +664,17 @@ def options(run: Any, machine: Machine, ready: bool) -> Dict[str, Any]:
     `ready` is for jobs that name their model what the claim's list `ready` is for setups: whether one could start now.
     `builtin_identity`: a job may name a built-in model's SHA-256 beside its name, and is refused here where that is another file.
     `split_models`: a job may name a model that is split into several files, by its `split_manifest`.
+    `job_reasoning`: a job may say in `reasoning` how the reference run asks its file to think, in the words that `job_reasoning_asks` has for its index.
     `settings`: what a job may change in its `settings`, by index (`changes`). Without it no job with `settings` fits, whether the claim is new or renews an earlier one.
     """
-    described, changed = hardware(run), changes(run, machine)
+    described, changed, asks = hardware(run), changes(run, machine), reasoning_asks(run, machine)
     memory, free, holds = run.memory_gb(), _free_bytes(machine.files) if machine.files else None, model_memory_bytes(run)
     return {"batch": most_batches(run), "slots": MOST_AT_ONCE, "model_fetch": machine.model_fetch, "ready": bool(machine.model_fetch and ready),
             "builtin_identity": True, "split_models": True, "builtin_models": {name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]}
                                for name, model in sorted(run.MODELS.items())},
             **({} if free is None else {"free_disk_bytes": free}), **({} if memory is None else {"memory_bytes": round(memory * 2**30)}),
-            **({} if holds is None else {"model_memory_bytes": holds}), **({"machine": described} if described else {}), **({"settings": changed} if changed else {})}
+            **({} if holds is None else {"model_memory_bytes": holds}), **({"machine": described} if described else {}), **({"settings": changed} if changed else {}),
+            **({"job_reasoning": True, "job_reasoning_asks": asks} if asks else {})}
 
 
 def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]], machine: Machine = Machine(), ready: bool = False) -> Dict[str, Any]:
@@ -618,6 +771,8 @@ def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, ch
         words += ["--" + option, str(job[option])] if option in job else []
     for name, value in job.get("settings", {}).items():  # one number for all becomes the limit of each benchmark that is asked
         words += ["--thinking", value] if name == "thinking" else [word for component in _panels(job, index_run()) for word in ("--reply-limit", "%s=%d" % (component, value))]
+    if "reasoning" in job and not index_run().listed_as(model):  # a listed file is asked as its entry says, which is what the job says too
+        words += ["--thinking-levels", ",".join(job["reasoning"]["levels"]) or batches.ON, "--thinking-source", job["reasoning"]["source"]]
     # A job names its index. The line does too where that index goes on from another one: there a tier's word alone can be refused as unclear.
     words += ["--index", index_run().INDEX] if index_run().DEFINITION.get("succeeds") else []
     return words + (["--cards", chosen_cards] if chosen_cards else []), model
@@ -1251,7 +1406,13 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
                  *([("It was left as it is; move it away", "other files have the names that the parts of the model need")] if manifest else [])]
     if "settings" in job:
         _setting_here(job, index, setup["model"].get("sha256"))
-        if record.is_file() and not _as_asked(job, index, setup["model"], lane._load(record)["setup"], folder / "index"):
+    if "reasoning" in job:
+        _reasoning_here(job, index, setup["model"])
+    held = "settings" in job or "reasoning" in job
+    if held:
+        if not _recorded(job, index, setup["model"], folder / "index"):  # nothing is asked again, and what is there stays
+            raise lane.HarnessError(NO_RECORD)
+        if (record.is_file() or any((folder / "index" / "runs").glob("*/run.json"))) and not _held_to(job, index, setup["model"], _saved_setup(record), folder / "index"):
             raise lane.HarnessError("the folder of this job holds a run with another setup")
     words, model = arguments(job, setup, folder, cards(), machine)
     write_json_atomic(str(folder / "index-model.json"), model)
@@ -1301,11 +1462,10 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
     if not any(row.get("answered") for row in rows):
         why = next((str(row["problem"]) for row in rows if row.get("problem")), "its report gives no reason")
         raise lane.HarnessError("%s: %s" % (_fixed(why, "the capability index run could not ask a single question"), why))
-    if "settings" in job:
-        try:
-            saved = lane._load(record)["setup"]
-        except (OSError, ValueError, KeyError, TypeError):
-            saved = {}
-        if not _as_asked(job, index, setup["model"], saved, folder / "index") or not _says_what_was_run(index, report, saved):
-            raise lane.HarnessError(NOT_AS_ASKED)
+    if held:
+        saved = _saved_setup(record)
+        if not _recorded(job, index, setup["model"], folder / "index", _answered(report)):
+            raise lane.HarnessError(NO_RECORD)
+        if not _held_to(job, index, setup["model"], saved, folder / "index") or not _reports_what_was_saved(index, report, saved):
+            raise lane.HarnessError(NOT_AS_ASKED if "settings" in job else NOT_ASKED_SO)
     return without_local_folders(report, local_folders(folder, setup, machine), (Path.home().name, os.environ.get("USER"), os.environ.get("LOGNAME"), socket.gethostname()))

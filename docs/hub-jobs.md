@@ -136,6 +136,10 @@ This takes capability index jobs that name their own model. The worker then **do
 the benchmark tools**, and runs programs that the model wrote [in a sandbox](sandbox.md). It sends each finished index run to the
 Hub, where index results are [public once the public index is open](capability-index.md#send-a-run-to-the-hub).
 
+A job for a model file that Runner does not list can also say how the reference run asks it to think: with its switch on, or at the highest of the
+levels that its maker declares, and the page that says so (`reasoning`). The report names both. For a listed file Runner's own entry decides, and a
+job that says anything else is refused before anything is downloaded. A job that says nothing is asked at the template's own default, and its report says that.
+
 For models that you prepared yourself, name them first. A job can then ask only for these names, and for no path, address
 or command:
 
