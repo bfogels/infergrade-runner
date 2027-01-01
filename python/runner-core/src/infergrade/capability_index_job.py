@@ -29,6 +29,7 @@ import datetime
 import functools
 import importlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -65,6 +66,7 @@ MOST_MODEL_BYTES = 1_000_000_000_000
 REASONING = ("asked", "levels", "source")  # the fields of a job's `reasoning`
 LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")  # what a level can be called there, the lowest first: word for word `settings_rule.LEVELS`, which no module imports
 NOT_ASKED_SO = "the run was not asked to reason as the job says"
+NO_RECORD = "the folder of this job holds answers without the record of how they were asked"
 _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _SHA = re.compile(r"[0-9a-f]{64}")
 _WRONG_SHA = "model.sha256 must be the 64 hexadecimal digits of the file's SHA-256"
@@ -249,34 +251,83 @@ def _reasoning_here(job: Mapping[str, Any], run: Any, model: Mapping[str, Any]) 
         raise lane.HarnessError("the job names one level of reasoning alone, and no server can show that its model took it")
 
 
+def _panels(job: Mapping[str, Any], run: Any) -> Dict[str, str]:
+    """The benchmarks that this job asks, by its tier or its batch, each with its panel."""
+    return dict(batches.asked(run.TIERS, job["batch"], None, run.DEFINITION.get("batches"))[0] if "batch" in job else run.TIERS[job["tier"]])
+
+
+def _exactly(one: Any, other: Any) -> bool:
+    """Whether two values of a JSON file are the same, in their types too: to Python 1 is equal to true."""
+    return json.dumps(one, sort_keys=True) == json.dumps(other, sort_keys=True)
+
+
+def _recorded(job: Mapping[str, Any], run: Any, model: Mapping[str, Any], folder: Path, answered: Iterable[str] = ()) -> bool:
+    """Whether whatever was asked in this run's folder has its record there: of each benchmark of the job, at its own place, of its own panel and of the job's model file.
+
+    The places are those of the job, and not the records that are found. A benchmark without a record is one that was never asked, unless its folder holds what only asking
+    leaves, or the report has answers of it (`answered`)."""
+    try:
+        expected, runs, digest = _panels(job, run), folder / "runs", split_model.identity_of(model)
+        for name in sorted({*expected, *answered, *(place.name for place in runs.glob("*") if place.is_dir())}):
+            place = runs / name
+            if not (place / "run.json").is_file():
+                if name in answered or run.unclear(place):
+                    return False
+                continue
+            for path in (place / "run.json", place / "report.json"):
+                identity = lane._load(path)["identity"] if path.is_file() else None
+                if identity is not None and (identity["panel_id"] != expected[name] or digest is None or split_model.identity_of(identity["model"]) != digest):
+                    return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _answered(report: Mapping[str, Any]) -> List[str]:
+    """The benchmarks that a report has answers or a score of."""
+    return [str(row.get("component")) for row in report["components"] if isinstance(row, dict) and (row.get("answered") or row.get("score") is not None)]
+
+
+def _saved_setup(record: Path) -> Dict[str, Any]:
+    """The setup that a run keeps in its folder, or nothing where that cannot be read."""
+    try:
+        return dict(lane._load(record)["setup"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
 def _reasoned_as_asked(job: Mapping[str, Any], run: Any, model: Mapping[str, Any], setup: Mapping[str, Any], folder: Path) -> bool:
     """Whether the setup that a run saved in `folder` is one of this job's tier, index, file, sampler and reasoning, and every benchmark's own request was made with it.
 
-    What is expected is taken from the job and from Runner's own entry of the file (`model`, as the job names it), never from the setup that is looked at."""
+    What is expected is taken from the job and from Runner's own entry of the file (`model`, as the job names it), never from the setup that is looked at. That each
+    benchmark has its request on record is `_recorded`'s to say."""
     try:
-        said, listed = job["reasoning"], run.listed_as(model)
+        said, listed, panels = job["reasoning"], run.listed_as(model), _panels(job, run)
         entry = listed["reasoning"] if listed else _entry(job)
         asked = run.asked_to_think({"label": model["label"], "sha256": model.get("sha256"), "sampler": job["sampler"], "reasoning": entry}, None)["thinking"]
         by_the_job = [one["value"] for one in setup["overrides"] if one["name"] == "thinking_levels"]
-        requests = [lane._load(path)["identity"] for path in sorted((folder / "runs").glob("*/run.json"))]
+        requests = [lane._load(path)["identity"] for path in (folder / "runs" / name / "run.json" for name in panels) if path.is_file()]
         return bool(
-            (setup["tier"], setup.get("batch")) == (job["tier"], job.get("batch")) and setup["definition"] == {"index": job["index"], "sha256": job["index_sha256"]}
+            (setup["tier"], setup.get("batch")) == (job["tier"], job.get("batch")) and setup["panels"].items() <= panels.items()
+            and setup["definition"] == {"index": job["index"], "sha256": job["index_sha256"]}
             and split_model.identity_of(model) is not None and split_model.identity_of(setup["model"]) == split_model.identity_of(model) and setup["model"]["sampler"] == job["sampler"]
-            and asked["level"] == said["asked"] and setup["reasoning"] == asked
-            and by_the_job == ([] if listed else [{"levels": said["levels"], "source": said["source"]}])
-            and all(one["server"].get(lane.EFFORT) == (said["asked"] if said["levels"] else None) and one["server"].get(lane.LEVELS, []) == said["levels"]
-                    and one["generation"]["extra_body"]["chat_template_kwargs"] == {"enable_thinking": True} for one in requests))
+            and asked["level"] == said["asked"] and _exactly(setup["reasoning"], asked)
+            and _exactly(by_the_job, [] if listed else [{"levels": said["levels"], "source": said["source"]}])
+            and all(_exactly([one["server"].get(lane.EFFORT), one["server"].get(lane.LEVELS, []), one["generation"]["extra_body"]["chat_template_kwargs"]],
+                             [said["asked"] if said["levels"] else None, said["levels"], {"enable_thinking": True}]) for one in requests))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, run.IndexError_):
         return False
 
 
 def _reports_what_was_saved(run: Any, report: Mapping[str, Any], saved: Mapping[str, Any]) -> bool:
-    """Whether a report says of how it was asked what the run saved in its folder, which `_reasoned_as_asked` has held to the job, with one row for each benchmark of it."""
+    """Whether a report says of how it was asked what the run saved in its folder, which `_reasoned_as_asked` has held to the job, with one row for each benchmark of it.
+    A row with answers names the model file itself, by the digest of its kind. One without may name none, and never another."""
     try:
-        kept, digest = run.without_an_address(saved), split_model.digest_field(saved["model"], "model_")
-        return all(report["setup"].get(name) == kept.get(name) for name in ("tier", "batch", "panels", "definition", "model", "reasoning", "overrides")) \
-            and sorted(row["component"] for row in report["components"]) == sorted(kept["panels"]) \
-            and all(row.get(name, value) == value for row in report["components"] for name, value in digest.items())
+        kept, rows, answered = run.without_an_address(saved), report["components"], _answered(report)
+        digest, names = split_model.digest_field(saved["model"], "model_"), ("model_sha256", "model_split_manifest_sha256")
+        return all(_exactly(report["setup"].get(name), kept.get(name)) for name in ("tier", "batch", "panels", "definition", "model", "reasoning", "overrides")) \
+            and len(rows) == len(kept["panels"]) and {row["component"]: row["panel"] for row in rows} == kept["panels"] \
+            and all({name: row[name] for name in names if name in row} in ((digest,) if row["component"] in answered else (digest, {})) for row in rows)
     except (KeyError, TypeError, AttributeError):
         return False
 
@@ -1197,7 +1248,9 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
                  *([("It was left as it is; move it away", "other files have the names that the parts of the model need")] if manifest else [])]
     if "reasoning" in job:
         _reasoning_here(job, index, setup["model"])
-        if record.is_file() and not _reasoned_as_asked(job, index, setup["model"], lane._load(record)["setup"], folder / "index"):
+        if not _recorded(job, index, setup["model"], folder / "index"):  # nothing is asked again, and what is there stays
+            raise lane.HarnessError(NO_RECORD)
+        if (record.is_file() or any((folder / "index" / "runs").glob("*/run.json"))) and not _reasoned_as_asked(job, index, setup["model"], _saved_setup(record), folder / "index"):
             raise lane.HarnessError("the folder of this job holds a run with another setup")
     words, model = arguments(job, setup, folder, cards(), machine)
     write_json_atomic(str(folder / "index-model.json"), model)
@@ -1248,10 +1301,9 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
         why = next((str(row["problem"]) for row in rows if row.get("problem")), "its report gives no reason")
         raise lane.HarnessError("%s: %s" % (_fixed(why, "the capability index run could not ask a single question"), why))
     if "reasoning" in job:
-        try:
-            saved = lane._load(record)["setup"]
-        except (OSError, ValueError, KeyError, TypeError):
-            saved = {}
+        saved = _saved_setup(record)
+        if not _recorded(job, index, setup["model"], folder / "index", _answered(report)):
+            raise lane.HarnessError(NO_RECORD)
         if not _reasoned_as_asked(job, index, setup["model"], saved, folder / "index") or not _reports_what_was_saved(index, report, saved):
             raise lane.HarnessError(NOT_ASKED_SO)
     return without_local_folders(report, local_folders(folder, setup, machine), (Path.home().name, os.environ.get("USER"), os.environ.get("LOGNAME"), socket.gethostname()))

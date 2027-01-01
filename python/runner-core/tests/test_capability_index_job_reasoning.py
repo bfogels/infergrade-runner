@@ -28,6 +28,7 @@ LEVEL = {"asked": "xhigh", "levels": ["low", "high", "xhigh"], "source": PAGE}
 SWITCH = {"asked": "on", "levels": [], "source": PAGE}
 WITH_LEVELS, WITH_A_SWITCH = "spark-x2.6-4b", "lfm3-1.7b"
 CHANGED, ANOTHER = "the run was not asked to reason as the job says", "the folder of this job holds a run with another setup"
+NO_RECORD = "the folder of this job holds answers without the record of how they were asked"
 
 
 def of_the_list(name):
@@ -45,7 +46,7 @@ class Reasoning(worker.RealRunHere):
     def setUp(self):
         super().setUp()
         self.job = self.by_model(self.linked(), CURRENT, index_sha256=VERSION)  # a file that Runner does not list
-        self.words, main, asks = [], index.main, lane.run
+        self.words, self.requests, main, asks = [], [], index.main, lane.run
 
         def kept(words):
             self.words.append(list(words))
@@ -53,9 +54,10 @@ class Reasoning(worker.RealRunHere):
 
         def with_an_identity(request, folder, cache, **more):
             report = asks(request, folder, cache, **more)
+            self.requests.append(self.asked[-1])
             record = json.loads((folder / "run.json").read_text())
             real = lane._identity(request, lane.load_panel(request["panel"]), {}, 1, 2 if "customer" in request else None)  # the lane's own record of what it asks with
-            record["identity"].update({key: real[key] for key in ("generation", "server")})
+            record.update(identity=real, identity_sha256=lane._digest(real))
             (folder / "run.json").write_text(json.dumps(record))
             return report
         for target, name, value in ((index, "main", kept), (lane, "run", with_an_identity), (index, "model_file", lambda model, files, say: (str(self.model), model["sha256"])),
@@ -85,6 +87,7 @@ class Reasoning(worker.RealRunHere):
         self.asked.clear()
         self.words.clear()
         self.fetched.clear()
+        self.requests.clear()
 
     def refused(self, job, why):
         with self.assertRaises(jobs.JobError) as error:
@@ -333,6 +336,151 @@ class Reasoning(worker.RealRunHere):
         self.ends, self.no_sandbox = lambda component: "finished", "there is none on this machine"
         _, report = self.done(dict(self.job, reasoning=LEVEL))
         self.assertEqual(list(report["setup"]["left_out"]), ["livecodebench"])
+
+    # What was answered has its own record of how it was asked ----------------------------------------
+
+    def record(self, name="gpqa_diamond"):
+        return self.folder / "index" / "runs" / name / "run.json"
+
+    def rewritten(self, change, name="gpqa_diamond"):
+        """A record changed, with the digest that its identity then has."""
+        held = json.loads(self.record(name).read_text())
+        change(held["identity"])
+        self.record(name).write_text(json.dumps({**held, "identity_sha256": lane._digest(held["identity"])}))
+
+    def identity_of(self, name):
+        """The identity that the lane would write for another benchmark of this very job."""
+        panel = index.TIERS["quick"][name]
+        request = next(request for asked, _, request in self.requests if asked == name) if any(asked == name for asked, _, _ in self.requests) else {**self.requests[0][2], "panel": panel}
+        return lane._identity(request, lane.load_panel(panel), {}, 1)
+
+    def spoiled(self):
+        """(what is wrong with the record of a benchmark that was answered, what makes it so)"""
+        def incomplete(identity):
+            held = json.loads(self.record().read_text())
+            self.record().write_text(json.dumps({**held, "state": "incomplete", "identity": identity, "identity_sha256": lane._digest(identity), "attempts": [{"asked": True}]}))
+        return (("it is gone", lambda: self.record().unlink()),
+                ("its folder has the record of another panel", lambda: self.rewritten(lambda identity: (identity.clear(), identity.update(self.identity_of("mmlu_pro"))))),
+                ("it is of another model file", lambda: self.rewritten(lambda identity: identity["model"].update(sha256="0" * 64))),
+                ("it is the whole incomplete record of another panel", lambda: incomplete(self.identity_of("mmlu_pro"))),
+                ("it names no model file", lambda: self.rewritten(lambda identity: identity["model"].pop("sha256"))),
+                ("it cannot be read", lambda: self.record().write_text("{")))
+
+    def stopped_with_everything_left(self, job, reason, before):
+        """The job ends with this reason: nothing is asked, nothing sent, and the answers stay as they were."""
+        answers = (self.folder / "index" / "runs" / "gpqa_diamond" / "report.json").read_bytes()
+        count = len(self.words)
+        outcome, report = self.done(job, "failed")
+        self.assertEqual((outcome["reason"], report, self.asked, len(self.words)), (reason, None, [], count), before)
+        self.assertEqual((self.folder / "index" / "runs" / "gpqa_diamond" / "report.json").read_bytes(), answers)
+
+    def test_a_stopped_run_whose_answers_have_no_record_of_their_own_is_not_gone_on_with(self):
+        for said in (LEVEL, SWITCH):
+            job = dict(self.job, reasoning=said)
+            for wrong in range(6):
+                self.again()
+                self.begun(job)
+                words, spoil = self.spoiled()[wrong]
+                with self.subTest(words, said=said["asked"]):
+                    spoil()
+                    self.stopped_with_everything_left(job, NO_RECORD, words)
+
+    def test_a_record_or_a_setup_with_one_in_the_place_of_true_is_not_gone_on_with(self):
+        job = dict(self.job, reasoning=SWITCH)
+
+        def in_the_record(value):
+            self.rewritten(lambda identity: identity["generation"]["extra_body"]["chat_template_kwargs"].update(enable_thinking=value))
+
+        def in_the_setup(value):
+            saved = self.folder / "index" / "index-run.json"
+            held = json.loads(saved.read_text())
+            held["setup"]["reasoning"]["sent"]["enable_thinking"] = value
+            saved.write_text(json.dumps(held))
+        for spoil in (in_the_record, in_the_setup):
+            for value in (1, 1.0, "true"):
+                with self.subTest(spoil.__name__, value=value):
+                    self.again()
+                    self.begun(job)
+                    spoil(value)
+                    self.stopped_with_everything_left(job, ANOTHER, value)
+
+    def test_a_later_batch_is_held_to_the_panels_that_it_asks(self):
+        for batch, asked in ((5, ["ifbench", "livecodebench"]), (7, ["ifbench"])):
+            self.again()
+            _, report = self.done(dict(self.job, batch=batch, reasoning=LEVEL))
+            self.assertEqual([row["component"] for row in report["components"]], asked)
+
+    def test_answers_without_the_runs_own_setup_are_not_gone_on_with(self):
+        job = dict(self.job, reasoning=LEVEL)
+        self.begun(job)
+        (self.folder / "index" / "index-run.json").unlink()
+        self.stopped_with_everything_left(job, ANOTHER, "the run's setup is gone")
+
+    def test_a_report_whose_records_went_while_it_was_made_is_not_sent(self):
+        """As the worker reads the report, after everything was asked."""
+        for words, spoil in (*self.spoiled(), ("every one is gone", lambda: [self.record(name).unlink() for name in ONCE])):
+            self.again()
+            load, ran = lane._load, []
+
+            def read(path):
+                if str(path).endswith("index-report.json") and not ran:
+                    ran.append(spoil())  # noqa: B023
+                return load(path)  # noqa: B023
+            with self.subTest(words), mock.patch.object(lane, "_load", side_effect=read):
+                outcome, report = self.done(dict(self.job, reasoning=LEVEL), "failed")
+                self.assertEqual((outcome["reason"], report, len(ran)), (NO_RECORD, None, 1))
+
+    def test_an_answered_row_names_the_model_file_itself_and_true_is_true(self):
+        def split(one):
+            one["components"][0]["model_split_manifest_sha256"] = one["components"][0].pop("model_sha256")
+        for words, change in (("no digest", lambda one: one["components"][0].pop("model_sha256")), ("null", lambda one: one["components"][0].update(model_sha256=None)), ("a file's digest as a split set's", split),
+                              ("both kinds", lambda one: one["components"][0].update(model_split_manifest_sha256="0" * 64)), ("another panel", lambda one: one["components"][0].update(panel="another-panel")),
+                              ("sent 1", lambda one: one["setup"]["reasoning"]["sent"].update(enable_thinking=1)), ("sent a word", lambda one: one["setup"]["reasoning"]["sent"].update(enable_thinking="true"))):
+            self.again()
+            with self.subTest(words):
+                self.not_sent(dict(self.job, reasoning=LEVEL), change)
+
+    def test_a_benchmark_that_was_never_asked_needs_no_record(self):
+        job = dict(self.job, reasoning=LEVEL)
+        self.begun(job)
+        self.assertEqual([name for name in ONCE if self.record(name).exists()], ["gpqa_diamond", "mmlu_pro"])
+        _, report = self.done(job)  # two have a record, the second of a benchmark that was cut off, and two have none
+        self.assertEqual({row["component"]: row["state"] for row in report["components"]}, dict.fromkeys(ONCE, "complete"))
+        for left in ({}, {".lock": ""}, {"private/server.log": "the model could not be loaded"}):
+            self.again()
+            self.begun(job)
+            for name, text in left.items():
+                path = self.record("ifbench").parent / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            self.assertTrue(index_job._recorded(job, index, job["model"], self.folder / "index"), left)
+        self.assertFalse(index_job._recorded(job, index, job["model"], self.folder / "index", ["ifbench"]))  # unless the report has answers of it
+
+    def test_a_split_file_has_to_be_the_one_of_every_record_and_row(self):
+        split = next(one["model"] for one in EXAMPLES["valid"] if "split_manifest" in one.get("model", {}))
+        job, manifest = dict(self.job, model=split, reasoning=LEVEL), index_job.split_model.without_links(split["split_manifest"])
+        self.done(dict(self.job, reasoning=LEVEL))
+        folder = self.folder / "index"
+        report, saved = (json.loads((folder / name).read_text()) for name in ("index-report.json", "index-run.json"))
+        self.assertFalse(index_job._recorded(job, index, split, folder))  # the records are of one file
+        for name in ONCE:
+            for path in (self.record(name), self.record(name).with_name("report.json")):
+                held = json.loads(path.read_text())
+                held["identity"]["model"] = {"label": split["label"], "split_manifest": manifest}
+                path.write_text(json.dumps(held))
+        self.assertTrue(index_job._recorded(job, index, split, folder, ONCE))
+        for one in (report["setup"], saved["setup"]):
+            del one["model"]["sha256"]
+            one["model"]["split_manifest"] = manifest
+        self.assertFalse(index_job._reports_what_was_saved(index, report, saved["setup"]))  # its rows name one file
+        for row in report["components"]:
+            del row["model_sha256"]
+        self.assertFalse(index_job._reports_what_was_saved(index, report, saved["setup"]))  # and now none
+        for row in report["components"]:
+            row["model_split_manifest_sha256"] = manifest["sha256"]
+        self.assertTrue(index_job._reports_what_was_saved(index, report, saved["setup"]))
+        self.rewritten(lambda identity: identity["model"]["split_manifest"].update(sha256="0" * 64))
+        self.assertFalse(index_job._recorded(job, index, split, folder))
 
     def test_a_split_file_is_bound_by_its_manifest(self):
         split = next(one["model"] for one in EXAMPLES["valid"] if "split_manifest" in one.get("model", {}))
