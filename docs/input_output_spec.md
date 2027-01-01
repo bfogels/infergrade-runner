@@ -272,6 +272,7 @@ Meaning:
 - an uploaded result holds only options and values that are known to be harmless. Keys, folders, files and addresses are replaced by `[redacted]`. The result on disk keeps them.
 - `publish-run-config` refuses options that hold any of these, and sends nothing.
 - it also refuses a folder for the artifact cache and the path of a llama.cpp program, in `runtime` or as an option.
+- a model or a model file may be named by a repository, an `https://` or `hf://` address, or a plain file name. A path, also a relative one or a `file://` address, is refused.
 
 If omitted:
 

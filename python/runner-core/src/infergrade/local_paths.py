@@ -52,7 +52,7 @@ def _name(path: str) -> str:
     return re.split(r"[/\\]", path.rstrip("/\\"))[-1]
 
 
-def _is_local_model(reference: str) -> bool:
+def is_local_model(reference: str) -> bool:
     """Whether a model is named by a path. `owner/name` is a repository, unless it ends like a file of weights."""
     if _REMOTE.match(reference) or not re.search(r"[/\\]", reference):
         return False
@@ -80,7 +80,7 @@ def _shown(key: str, value: str, run_folder: str, repositories: set) -> Optional
     if key == "artifact_uri":  # without a file of its own, the model is the artifact
         return value if _REMOTE.match(value) or value in repositories else _name(value)
     if key in _MODEL:
-        return _name(value) if _is_local_model(value) else value
+        return _name(value) if is_local_model(value) else value
     if key == "run_config_source":
         return value if _REMOTE.match(value) else _name(value)
     if key == "relative_path" or not (key == "path" or key.endswith(("_path", "_dir"))):
@@ -103,7 +103,7 @@ def without_local_folders(value: Any, run_folder: str) -> Any:
 
     def models(item: Any) -> None:
         for name, inner in item.items() if isinstance(item, dict) else enumerate(item) if isinstance(item, (list, tuple)) else ():
-            if name in _MODEL and isinstance(inner, str) and not _is_local_model(inner):
+            if name in _MODEL and isinstance(inner, str) and not is_local_model(inner):
                 repositories.add(inner)
             copied = _copied_name(inner) if name in _MODEL | _WEIGHTS_FILE and isinstance(inner, str) else None
             if copied:
@@ -132,7 +132,7 @@ def without_local_folders(value: Any, run_folder: str) -> Any:
             sent = {name: walk(inner, str(name)) for name, inner in item.items()}
             model = (item.get("checkpoint") or {}).get("upstream_model_ref") if isinstance(item.get("checkpoint"), dict) else None
             family = item.get("model_family")  # as recorded: in `sent`, an account's folder may already be cut out of it
-            if isinstance(model, str) and _is_local_model(model) and isinstance(family, dict):
+            if isinstance(model, str) and is_local_model(model) and isinstance(family, dict):
                 folders = re.split(r"[/\\]", model.rstrip("/\\"))[:-1]
                 if family.get("publisher") in folders + model.split("/"):  # ontology.py takes the folder of the model for its publisher
                     sent["model_family"] = {**sent["model_family"], "publisher": None}
@@ -161,7 +161,7 @@ def folders_of(request: Any) -> dict:
         places[folder] = WITHHELD
     for field in ("model", "quant_artifact_filename"):
         value = getattr(request, field, None)
-        if isinstance(value, str) and _is_local_model(value):
+        if isinstance(value, str) and is_local_model(value):
             places[value] = _name(value)
     for field in ("quant_artifact", "quant_artifact_resolved_path", "run_config_source",
                   "llama_cpp_cli_path", "llama_cpp_server_path", "llama_cpp_perplexity_path"):

@@ -14,8 +14,8 @@ from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
-from infergrade.artifact_address import without_traces
-from infergrade.local_paths import without_local_folders
+from infergrade.artifact_address import is_plain, without_traces
+from infergrade.local_paths import is_local_model, without_local_folders
 from infergrade.pairing import TokenIdentity, load_runner_profile
 from infergrade.request import HUB_FORBIDDEN_RUNTIME_FIELDS
 from infergrade.run_configs import build_run_config_document
@@ -627,10 +627,35 @@ def materialize_agent_work_candidate(
     raise RuntimeError("agent work materialization retry budget exhausted")
 
 
+def _model_files_of_this_machine(request_payload: Dict[str, Any]) -> List[str]:
+    """The fields that name a model or its file by anything else than a repository, a web address without a key, or a plain name."""
+    run = request_payload.get("run") or {}
+    weights = (request_payload.get("artifacts") or {}).get("quantized_weights") or {}
+    model = run.get("model")
+
+    def shareable(name: str, value: Any) -> bool:
+        if value is None:
+            return True
+        if not isinstance(value, str) or not is_plain(value):
+            return False
+        if name != "artifacts.quantized_weights.filename":
+            if name == "run.model" or value == model:  # `owner/name` is a repository here
+                return not is_local_model(value)
+            if re.match(r"(?:https?|hf)://", value):
+                return True
+        return not re.search(r"[/\\]", value)  # Runner opens anything else as a file, `folder/name` too
+
+    fields = {"run.model": model, "run.quant_artifact": run.get("quant_artifact"),
+              "artifacts.quantized_weights.uri": weights.get("uri"), "artifacts.quantized_weights.filename": weights.get("filename")}
+    return [name for name, value in fields.items() if not shareable(name, value)]
+
+
 def _require_shareable_request(request_payload: Dict[str, Any]) -> None:
     """Refuse a request that names a folder of this machine or holds a private backend option. No message repeats a value."""
-    overrides, runtime = [request_payload.get(name) for name in ("overrides", "runtime")]
-    for name, section in (("overrides", overrides), ("runtime", runtime)):
+    overrides, runtime, run, artifacts = [request_payload.get(name) for name in ("overrides", "runtime", "run", "artifacts")]
+    weights = artifacts.get("quantized_weights") if isinstance(artifacts, dict) else None
+    for name, section in (("overrides", overrides), ("runtime", runtime), ("run", run), ("artifacts", artifacts),
+                          ("artifacts.quantized_weights", weights)):
         if section is not None and not isinstance(section, dict):
             raise PrivateRunConfigError("The run config was not sent. Its `%s` is not a set of named fields." % name)
     selector = (runtime or {}).get("runtime_selector")
@@ -643,6 +668,14 @@ def _require_shareable_request(request_payload: Dict[str, Any]) -> None:
             "The run config was not sent. It names a folder or a program of this machine in %s, and a published config would "
             "pass that on. Leave it out of the config. If a run needs it, give it to `infergrade run` on the machine that runs "
             "it." % ", ".join("runtime." + name for name in named)
+        )
+    files = _model_files_of_this_machine(request_payload)
+    if files:
+        raise PrivateRunConfigError(
+            "The run config was not sent. It names a model or a file by a path of this machine, or by an address with a key in "
+            "it, in %s, and a published config would pass that on. Name a repository (`owner/name`) or a public `https://` or "
+            "`hf://` address, and give a file name without folders. To run a local file, use `infergrade run` on the machine "
+            "that holds it." % ", ".join(files)
         )
     flags = (overrides or {}).get("backend_flags")
     if flags is None:
@@ -670,8 +703,8 @@ def publish_run_config(
 ) -> Dict[str, Any]:
     """Publish a run config derived from a local request payload.
 
-    Backend options that may hold something private, and folders of this machine, are refused and not replaced: a config with
-    a placeholder in it would run with that placeholder.
+    Backend options that may hold something private, and folders and model files of this machine, are refused and not
+    replaced: a config with a placeholder in it would run with that placeholder.
     """
     _require_shareable_request(request_payload)
     payload = build_run_config_document(

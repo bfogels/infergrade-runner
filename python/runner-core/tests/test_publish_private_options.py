@@ -1,8 +1,11 @@
-"""A published run config holds no private value of the backend options and no folder of this machine."""
+"""A published run config holds no private value of the backend options, and no folder or model file of this machine."""
 import own_folders  # noqa: F401  (first: this module's tests get folders of their own)
 
 import contextlib
 import io
+import json
+import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -14,6 +17,12 @@ PRIVATE = [
     ["--ctx-size 8192 --api-key " + MARK], ["--new-option", MARK], ["--" + MARK],
     ["--lora", "[redacted]"],  # copied from an uploaded result: a run would take it for a file
 ]
+LOCAL_FILES = [  # on either system, whatever system runs this
+    "/srv/%s/a.gguf", "~/%s/a.gguf", "./%s/a.gguf", "../%s/a.gguf", "%s/a.gguf", "my models/%s/a", "file:///srv/%s/a.gguf", "FILE:///srv/%s/a",
+    "C:\\Users\\%s\\a.gguf", "C:/Users/%s/a.gguf", "models\\%s\\a.gguf", "..\\%s/a.gguf", "\\\\server\\%s\\a.gguf", "//server/%s/a.gguf",
+    "https://user:%s@files.test/a.gguf", "https://files.test/a.gguf?key=%s",
+]
+LOCAL_FILES = [form % MARK for form in LOCAL_FILES]
 HARMLESS = ["--ctx-size=2048", "--hf-repo", "Example/Tiny-GGUF:Q4_K_M", "--jinja"]
 
 
@@ -81,6 +90,61 @@ class PublishPrivateOptionsTests(unittest.TestCase):
         with self.assertRaises(transport.PrivateRunConfigError):
             transport.publish_run_config("https://hub.example.com", {"overrides": [MARK]}, "n")
         self.request.assert_not_called()
+
+    def test_the_command_sends_no_path_of_a_model_or_its_file(self):
+        for place in LOCAL_FILES:
+            cases = {"artifacts.quantized_weights.filename": ["--quant-artifact", "hf://org/model/a.gguf", "--quant-artifact-filename", place]}
+            if not place.startswith("https:"):  # the command cuts a key out of an address itself
+                cases.update({"run.model": ["--model", place], "run.quant_artifact": ["--quant-artifact", place]})
+            for field, given in cases.items():
+                with self.subTest(field=field, place=place):
+                    said = self.command(HARMLESS, *given)
+                    self.assertIn("was not sent", said)
+                    self.assertIn(field, said)
+                    self.assertNotIn(MARK, said)
+                    self.request.assert_not_called()
+
+    def test_a_request_file_sends_no_path_of_a_model_or_its_file(self):
+        run = {"model": "org/model", "backend": "llama.cpp", "tier": "canary"}
+        for place in ("/srv/%s/a.gguf" % MARK, "C:\\Users\\%s\\a.gguf" % MARK):
+            for request in ({"run": {**run, "model": place}}, {"run": {**run, "quant_artifact": place}},
+                            {"run": run, "artifacts": {"quantized_weights": {"uri": place}}},
+                            {"run": run, "artifacts": {"quantized_weights": {"uri": "hf://org/model/a.gguf", "filename": place}}}):
+                with self.subTest(request=request), tempfile.TemporaryDirectory() as folder:
+                    path = os.path.join(folder, "request.json")
+                    with open(path, "w", encoding="utf-8") as handle:
+                        json.dump(request, handle)
+                    said = self.command([], "--request-file", path)
+                    self.assertIn("was not sent", said)
+                    self.assertNotIn(MARK, said)
+                    self.request.assert_not_called()
+
+    def test_a_direct_call_sends_no_path_of_a_model_or_its_file(self):
+        for place in LOCAL_FILES + [{"path": MARK}, [MARK]]:
+            for field in ("model", "quant_artifact"):
+                with self.subTest(field=field, place=place):
+                    self.assertIn("run." + field, self.refused(HARMLESS, run={"model": "org/model", field: place}))
+            for field in ("uri", "filename"):
+                with self.subTest(field=field, place=place):
+                    self.assertIn("quantized_weights." + field, self.refused(HARMLESS, artifacts={"quantized_weights": {field: place}}))
+        self.refused(HARMLESS, run={"model": "org/model"}, artifacts={"quantized_weights": {"filename": "org/model"}})
+        for place in ("%s/a" % MARK, "a/%s" % MARK):  # Runner opens this as a file in a folder, unless it is the model's own name
+            self.assertIn("run.quant_artifact", self.refused(HARMLESS, run={"model": "org/model", "quant_artifact": place}))
+        for more in ({"run": [MARK]}, {"artifacts": [MARK]}, {"artifacts": {"quantized_weights": MARK}}):
+            with self.subTest(more=more):
+                self.refused(HARMLESS, **more)
+
+    def test_a_repository_an_address_and_a_plain_name_are_sent(self):
+        for model, artifact, filename in (
+            ("org/model", None, None), ("model", "a.gguf", "a.gguf"), ("org/model", "org/model", None),
+            ("org/model.v1-GGUF:Q4_K_M", "hf://org/model/sub/a.gguf", "a.gguf"),
+            ("hf://org/model", "https://files.test/org/a.gguf", "a b.gguf"), ("https://files.test/org/model", "hf://org/model@main/a.gguf", None),
+        ):
+            with self.subTest(model=model, artifact=artifact):
+                run, weights = {"model": model, "quant_artifact": artifact}, {"uri": artifact, "filename": filename}
+                self.publish(HARMLESS, run=run, artifacts={"quantized_weights": weights})
+                sent = self.request.call_args.kwargs["payload"]["request"]
+                self.assertEqual((sent["run"], sent["artifacts"]["quantized_weights"]), (run, weights))
 
     def test_an_image_and_a_runtime_without_a_path_are_sent(self):
         runtime = {"backend_image": "ubuntu:latest", "artifact_cache_dir": None, "runtime_selector": {"accelerator": "metal"}}
