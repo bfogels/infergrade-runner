@@ -14,7 +14,7 @@ v0.2 is the second draft with one reply limit for both tiers, every question ask
 capability-index-v0.2.json.sha256 beside it holds its digest, and a test holds the file to it. This script stays as the record of how
 the file was made. A change, also one of a harness lock or a scoring version, is a new name with a file of its own.
 
-v0.2.1 is v0.2 for the model files whose makers publish no sampler settings that a program can read. It says with which settings those are
+v0.2.1 is v0.2 for the model files where InferGrade could not establish the maker's sampler settings. It says with which settings those are
 asked (`settings_without_a_maker`), and is v0.2 in everything else (`without_a_maker` has every place where it is not).
 """
 from __future__ import annotations
@@ -215,23 +215,23 @@ def frozen(d):
 def without_a_maker(d, sha256):
     """v0.2.1 from v0.2, whose file has this digest. Five places differ: the two names, what it goes back to, what it answers, and the one added rule."""
     d = dict(d, index="capability-index-v0.2.1", name="Capability index v0.2.1",
-             what_it_answers="How capable is this model file on the kinds of work people use local models for, run with the settings that the file itself names, or with its server's defaults where it names none? "
-                             "For files whose makers publish no settings that a program can read.")
+             what_it_answers="How capable is this model file on the kinds of work people use local models for, run with the settings that the file itself names, or with the defaults of the llama-server build that Runner pins where it names no usable ones? "
+                             "For files where InferGrade could not establish the maker's settings from the available records.")
     added = {
         "succeeds": {"based_on": {"index": "capability-index-v0.2", "sha256": sha256}},
         "protocol": {"settings_without_a_maker": {
             "rule": "v1",
-            "what": "For a model file whose maker publishes no sampler settings that a program can read. Which files those are is what the settings rule says (schemas/settings_rule/v1, its steps S3 and S4). "
-                    "A file with its maker's settings is not asked under this index: it is asked under capability-index-v0.2.",
+            "what": "For a model file where InferGrade could not establish the maker's sampler settings from the available records. Which files those are is what the settings rule says (schemas/settings_rule/v1, its steps S3 and S4). "
+                    "A file whose maker's settings are established is not asked under this index: it is asked under capability-index-v0.2.",
             "steps": {
                 "S3": {"outcome": "file_header", "mark": "file_settings",
-                       "what": "The file's own header names settings (general.sampling.*, with a temperature), and nobody has established that its publisher is the model's maker. "
+                       "what": "The file's own header names usable settings (general.sampling.*, with a temperature), and nobody has established that its publisher is the model's maker. "
                                "The model is asked with those settings. A setting that the header does not name is switched off."},
                 "S4": {"outcome": "default", "mark": "default_settings",
-                       "what": "Neither the maker nor the file's header names settings. The model is asked with the defaults of the llama-server build that Runner pins. "
-                               "They are taken from a reviewed record of that very build's defaults. Without such a record no file is asked this way."}},
+                       "what": "InferGrade could not establish the maker's settings, and the file's header names no usable settings: a header that names some and no temperature names none that are used. "
+                               "The model is asked with the defaults of the llama-server build that Runner pins. They are taken from a reviewed record of that very build's defaults. Without such a record no file is asked this way."}},
             "sent": "Every setting is sent with each request, also one that is switched off and one that is the server's default. So a later change of a server's defaults changes no run.",
-            "recorded": "The setup of a run records the step, and for each setting where it came from: file_header, default, or off.",
+            "recorded": "The setup of a run records the step, and for each setting where it came from: file_header, default, or off. With a server's defaults it also records the build and the digest of their record.",
             "never_a_reference": "Such a run carries the mark of its step and is never a reference result. It is never pooled with a run of capability-index-v0.2, and never compared with one as the same measurement. "
                                  "The name of the protocol, reference_v1, is that of the mode in which questions are asked, and says nothing else."}}}
     return {name: value for key, one in d.items() for name, value in ((key, one), *added.get(key, {}).items())}

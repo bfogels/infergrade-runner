@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import contextvars
 import hashlib
 import http.client
 import importlib
@@ -50,7 +51,7 @@ from infergrade import capability_index_definition as definition  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402 - `run --batch` and `pool`
 from infergrade import capability_index_html  # noqa: E402
 from infergrade import capability_index_evidence as evidence  # noqa: E402
-from infergrade import capability_index_file_settings as file_settings  # noqa: E402 - the settings of a file whose maker publishes none, for the index beside v0.2
+from infergrade import capability_index_file_settings as file_settings  # noqa: E402 - the settings of a file where its maker's could not be established, for the index beside v0.2
 from infergrade import capability_index_migrate as migrate  # noqa: E402 - `migrate`: what two definitions differ in, and what a run is worth under another
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import __version__, agent_tasks  # noqa: E402
@@ -4631,22 +4632,34 @@ def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, 
     return [words + ".", *(["The largest now: %s" % largest_programs()] if at_a_terminal() else [])], fits
 
 
+# The model of the job that the worker runs now, for an index that only a job asks under. It is set by `capability_index_job` around the one call of `main` for that job, and by nothing else.
+# No file, option or variable sets it: whatever is written down can be copied, and would then say of any run that a job had chosen it.
+_JOB: contextvars.ContextVar[Optional[Mapping[str, Any]]] = contextvars.ContextVar("the model of the job that a worker runs", default=None)
+
+
+@contextlib.contextmanager
+def for_a_job(model: Mapping[str, Any]) -> Iterator[None]:
+    """For the worker alone: what runs inside is the run of a job for this very model file and sampler. Over on every way out."""
+    token = _JOB.set(json.loads(json.dumps(model)))  # a copy: nothing that holds the original can change it
+    try:
+        yield
+    finally:
+        _JOB.reset(token)
+
+
 def model_of(args: argparse.Namespace) -> Dict[str, Any]:
-    if definition.without_a_maker(DEFINITION) and Path(args.model).suffix.lower() != ".json":
+    job = _JOB.get()
+    if definition.without_a_maker(DEFINITION) and job is None:  # before the file that the line names is read, and long before anything is fetched
         raise IndexError_(AS_A_JOB % (INDEX, definition.CURRENT))
     model = load_model(args.model, args.sampler, args.sampler_source, args.label, getattr(args, "thinking_levels", None), getattr(args, "thinking_source", None),
                        getattr(args, "model_source", None))
-    held = model.get(file_settings.FROM)
-    if definition.without_a_maker(DEFINITION):
-        if held != {"rule": file_settings.RULE, "step": file_settings.STEP} or listed_as(model) or not file_settings.cited_from_itself(model, model["sampler"]):
-            raise IndexError_(AS_A_JOB % (INDEX, definition.CURRENT))
-    elif held is not None:
-        raise IndexError_("the model file says that its settings are not its maker's, and %s takes no such model" % INDEX)
+    if definition.without_a_maker(DEFINITION) and (any(model.get(name) != value for name, value in (job or {}).items()) or listed_as(model) or not file_settings.cited_from_itself(model, model["sampler"])):
+        raise IndexError_(AS_A_JOB % (INDEX, definition.CURRENT))
     return model
 
 
-# Whether a maker publishes settings is read from the maker's own pages by the settings rule, and nothing here opens those. So it is never taken from a command line.
-AS_A_JOB = ("%s is asked as a Hub job names it, and not by hand: it is for model files whose makers publish no settings, which the Hub finds out from the makers' pages. "
+# Whether the maker's settings can be established is read from the maker's own pages by the settings rule, and nothing here opens those. So it is never taken from a person's word.
+AS_A_JOB = ("%s is asked as a Hub job names it, and not by hand: it is for model files where InferGrade could not establish the maker's settings, which the Hub looks for. "
             "To ask a file by hand, name its sampler with --sampler and --sampler-source under %s")
 
 
@@ -4675,7 +4688,7 @@ def by_hand(args: argparse.Namespace, asked: Mapping[str, Any], panels: Mapping[
     given = set_by_hand(args, setup, model, model.get("sha256"), before.get("overrides") or [], bool(digest) and digest == before.get("server_sha256") and before.get("runtime") != batches.CUSTOM_SERVER)
     lines = []
     if definition.without_a_maker(DEFINITION):  # the sampler is the one that this index asks with, where the header turns out to name it
-        given, lines = [one for one in given if one["name"] != "sampler"], ["The sampler is quoted from the file's own header, and not from its maker. This run will not count as a reference run."]
+        given, lines = [one for one in given if one["name"] != "sampler"], ["The sampler is quoted from the file's own header. This run will not count as a reference run."]
     return lines + evidence.by_hand_lines(given, lambda name: COMPONENTS[name]["name"], {name: spec["reply"] for name, spec in COMPONENTS.items()})
 
 

@@ -1,4 +1,4 @@
-"""capability-index-v0.2.1: v0.2 for model files whose makers publish no sampler settings that a program can read.
+"""capability-index-v0.2.1: v0.2 for model files where InferGrade could not establish the maker's sampler settings from the available records.
 
 What can go wrong with it: v0.2 changes with it; it differs from v0.2 in more than the one rule that was decided; a file with its maker's settings, or one that Runner lists, is asked
 under it; a run says settings that are not those of its file's header; or a run of it is taken for one of v0.2. No model, server or harness runs here.
@@ -27,7 +27,7 @@ from infergrade import capability_index_batches as batches, capability_index_def
 
 V02, V021 = "capability-index-v0.2", "capability-index-v0.2.1"
 FILE = definition.FOLDER / (V021 + ".json")
-SHA256 = "7c77cdb062695cc637845fc2672b5fdd6c1392fbd164e8776c20ddadb2a8ed29"
+SHA256 = "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
 ANY_MODEL = index_job.Machine(model_fetch=True)
 HEADER = {"general.sampling.temp": 0.7, "general.sampling.top_p": 0.95, "general.sampling.top_k": 20}
 SETTINGS = {"temperature": 0.7, "top_p": 0.95, "top_k": 20}
@@ -227,11 +227,11 @@ class ARun(Ran):
             self.assertEqual(request[2]["sampler"]["settings"], FULL)
         for name in ("index-report.txt", "index-report.html"):
             text = (self.folder / "index" / name).read_text(encoding="utf-8").replace("&#x27;", "'").replace("&#39;", "'")
-            self.assertIn("the file's own header names them, and not its maker", text)
+            self.assertIn("the file's own header names them, and InferGrade could not establish its maker's", text)
             self.assertIn("the sampler, quoted from the file's own header (", text)
             self.assertNotIn("quoted from the model's card", text)
         said = "\n".join(map(str, self.said))
-        self.assertIn("The sampler is quoted from the file's own header, and not from its maker. This run will not count as a reference run.", said)
+        self.assertIn("The sampler is quoted from the file's own header. This run will not count as a reference run.", said)
         self.assertNotIn("the model's card", said)
 
     def test_with_a_level_it_has_the_one_mark(self):
@@ -288,6 +288,81 @@ class ARun(Ran):
         _, report = self.done(self.job)
         for name in ("off", "file", "header", "template", "S3", "v1", "settings"):
             self.assertEqual(index_job.without_local_folders(report, [], (name,))["setup"]["settings_rule"], report["setup"]["settings_rule"], name)
+
+
+class OnlyTheWorker(Ran):
+    """That a job chose these settings is known from the worker that runs the job, and from nothing that a file or a command line can say."""
+
+    def by_hand(self, command, model, *more, output="by-hand"):
+        """(exit code, what was said) of a command that a person types."""
+        out, self.servers = io.StringIO(), []
+        place = self.work / output
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), mock.patch.object(index, "server_files", side_effect=lambda *_: self.servers.append(1)), mock.patch.object(index, "prepare", side_effect=lambda *_, **__: self.servers.append(1) or {}):
+            code = index.main([command, "--model", str(model), "--index", V021, "--tier-name", "standard", "--output", str(place), *more])
+        return code, out.getvalue()
+
+    def refused(self, model, *more):
+        self.fetched.clear()
+        self.asked.clear()
+        for command in ("plan", "run"):
+            with self.subTest(command=command, more=more):
+                code, said = self.by_hand(command, model, *more)
+                self.assertEqual((code, "is asked as a Hub job names it" in said, self.fetched, self.servers, self.asked), (2, True, [], [], []), said)
+                self.assertFalse((self.work / "by-hand").exists())
+
+    def test_a_model_file_that_somebody_wrote_is_refused_whatever_it_says_of_itself(self):
+        one, path = self.job["model"], self.work / "manual.json"
+        plain = {"label": one["label"], "url": one["url"], "sha256": one["sha256"], "bytes": one["size_bytes"], "sampler": self.job["sampler"]}
+        for more in ({}, {"settings_from": {"rule": "v1", "step": "S3"}}, {"settings_rule": {"rule": "v1", "step": "S3"}}, {"job": True, "asked_by_a_job": True}):
+            path.write_text(json.dumps({**plain, **more}))
+            self.refused(path)
+
+    def test_the_workers_own_model_file_is_refused_by_hand(self):
+        for job, flags in ((self.job, ()), (self.job_for(reasoning=REASONING), ("--thinking-levels", "low,high,xhigh", "--thinking-source", PAGE))):
+            self.done(job)
+            written, copy_ = self.folder / "index-model.json", self.work / "copied.json"
+            copy_.write_bytes(written.read_bytes())
+            held = (self.folder / "index" / "index-run.json").read_bytes()
+            for path in (copy_, written):
+                self.refused(path, *flags)
+            # Nor in the folder of the job itself, where its run is.
+            code, said = self.by_hand("run", written, *flags, output=str(self.folder / "index"))
+            self.assertEqual((code, self.servers, (self.folder / "index" / "index-run.json").read_bytes()), (2, [], held), said)
+
+    def test_the_scope_ends_with_the_job_however_that_ends(self):
+        written = self.work / "manual.json"
+        main = index.main
+        for ending in (None, KeyboardInterrupt(), SystemExit(2), RuntimeError("a fault")):
+            def ends(words, ending=ending):
+                self.assertIsNotNone(index._JOB.get())
+                code = main(words)
+                if ending is not None:
+                    raise ending
+                return code
+            self.ends = lambda component: "finished"
+            with mock.patch.object(index, "main", ends):
+                self.done(self.job, "completed" if ending is None else "interrupted" if isinstance(ending, KeyboardInterrupt) else "failed")
+            self.assertIsNone(index._JOB.get())
+            written.write_bytes((self.folder / "index-model.json").read_bytes())
+            self.refused(written)
+
+    def test_inside_it_only_the_jobs_own_model_and_sampler_are_taken(self):
+        self.done(self.job)
+        held = json.loads((self.folder / "index-model.json").read_text())
+        path = self.work / "other.json"
+        with index.working_by(V021), index.for_a_job(held):
+            for change in ({"sha256": "0" * 64}, {"sampler": {**held["sampler"], "settings": {**held["sampler"]["settings"], "top_k": 40}}}, {"url": held["url"].replace("Example", "Other")}):
+                path.write_text(json.dumps({**held, **change}))
+                with self.assertRaisesRegex(index.IndexError_, "is asked as a Hub job names it"):
+                    index.model_of(index.argparse.Namespace(model=str(path), sampler=None, sampler_source=None, label=None))
+            path.write_text(json.dumps(held))
+            self.assertEqual(index.model_of(index.argparse.Namespace(model=str(path), sampler=None, sampler_source=None, label=None))["sha256"], held["sha256"])
+
+    def test_a_job_for_v0_2_opens_no_scope(self):
+        seen, main = [], index.main
+        with mock.patch.object(index, "main", lambda words: seen.append(index._JOB.get()) or main(words)):
+            self.done(self.job_for(V02))
+        self.assertEqual(seen, [None])
 
 
 class AModelInSeveralFiles(unittest.TestCase):

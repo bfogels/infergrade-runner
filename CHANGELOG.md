@@ -17,10 +17,10 @@ incremental changes only — see the git history.
   a folder of a run with the same instruction, and sends no report that shows another. For a listed file its own entry decides, and a job that says anything else is refused. A claim says `job_reasoning`, and in
   `job_reasoning_asks` the words that it takes. A Runner from before this refuses such a job. A job without `reasoning` runs as before.
 
-- **capability-index-v0.2.1, for model files whose makers publish no sampler settings.** Experimental. It is v0.2 with one rule more: such a file is asked with the settings that its own header names
+- **capability-index-v0.2.1, for model files where InferGrade could not establish the maker's sampler settings.** Experimental. It is v0.2 with one rule more: such a file is asked with the settings that its own header names
   (`general.sampling.*`), and what the header does not name is switched off. Only a Hub job asks under it, and only a worker that fetches the models that jobs name offers it. Runner refuses a file that it lists, and one whose
   header does not name exactly the settings that the job quotes. The report says in `setup.settings_rule` where each setting is from, with the mark `file_settings`. Such a run is never a reference run, is not pooled with a run of
-  v0.2 and is not compared with one. The definition also has a step for a file whose header names nothing, the server's own defaults. Runner does not ask that one: no reviewed record of them exists. v0.2, its jobs and its runs
+  v0.2 and is not compared with one. The definition also has a step for a file whose header names no usable settings, the defaults of the pinned server. Runner does not ask that one: no reviewed record of them exists. v0.2, its jobs and its runs
   are as before. A run under v0.2.1 is the first that uses the settings rule's module, to read the header.
 
 - **An index run weighs the time of one reply when it chooses how many questions to ask at once.** On a Mac it passes over numbers at which a reply of the full limit would probably not end within a request's

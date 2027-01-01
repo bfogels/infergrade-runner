@@ -89,12 +89,12 @@ run, then 0.2, and 0.2.1 beside it. Scores of 0.1 and 0.2 are not comparable. Th
 The last definition before it can still be asked by hand, with `--index capability-index-v1.0-candidate.16 --tier quick`, and is no
 longer taken as a Hub job.
 
-**v0.2.1 is for model files whose makers publish no settings.** It asks the questions of v0.2 and differs from it in one rule:
+**v0.2.1 is for model files where InferGrade could not establish the maker's settings** from the available records. It asks the questions of v0.2 and differs from it in one rule:
 the model is asked with the sampler that the file's own header names (`general.sampling.*`), and what the header does not
-name is switched off. Only a Hub job asks it, because the Hub reads the makers' pages to find out which files those are. Runner
+name is switched off. Only a Hub job asks it, because the Hub looks for the makers' settings. A model file in JSON cannot ask it either, also not one that a job wrote. Runner
 refuses a file that it lists, and one whose header does not name exactly the settings that the job quotes. The report says under
 `settings_rule` where each setting is from, with the mark `file_settings`. Such a run is never a reference run, and is never
-pooled or compared with a run of v0.2. The rule also names the server's own defaults for a file whose header says nothing. No
+pooled or compared with a run of v0.2. The rule also names the server's own defaults for a file whose header names no usable settings. No
 file is asked that way yet: the defaults of the pinned builds are not on record.
 
 ## How a model is asked

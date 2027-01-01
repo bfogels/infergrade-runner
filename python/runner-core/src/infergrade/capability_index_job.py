@@ -17,7 +17,7 @@ or one GGUF file on Hugging Face at a fixed revision with its SHA-256, or all th
 declares, with the page that says so. It changes no setting of the index, and a job without it is asked as before. A job can have both: then `reasoning` is the
 reference that `settings` changes.
 
-A job for the index beside the current one (capability-index-v0.2.1) is of a model file whose maker publishes no settings. It has no field of its own: it names the file by its link and
+A job for the index beside the current one (capability-index-v0.2.1) is of a model file where InferGrade could not establish the maker's settings. It has no field of its own: it names the file by its link and
 quotes the sampler from that very file's header, which the run holds to the header of the file that it fetched (`capability_index_file_settings`).
 
 It also says what a worker can run, for the Hub: `offer` names the indexes with their tiers, the setups that allow
@@ -787,7 +787,7 @@ def arguments(job: Mapping[str, Any], setup: Mapping[str, Any], folder: Path, ch
     used: the run starts the llama-server that the index pins, with the context each benchmark needs. For a job that
     names its model, `setup` is what `fetched_setup` made of it.
     """
-    model = {**setup["model"], "sampler": job["sampler"], **({file_settings.FROM: {"rule": file_settings.RULE, "step": file_settings.STEP}} if definition.without_a_maker(index_run().DEFINITION) else {})}
+    model = {**setup["model"], "sampler": job["sampler"]}
     # A job holds the tier's id. The line says it in the one form that can mean no other tier: in every candidate that is --tier and the id.
     words = ["run", "--model", str(folder / "index-model.json"), *definition.tier_arguments(index_run().DEFINITION, job["tier"]), "--hours", repr(hours_of(job["limits"]["component_wall_seconds"])),
              "--unattended", "--output", str(folder / "index"), "--files", str(files_folder(folder.parent, machine))]
@@ -1447,7 +1447,8 @@ def _run_here(job: Mapping[str, Any], folder: Path, setup: Optional[Mapping[str,
     asked = _attempts(folder / "index" / "runs")
     out, err = _Lines(say, listen_for=index.NOTHING_ELSE), _Lines(say, refusals=True, listen_for=index.NOTHING_ELSE)
     try:
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), index.watched(getattr(say, "fetching", lambda stage, there, whole: None)):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), index.watched(getattr(say, "fetching", lambda stage, there, whole: None)), \
+                index.for_a_job(model) if definition.without_a_maker(index.DEFINITION) else contextlib.nullcontext():  # the one place that says that a job chose this: nothing that is written down does
             code = index.main(words)
     except KeyboardInterrupt:  # a second request to stop, while the first was being followed
         raise InterruptedError from None

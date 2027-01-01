@@ -1,4 +1,4 @@
-"""The settings of a model file whose maker publishes none: what capability-index-v0.2.1 asks it with, and where each of them is from.
+"""The settings of a model file where InferGrade could not establish the maker's from the available records: what capability-index-v0.2.1 asks it with, and where each of them is from.
 
 A run under that definition is of a file for which the settings rule (`settings_rule`) ends at its step S3: the file's own header names the sampler, and nobody has established that
 its publisher is the model's maker. Which files those are follows from the maker's documents, which Runner does not read. The Hub applies the rule and names the step in its choice of
@@ -9,7 +9,7 @@ the index. What Runner knows for itself is held here, for every such run:
 - **the header of the file on this machine names exactly these settings**, by the rule's own reading of it. What it does not name is switched off.
 
 Step S4, a server's own defaults, is in the definition and is not asked by this version: there is no reviewed record of the defaults of a build that Runner pins, and none is guessed.
-Nothing here runs for any other index. The rule is loaded only when a run needs it.
+That a job chose this file and this step is known from the worker alone (`capability_index.for_a_job`), and from nothing that a file says. Nothing here runs for any other index. The rule is loaded only when a run needs it.
 """
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ from . import capability_index_batches as batches, gguf, split_model
 
 RULE, STEP = "v1", "S3"  # of the settings rule, and the one of its steps that is asked here
 MARK, TEMPLATE_DEFAULT = "file_settings", "template_default_thinking"  # the rule's own names for the marks that such a run can have
-FROM = "settings_from"  # in the model file that a job writes for its run: which step of which rule the settings are of
 FIELD = "settings_rule"  # in a run's setup
 OFF = "off"  # where a setting is from that the header does not name
 _LINK = re.compile(r"https://huggingface\.co/([\w.-]+/[\w.-]+)/(?:resolve|blob)/([0-9a-f]{40})/([\w./+-]+)", re.ASCII)
@@ -83,4 +82,4 @@ def words(setup: Mapping[str, Any]) -> Optional[str]:
     if not held:
         return None
     named = [setting for setting, origin in held["origins"].items() if origin != OFF]
-    return "%s: the file's own header names them, and not its maker. Every other setting is off. Not a reference run" % ", ".join(named)
+    return "%s: the file's own header names them, and InferGrade could not establish its maker's. Every other setting is off. Not a reference run" % ", ".join(named)

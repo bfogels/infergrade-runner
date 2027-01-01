@@ -50,13 +50,13 @@
    "current_from": null,
    "current_until": null,
    "measured": [
-    "The questions of 0.2, for model files whose makers publish no settings that a program can read"
+    "The questions of 0.2, for model files where InferGrade could not establish the maker's settings from the available records"
    ],
-   "note": "Such a file is asked with the settings that the file itself names. Its run carries a mark, is never a reference result, and is not compared with a run of 0.2.",
+   "note": "Such a file is asked with the settings that the file itself names, or with the defaults of the pinned llama-server build where it names no usable ones. Its run carries a mark, is never a reference result, and is not compared with a run of 0.2.",
    "definition": {
     "index": "capability-index-v0.2.1",
     "file": "runtime/capability_index/capability-index-v0.2.1.json",
-    "sha256": "7c77cdb062695cc637845fc2672b5fdd6c1392fbd164e8776c20ddadb2a8ed29"
+    "sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
    },
    "catalog": null
   }

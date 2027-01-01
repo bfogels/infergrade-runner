@@ -36,8 +36,8 @@ capability-index-v0.2 is the current index, made from the second draft. Its stat
 worker offers it. A file can say since: a `name` of the index for people; and one limit alone in a tier's `limits`. Then every question is asked
 once (`asks_once`), and nothing about how it is asked is left to the machine. And `reasoning`: at which level of its thinking a model is asked.
 
-capability-index-v0.2.1 stands beside v0.2 and does not follow it. It is v0.2 with one rule more (`settings_without_a_maker`): with which settings a model file is asked whose
-maker publishes none. It is released too, is never the one that is asked by itself, and no run of it is taken together with one of v0.2, or set against one.
+capability-index-v0.2.1 stands beside v0.2 and does not follow it. It is v0.2 with one rule more (`settings_without_a_maker`): with which settings a model file is asked where
+InferGrade could not establish its maker's. It is released too, is never the one that is asked by itself, and no run of it is taken together with one of v0.2, or set against one.
 """
 
 from __future__ import annotations
@@ -260,7 +260,7 @@ def tier_name(definition: Mapping[str, Any], tier: str) -> str:
 
 
 def without_a_maker(definition: Mapping[str, Any]) -> bool:
-    """Whether this index is the one for model files whose makers publish no settings. A run of it is no measurement of any other index, and never a reference."""
+    """Whether this index is the one for model files where InferGrade could not establish the maker's settings. A run of it is no measurement of any other index, and never a reference."""
     return WITHOUT_A_MAKER in definition
 
 

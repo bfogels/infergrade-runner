@@ -8,25 +8,25 @@
   "index": "capability-index-v0.2",
   "sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5"
  },
- "what_it_answers": "How capable is this model file on the kinds of work people use local models for, run with the settings that the file itself names, or with its server's defaults where it names none? For files whose makers publish no settings that a program can read.",
+ "what_it_answers": "How capable is this model file on the kinds of work people use local models for, run with the settings that the file itself names, or with the defaults of the llama-server build that Runner pins where it names no usable ones? For files where InferGrade could not establish the maker's settings from the available records.",
  "protocol": "reference_v1",
  "settings_without_a_maker": {
   "rule": "v1",
-  "what": "For a model file whose maker publishes no sampler settings that a program can read. Which files those are is what the settings rule says (schemas/settings_rule/v1, its steps S3 and S4). A file with its maker's settings is not asked under this index: it is asked under capability-index-v0.2.",
+  "what": "For a model file where InferGrade could not establish the maker's sampler settings from the available records. Which files those are is what the settings rule says (schemas/settings_rule/v1, its steps S3 and S4). A file whose maker's settings are established is not asked under this index: it is asked under capability-index-v0.2.",
   "steps": {
    "S3": {
     "outcome": "file_header",
     "mark": "file_settings",
-    "what": "The file's own header names settings (general.sampling.*, with a temperature), and nobody has established that its publisher is the model's maker. The model is asked with those settings. A setting that the header does not name is switched off."
+    "what": "The file's own header names usable settings (general.sampling.*, with a temperature), and nobody has established that its publisher is the model's maker. The model is asked with those settings. A setting that the header does not name is switched off."
    },
    "S4": {
     "outcome": "default",
     "mark": "default_settings",
-    "what": "Neither the maker nor the file's header names settings. The model is asked with the defaults of the llama-server build that Runner pins. They are taken from a reviewed record of that very build's defaults. Without such a record no file is asked this way."
+    "what": "InferGrade could not establish the maker's settings, and the file's header names no usable settings: a header that names some and no temperature names none that are used. The model is asked with the defaults of the llama-server build that Runner pins. They are taken from a reviewed record of that very build's defaults. Without such a record no file is asked this way."
    }
   },
   "sent": "Every setting is sent with each request, also one that is switched off and one that is the server's default. So a later change of a server's defaults changes no run.",
-  "recorded": "The setup of a run records the step, and for each setting where it came from: file_header, default, or off.",
+  "recorded": "The setup of a run records the step, and for each setting where it came from: file_header, default, or off. With a server's defaults it also records the build and the digest of their record.",
   "never_a_reference": "Such a run carries the mark of its step and is never a reference result. It is never pooled with a run of capability-index-v0.2, and never compared with one as the same measurement. The name of the protocol, reference_v1, is that of the mode in which questions are asked, and says nothing else."
  },
  "reasoning": {
