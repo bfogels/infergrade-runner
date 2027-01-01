@@ -28,6 +28,7 @@ LEVEL = {"asked": "xhigh", "levels": ["low", "high", "xhigh"], "source": PAGE}
 SWITCH = {"asked": "on", "levels": [], "source": PAGE}
 WITH_LEVELS, WITH_A_SWITCH = "spark-x2.6-4b", "lfm3-1.7b"
 CHANGED, ANOTHER = "the run was not asked to reason as the job says", "the folder of this job holds a run with another setup"
+BOTH_FILES, SPOILED = ("run.json", "report.json"), 9  # of a benchmark's folder, and how many ways `spoiled` has
 NO_RECORD = "the folder of this job holds answers without the record of how they were asked"
 
 
@@ -52,15 +53,14 @@ class Reasoning(worker.RealRunHere):
             self.words.append(list(words))
             return main(words)
 
-        def with_an_identity(request, folder, cache, **more):
-            report = asks(request, folder, cache, **more)
+        self.without_a_record = asks  # the stand-in that the digests of `ORDINARY` were taken with
+        with_a_record = worker.with_the_lanes_record(asks)
+
+        def remembered(request, folder, cache, **more):
+            report = with_a_record(request, folder, cache, **more)
             self.requests.append(self.asked[-1])
-            record = json.loads((folder / "run.json").read_text())
-            real = lane._identity(request, lane.load_panel(request["panel"]), {}, 1, 2 if "customer" in request else None)  # the lane's own record of what it asks with
-            record.update(identity=real, identity_sha256=lane._digest(real))
-            (folder / "run.json").write_text(json.dumps(record))
             return report
-        for target, name, value in ((index, "main", kept), (lane, "run", with_an_identity), (index, "model_file", lambda model, files, say: (str(self.model), model["sha256"])),
+        for target, name, value in ((index, "main", kept), (lane, "run", remembered), (index, "model_file", lambda model, files, say: (str(self.model), model["sha256"])),
                                     (index_job, "_free_bytes", lambda folder: 10**12)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -262,17 +262,22 @@ class Reasoning(worker.RealRunHere):
 
     def test_a_folder_whose_record_was_changed_is_not_gone_on_with(self):
         job = dict(self.job, reasoning=LEVEL)
-        record, request = self.folder / "index" / "index-run.json", self.folder / "index" / "runs" / "gpqa_diamond" / "run.json"
-        for path, change in ((record, lambda one: one["setup"]["reasoning"].update(levels=["low", "xhigh"])), (record, lambda one: one["setup"].update(overrides=[])),
-                             (record, lambda one: one["setup"]["model"].update(sha256="0" * 64)), (record, lambda one: one["setup"].pop("definition")), (record, lambda one: one["setup"].pop("reasoning")),
-                             (request, lambda one: one["identity"]["server"].update(reasoning_effort="low")), (request, lambda one: one["identity"]["server"].pop("reasoning_effort")),
-                             (request, lambda one: one["identity"]["server"].update(reasoning_levels=["low", "xhigh"])),
-                             (request, lambda one: one["identity"]["generation"]["extra_body"].update(chat_template_kwargs={"enable_thinking": False}))):
+
+        def setup(change):
+            path = self.folder / "index" / "index-run.json"
+            held = json.loads(path.read_text())
+            change(held["setup"])
+            path.write_text(json.dumps(held))
+
+        def request(change):  # in both of the lane's files, which then agree with one another and not with the job
+            self.rewritten(change, files=BOTH_FILES)
+        for where, change in ((setup, lambda one: one["reasoning"].update(levels=["low", "xhigh"])), (setup, lambda one: one.update(overrides=[])), (setup, lambda one: one["model"].update(sha256="0" * 64)),
+                              (setup, lambda one: one.pop("definition")), (setup, lambda one: one.pop("reasoning")),
+                              (request, lambda one: one["server"].update(reasoning_effort="low")), (request, lambda one: one["server"].pop("reasoning_effort")),
+                              (request, lambda one: one["server"].update(reasoning_levels=["low", "xhigh"])), (request, lambda one: one["generation"]["extra_body"].update(chat_template_kwargs={"enable_thinking": False}))):
             self.again()
             self.begun(job)
-            held = json.loads(path.read_text())
-            change(held)
-            path.write_text(json.dumps(held))
+            where(change)
             count = len(self.words)
             self.assertEqual((self.done(job, "failed")[0]["reason"], self.asked, len(self.words)), (ANOTHER, [], count))
 
@@ -342,11 +347,12 @@ class Reasoning(worker.RealRunHere):
     def record(self, name="gpqa_diamond"):
         return self.folder / "index" / "runs" / name / "run.json"
 
-    def rewritten(self, change, name="gpqa_diamond"):
-        """A record changed, with the digest that its identity then has."""
-        held = json.loads(self.record(name).read_text())
-        change(held["identity"])
-        self.record(name).write_text(json.dumps({**held, "identity_sha256": lane._digest(held["identity"])}))
+    def rewritten(self, change, name="gpqa_diamond", files=("run.json",)):
+        """A record changed, or the lane's report beside it, or both, each with the digest that its identity then has."""
+        for path in map(self.record(name).with_name, files):
+            held = json.loads(path.read_text())
+            change(held["identity"])
+            path.write_text(json.dumps({**held, "identity_sha256": lane._digest(held["identity"])}))
 
     def identity_of(self, name):
         """The identity that the lane would write for another benchmark of this very job."""
@@ -363,8 +369,42 @@ class Reasoning(worker.RealRunHere):
                 ("its folder has the record of another panel", lambda: self.rewritten(lambda identity: (identity.clear(), identity.update(self.identity_of("mmlu_pro"))))),
                 ("it is of another model file", lambda: self.rewritten(lambda identity: identity["model"].update(sha256="0" * 64))),
                 ("it is the whole incomplete record of another panel", lambda: incomplete(self.identity_of("mmlu_pro"))),
-                ("it names no model file", lambda: self.rewritten(lambda identity: identity["model"].pop("sha256"))),
+                ("it and the lane's report are of another panel", lambda: self.rewritten(lambda identity: identity.update(panel_id=index.TIERS["quick"]["mmlu_pro"]), files=BOTH_FILES)),
+                ("it and the lane's report are of another model file", lambda: self.rewritten(lambda identity: identity["model"].update(sha256="0" * 64), files=BOTH_FILES)),
+                ("it names no model file", lambda: self.rewritten(lambda identity: identity["model"].pop("sha256"), files=BOTH_FILES)),
+                ("its identity is null", lambda: self.without_an_object("run.json")),
                 ("it cannot be read", lambda: self.record().write_text("{")))
+
+    def without_an_object(self, file, *value):
+        """A file whose identity is null or this value, or with `KeyError` has none."""
+        path = self.record().with_name(file)
+        held = json.loads(path.read_text())
+        held["identity"] = value[0] if value else None
+        if value == (KeyError,):
+            del held["identity"]
+        path.write_text(json.dumps(held))
+
+    def disagreeing(self, levels):
+        """(how the lane's report says that it was asked, or that it does not say it, what makes it so). The run's record and the job still agree."""
+        def switch(value):
+            return lambda: self.rewritten(lambda identity: identity["generation"]["extra_body"]["chat_template_kwargs"].update(enable_thinking=value), files=("report.json",))
+        return (("without thinking", switch(False)), ("one for true", switch(1)),
+                *([("at another level", lambda: self.rewritten(lambda identity: identity["server"].update(reasoning_effort="low"), files=("report.json",)))] if levels else []),
+                ("another panel", lambda: self.rewritten(lambda identity: identity.update(panel_id="another-panel"), files=("report.json",))),
+                ("another model file", lambda: self.rewritten(lambda identity: identity["model"].update(sha256="0" * 64), files=("report.json",))),
+                ("null", lambda: self.without_an_object("report.json")), ("no identity", lambda: self.without_an_object("report.json", KeyError)), ("a list", lambda: self.without_an_object("report.json", [])))
+
+    def spoiled_at_the_return(self, job, spoil):
+        """How a job ends whose folder is spoiled as the worker reads the index report, after everything was asked: (the reason, what was sent, how often)"""
+        load, ran = lane._load, []
+
+        def read(path):
+            if str(path).endswith("index-report.json") and not ran:
+                ran.append(spoil())
+            return load(path)
+        with mock.patch.object(lane, "_load", side_effect=read):
+            outcome, report = self.done(job, "failed")
+        return outcome["reason"], report, len(ran)
 
     def stopped_with_everything_left(self, job, reason, before):
         """The job ends with this reason: nothing is asked, nothing sent, and the answers stay as they were."""
@@ -377,7 +417,7 @@ class Reasoning(worker.RealRunHere):
     def test_a_stopped_run_whose_answers_have_no_record_of_their_own_is_not_gone_on_with(self):
         for said in (LEVEL, SWITCH):
             job = dict(self.job, reasoning=said)
-            for wrong in range(6):
+            for wrong in range(SPOILED):
                 self.again()
                 self.begun(job)
                 words, spoil = self.spoiled()[wrong]
@@ -385,11 +425,32 @@ class Reasoning(worker.RealRunHere):
                     spoil()
                     self.stopped_with_everything_left(job, NO_RECORD, words)
 
+    def test_a_lane_report_that_was_asked_otherwise_than_its_record_is_neither_gone_on_with_nor_sent(self):
+        """The lane writes one identity into both files of a benchmark, so a report that says another, or none, is of another run."""
+        for said in (LEVEL, SWITCH):
+            job = dict(self.job, reasoning=said)
+            for wrong in range(len(self.disagreeing(said["levels"]))):
+                words, spoil = self.disagreeing(said["levels"])[wrong]
+                with self.subTest(words, said=said["asked"], when="before it goes on"):
+                    self.again()
+                    self.begun(job)
+                    spoil()
+                    self.stopped_with_everything_left(job, NO_RECORD, words)
+                with self.subTest(words, said=said["asked"], when="before it is sent"):
+                    self.again()
+                    self.assertEqual(self.spoiled_at_the_return(job, spoil), (NO_RECORD, None, 1))
+            with self.subTest("as the lane leaves them", said=said["asked"]):
+                self.again()
+                self.begun(job)
+                both = [json.loads(self.record(name).with_name(file).read_text())["identity"] for name in ("gpqa_diamond", "mmlu_pro") for file in BOTH_FILES]
+                self.assertEqual((both[0], both[2]), (both[1], both[3]))  # the second is of a benchmark that was cut off
+                self.assertEqual({row["state"] for row in self.done(job)[1]["components"]}, {"complete"})
+
     def test_a_record_or_a_setup_with_one_in_the_place_of_true_is_not_gone_on_with(self):
         job = dict(self.job, reasoning=SWITCH)
 
         def in_the_record(value):
-            self.rewritten(lambda identity: identity["generation"]["extra_body"]["chat_template_kwargs"].update(enable_thinking=value))
+            self.rewritten(lambda identity: identity["generation"]["extra_body"]["chat_template_kwargs"].update(enable_thinking=value), files=BOTH_FILES)
 
         def in_the_setup(value):
             saved = self.folder / "index" / "index-run.json"
@@ -420,15 +481,14 @@ class Reasoning(worker.RealRunHere):
         """As the worker reads the report, after everything was asked."""
         for words, spoil in (*self.spoiled(), ("every one is gone", lambda: [self.record(name).unlink() for name in ONCE])):
             self.again()
-            load, ran = lane._load, []
+            with self.subTest(words):
+                self.assertEqual(self.spoiled_at_the_return(dict(self.job, reasoning=LEVEL), spoil), (NO_RECORD, None, 1))
 
-            def read(path):
-                if str(path).endswith("index-report.json") and not ran:
-                    ran.append(spoil())  # noqa: B023
-                return load(path)  # noqa: B023
-            with self.subTest(words), mock.patch.object(lane, "_load", side_effect=read):
-                outcome, report = self.done(dict(self.job, reasoning=LEVEL), "failed")
-                self.assertEqual((outcome["reason"], report, len(ran)), (NO_RECORD, None, 1))
+    def test_an_index_report_with_null_in_the_place_of_an_object_is_not_sent(self):
+        for words, change in (("its setup", lambda one: one.update(setup=None)), ("how it was asked to think", lambda one: one["setup"].update(reasoning=None)), ("a row", lambda one: one["components"].__setitem__(0, None))):
+            with self.subTest(words):
+                self.again()
+                self.not_sent(dict(self.job, reasoning=LEVEL), change)
 
     def test_an_answered_row_names_the_model_file_itself_and_true_is_true(self):
         def split(one):
@@ -496,7 +556,8 @@ class Reasoning(worker.RealRunHere):
         for name, job in (("setup", dict(JOB, index=CURRENT)), ("unlisted", self.job), ("listed", by_name(WITH_LEVELS, tier="standard", slots=4))):
             with self.subTest(name):
                 self.again()
-                _, report = self.done(job)
+                with mock.patch.object(lane, "run", self.without_a_record):
+                    _, report = self.done(job)
                 del report["written"], report["version"]  # the time, and the format's name, which goes up by itself
                 plainly = [json.dumps(one, sort_keys=True).replace(str(self.work), "WORK") for one in (self.words[-1], [request for _, _, request in self.asked], report)]
                 self.assertEqual([hashlib.sha256(one.encode()).hexdigest()[:16] for one in plainly], ORDINARY[name])
