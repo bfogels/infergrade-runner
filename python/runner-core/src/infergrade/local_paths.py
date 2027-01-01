@@ -16,6 +16,7 @@ from infergrade.artifact_address import WITHHELD
 from infergrade.artifacts import default_artifact_cache_dir
 from infergrade.ontology import _infer_family_name
 from infergrade.paths import runner_root
+from infergrade.shown_backend_flags import shown_backend_flags
 from infergrade.utils import slugify
 
 _REMOTE = re.compile(r"(?i)\s*(?:https?|hf)://")
@@ -94,7 +95,7 @@ def _shown(key: str, value: str, run_folder: str, repositories: set) -> Optional
 
 
 def without_local_folders(value: Any, run_folder: str) -> Any:
-    """A copy without the folders of this machine. An address (`hf://`, `https://`) and a name that is no path stay as they are."""
+    """A copy without the folders of this machine, and without the private values of backend options. An address (`hf://`, `https://`) and a name that is no path stay as they are."""
     home = os.path.expanduser("~")
     own_home = re.compile(r"(?<![\w.-])%s(?![\w.-])" % re.escape(home)) if len(home) > 1 else None
     repositories = set()
@@ -136,6 +137,8 @@ def without_local_folders(value: Any, run_folder: str) -> Any:
                 if family.get("publisher") in folders + model.split("/"):  # ontology.py takes the folder of the model for its publisher
                     sent["model_family"] = {**sent["model_family"], "publisher": None}
             return sent
+        if isinstance(item, list) and key == "backend_flags":
+            return shown_backend_flags(item)  # `backend_flags_hash` stays, so that runs with other values are still told apart
         if isinstance(item, list):
             return [walk(inner, key) for inner in item]
         if not isinstance(item, str) or not item:

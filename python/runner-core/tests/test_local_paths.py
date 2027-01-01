@@ -89,12 +89,13 @@ class SimulatedUploadTests(unittest.TestCase):
             handle.write(b"GGUF made up")
         return name
 
-    def sent(self, weights, cache="cache", model="org/model", output="run", source=None):
+    def sent(self, weights, cache="cache", model="org/model", output="run", source=None, flags=()):
         runner.run_infergrade(request_from_dict({
             "run": {"model": model, "backend": "llama.cpp", "execution_mode": "local_container", "capability": "none",
                     "deployment_profiles": ["interactive_chat_v1"], "output_dir": output},
             "artifacts": {"quantized_weights": {"uri": weights}} if weights else {},
-            "runtime": {"artifact_cache_dir": cache, "backend_image": "example/image:1"}}, simulate=True, run_config_source=source))
+            "runtime": {"artifact_cache_dir": cache, "backend_image": "example/image:1"}, "overrides": {"backend_flags": list(flags)}},
+            simulate=True, run_config_source=source))
         sent = transport.bundle_payload(output)
         self.assertNotIn("madeup", re.sub("[^a-z0-9]", "", json.dumps(sent).lower()))  # also not in small letters or inside an id
         return sent
@@ -163,6 +164,22 @@ class SimulatedUploadTests(unittest.TestCase):
                 self.assertEqual(summary["benchmark_subject_id"], subject["subject_id"])
                 self.assertEqual(subject["subject_id"][-11:], saved["benchmark_subject"]["subject_id"][-11:])
 
+    def test_backend_options_are_sent_without_private_values_and_other_values_are_still_told_apart(self):
+        digests = set()
+        for number, name in enumerate(("Made-Up One", "Made-Up Two")):
+            flags = ["--ctx-size", "8192", "--api-key", name, "--lora=/srv/%s/a.gguf" % name, "--model-url", "https://%s.test/a" % name]
+            output = "run%d" % number
+            result = self.sent(self.model, output=output, flags=flags)["results"][0]
+            self.assertEqual(result["configuration"]["backend_flags"],
+                             ["--ctx-size", "8192", "--api-key", "[redacted]", "--lora=[redacted]", "--model-url", "[redacted]"])
+            with open(os.path.join(output, "results", "interactive_chat_v1.json"), encoding="utf-8") as handle:
+                saved = json.load(handle)
+            self.assertEqual(saved["configuration"]["backend_flags"], flags)
+            digest = result["ontology"]["runtime_binding"]["backend_flags_hash"]
+            self.assertEqual(digest, saved["ontology"]["runtime_binding"]["backend_flags_hash"])
+            digests.add(digest)
+        self.assertEqual(len(digests), 2)
+
     def test_a_folder_with_both_separators_is_not_sent_as_the_publisher(self):
         for number, model in enumerate(("C:\\Users\\Ann\\Made-Up Team/Tiny.gguf", "C:\\Users\\Made-Up/Tiny.gguf", "C:\\Users\\Ann/Made-Up Team/Tiny.gguf",
                                         "Made-Up\\Team/Tiny.gguf", "C:\\Users\\Ann/Made-Up\\Tiny.gguf")):
@@ -227,7 +244,7 @@ class WithoutLocalFoldersTests(unittest.TestCase):
                               ("file:///Users/ann/t.jinja and hf://home/Repo/f", "file:~/t.jinja and hf://home/Repo/f"),
                               (os.path.expanduser("~") + "/x is missing", "~/x is missing")):
             with self.subTest(given):
-                self.assertEqual(self.sent({"error": given, "backend_flags": [given]}), {"error": wanted, "backend_flags": [wanted]})
+                self.assertEqual(self.sent({"error": given}), {"error": wanted})
 
 
 if __name__ == "__main__":

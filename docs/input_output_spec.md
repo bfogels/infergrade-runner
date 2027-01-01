@@ -269,6 +269,7 @@ Optional repeatable flag or structured string.
 Meaning:
 
 - explicit backend runtime overrides.
+- an uploaded result holds only options and values that are known to be harmless. Keys, folders, files and addresses are replaced by `[redacted]`. The result on disk keeps them.
 
 If omitted:
 
