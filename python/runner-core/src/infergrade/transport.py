@@ -17,6 +17,7 @@ from urllib import request as urllib_request
 from infergrade.artifact_address import without_traces
 from infergrade.local_paths import without_local_folders
 from infergrade.pairing import TokenIdentity, load_runner_profile
+from infergrade.request import HUB_FORBIDDEN_RUNTIME_FIELDS
 from infergrade.run_configs import build_run_config_document
 from infergrade.shown_backend_flags import WITHHELD, shown_backend_flags
 from infergrade.tls import verified_https_context
@@ -37,8 +38,8 @@ class TokenOriginError(InsecureApiUrlError):
     """Raised when the token of the saved pairing would go to another place than the Hub it was issued by."""
 
 
-class PrivateBackendOptionError(ValueError):
-    """A run config was not sent, because its backend options may hold something private."""
+class PrivateRunConfigError(ValueError):
+    """A run config was not sent, because it may hold something private."""
 
 
 class RunnerTokenInvalidError(RuntimeError):
@@ -626,6 +627,39 @@ def materialize_agent_work_candidate(
     raise RuntimeError("agent work materialization retry budget exhausted")
 
 
+def _require_shareable_request(request_payload: Dict[str, Any]) -> None:
+    """Refuse a request that names a folder of this machine or holds a private backend option. No message repeats a value."""
+    overrides, runtime = [request_payload.get(name) for name in ("overrides", "runtime")]
+    for name, section in (("overrides", overrides), ("runtime", runtime)):
+        if section is not None and not isinstance(section, dict):
+            raise PrivateRunConfigError("The run config was not sent. Its `%s` is not a set of named fields." % name)
+    selector = (runtime or {}).get("runtime_selector")
+    binary = selector.get("binary") if isinstance(selector, dict) else None
+    named = [name for name in ("artifact_cache_dir", *HUB_FORBIDDEN_RUNTIME_FIELDS) if (runtime or {}).get(name)]
+    if isinstance(binary, dict) and binary.get("path"):
+        named.append("runtime_selector.binary.path")
+    if named:
+        raise PrivateRunConfigError(
+            "The run config was not sent. It names a folder or a program of this machine in %s, and a published config would "
+            "pass that on. Leave it out of the config. If a run needs it, give it to `infergrade run` on the machine that runs "
+            "it." % ", ".join("runtime." + name for name in named)
+        )
+    flags = (overrides or {}).get("backend_flags")
+    if flags is None:
+        return
+    # A mapping or one text would pass a check of its parts and then be sent whole.
+    if not isinstance(flags, (list, tuple)) or not all(isinstance(flag, str) for flag in flags):
+        raise PrivateRunConfigError("The run config was not sent. Its backend options are not a list of texts.")
+    shown = shown_backend_flags(list(flags))
+    if shown != list(flags) or any(WITHHELD in flag for flag in flags):  # the second: copied from an uploaded result
+        raise PrivateRunConfigError(
+            "The run config was not sent. Its backend options hold a key, a file, an address or a name, or an option that "
+            "Runner does not know, and a published config would pass that on. [redacted] marks each one: %s. Leave those "
+            "options out of the config. If a run needs them, give them to `infergrade run --backend-flags` on the machine "
+            "that runs it." % " ".join(map(str, shown))
+        )
+
+
 def publish_run_config(
     api_url: str,
     request_payload: Dict[str, Any],
@@ -636,19 +670,10 @@ def publish_run_config(
 ) -> Dict[str, Any]:
     """Publish a run config derived from a local request payload.
 
-    Backend options that may hold something private are refused and not replaced: a config with a placeholder in it would run
-    with that placeholder.
+    Backend options that may hold something private, and folders of this machine, are refused and not replaced: a config with
+    a placeholder in it would run with that placeholder.
     """
-    flags = (request_payload.get("overrides") or {}).get("backend_flags") or []
-    flags = [flags] if isinstance(flags, str) else list(flags)
-    shown = shown_backend_flags(flags)
-    if shown != flags or any(WITHHELD in str(flag) for flag in flags):  # the second: copied from an uploaded result
-        raise PrivateBackendOptionError(
-            "The run config was not sent. Its backend options hold a key, a file, an address or a name, or an option that "
-            "Runner does not know, and a published config would pass that on. [redacted] marks each one: %s. Leave those "
-            "options out of the config. If a run needs them, give them to `infergrade run --backend-flags` on the machine "
-            "that runs it." % " ".join(map(str, shown))
-        )
+    _require_shareable_request(request_payload)
     payload = build_run_config_document(
         request_payload=request_payload,
         name=name,

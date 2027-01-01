@@ -55,7 +55,7 @@ from infergrade.support import build_support_export, write_support_export
 from infergrade.templates import render_run_config_template, render_run_request_template
 from infergrade.transport import (
     InsecureApiUrlError,
-    PrivateBackendOptionError,
+    PrivateRunConfigError,
     RunnerConnectionError,
     RunnerTokenInvalidError,
     TokenOriginError,
@@ -1449,7 +1449,7 @@ def _main(argv: Optional[list] = None) -> int:
             )
         except (URLError, InsecureApiUrlError) as exc:
             raise SystemExit("Failed to publish run config to %s: %s" % (api_url, exc))
-        except PrivateBackendOptionError as exc:
+        except PrivateRunConfigError as exc:
             raise SystemExit(str(exc))
         print(json.dumps(payload, indent=2, sort_keys=True))
         return 0
