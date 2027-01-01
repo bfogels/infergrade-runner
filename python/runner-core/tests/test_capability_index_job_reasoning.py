@@ -385,6 +385,18 @@ class Reasoning(worker.RealRunHere):
                     spoil()
                     self.stopped_with_everything_left(job, NO_RECORD, words)
 
+    def test_a_report_of_another_panel_or_model_beside_a_right_record_is_not_gone_on_with(self):
+        job = dict(self.job, reasoning=LEVEL)
+        for words, change in (("another panel", lambda identity: identity.update(panel_id="another-panel")), ("another model file", lambda identity: identity["model"].update(sha256="0" * 64))):
+            with self.subTest(words):
+                self.again()
+                self.begun(job)
+                place = self.record().with_name("report.json")
+                held = json.loads(place.read_text())
+                change(held["identity"])
+                place.write_text(json.dumps(held))
+                self.stopped_with_everything_left(job, NO_RECORD, words)
+
     def test_a_record_or_a_setup_with_one_in_the_place_of_true_is_not_gone_on_with(self):
         job = dict(self.job, reasoning=SWITCH)
 
@@ -519,7 +531,7 @@ class Reasoning(worker.RealRunHere):
                 self.assertEqual(jobs.validate_job(copy.deepcopy(row["job"])), row["job"])
                 self.done(row["job"], "failed")
                 self.assertEqual((self.words, self.fetched), ([], []))
-        self.assertEqual(len([one for one in EXAMPLES["valid"] if "reasoning" in one]), 2)
+        self.assertEqual(len([one for one in EXAMPLES["valid"] if "reasoning" in one and "settings" not in one]), 2)
 
 
 ORDINARY = {"setup": ["4f8a524d0f61d639", "95907e50c20ca81d", "432b9600c658cc32"], "unlisted": ["4f8a524d0f61d639", "0d0d2e1faa50abdb", "1a0390d26a0c7f21"],
