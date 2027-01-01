@@ -77,6 +77,8 @@ needed. What to know first, which it also prints each time it starts:
   the benchmark tools can use, the listener says so once, goes on with ordinary jobs, and looks again every 30 minutes.
 - If the folder for models goes away or is replaced, as with a drive that you take out, no index job is taken. One that is running goes back to the queue
   before anything more is downloaded, and nothing is written or made in the folder's place. Ordinary jobs go on.
+- A job can change one setting of the index, to show what it does: thinking off, or one reply limit for every benchmark. The report names the change, and the run does not count as a reference run.
+  Runner tells the Hub which model files can be asked without thinking, and refuses the job for any other.
 - It takes only jobs that name their own model. For your own `--setups`, use the separate worker.
 
 The desktop app does the same while it listens: [capability index runs in the app](desktop.md#capability-index-runs).
