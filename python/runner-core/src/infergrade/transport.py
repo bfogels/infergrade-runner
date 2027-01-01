@@ -15,6 +15,7 @@ from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
 from infergrade.artifact_address import without_traces
+from infergrade.local_paths import without_local_folders
 from infergrade.pairing import TokenIdentity, load_runner_profile
 from infergrade.run_configs import build_run_config_document
 from infergrade.tls import verified_https_context
@@ -284,6 +285,8 @@ def bundle_payload(bundle_dir: str) -> Dict[str, Any]:
     for address in {address for address in [(summary or {}).get("artifact_uri")] + addresses if isinstance(address, str)}:
         summary = without_traces(summary, address)
         results = [{**result, **without_traces({key: result[key] for key in ("ontology", "configuration") if key in result}, address)} for result in results]
+    # The runtime receipt below is left as it is: it has digests over its own content and names its files without folders.
+    manifest, results, validation, summary = without_local_folders([manifest, results, validation, summary], bundle_dir)
     payload = {
         "manifest": manifest,
         "results": results,
