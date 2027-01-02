@@ -7,6 +7,14 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+## 0.4.6 (contract 0.3.44)
+
+- **Before updating**, let active runs finish and stop listening. Keep the original run folders for any work you need to resume.
+  Existing v0.2 results keep their definition. New job options require a compatible Hub and a worker that explicitly offers them.
+- **Privacy on upload.** Runner removes local folder names from model paths and job messages. The original files stay on your machine.
+- **Speed reports** identify the quantization type declared in the file header. The filename can differ.
+- **Linux desktop.** Updated the two zbus dependencies used for notifications and single-instance handling.
+
 - **A capability index job can change one setting.** Experimental. Its `settings` hold exactly one change: `{"thinking": "off"}`, or `{"reply_limit": TOKENS}`, one number for every benchmark that the job asks, in a tier whose benchmarks all have the same limit. Such a job must
   say how many questions are asked at once. A claim says in `options.settings` which reply limits each tier takes and which model files can be asked without thinking, so a Hub gives such a job only to a Runner
   that takes it. The report names the change, and the maker's other sampler where thinking off brings one. A report that does not show the change for every benchmark is not sent, and a job does not continue a run with
