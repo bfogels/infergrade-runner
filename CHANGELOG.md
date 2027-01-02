@@ -7,6 +7,11 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **`capability-index run --one-queue`: two replies whose times are a hundredth of a millisecond apart no longer cost a benchmark its score.** Experimental. Each benchmark's part of the shared
+  server's log is found by the length and the time of its replies. Where two replies of one length took 0.01 ms more and less than the time in one line of the log, that line could be taken for the
+  wrong one of them and the other was left without its own. The benchmark then ended `incomplete` with `server_log_does_not_account_for_every_reply`, although the server had logged every reply, and
+  ended so again when it was continued. Now every reply keeps a line wherever the lines can be shared out so. An ordinary run and a Hub job never took this path.
+
 ## 0.4.6 (contract 0.3.44)
 
 - **Before updating**, let active runs finish and stop listening. Keep the original run folders for any work you need to resume.

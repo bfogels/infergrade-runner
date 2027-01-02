@@ -55,6 +55,7 @@ RECORD, LOG, STARTS, SPEED = "queue.jsonl", "server.log", "starts.json", "speed.
 INTERIM = b"HTTP/1.1 100 Continue\r\n\r\n"
 TELL_SECONDS = 2.0  # between two interim answers. Shorter than the shortest silence that a request may name (lane.LIMITS)
 LOOK_SECONDS = 0.5
+WITHIN = 0.0101  # milliseconds between the time that an answer gives for its reply and the time in the log's line about it, which has hundredths
 _TASK = re.compile(rb"\| task (-?\d+) \|")
 _LAUNCH = re.compile(rb"launch_slot_: id +(\d+) \| task (-?\d+) \|")
 _WRITTEN = re.compile(rb"print_timing: [^\n]*\| task (\d+) \| +eval time = +([\d.]+) ms / +(\d+) tokens")
@@ -71,18 +72,27 @@ def own_part(log: bytes, replies: Sequence[Mapping[str, Any]]) -> bytes:
 
     A reply names its length and the time it took to write (`timings` in llama-server's answer). The log has both for each
     task, the time rounded to hundredths of a millisecond. Lines about other tasks are left out.
+
+    Each line of a finished reply is taken for the nearest of these replies of its length that has no line yet, in the log's order. No reply
+    is left without a line while the lines can be shared out so that each has one (`_give`).
     """
     asked = _TASK.search(log)  # a build that never says that its model is loaded: its start ends where the first question begins
     start = log[:min(len(kv_cache.load_part(log)), log.rfind(b"\n", 0, asked.start()) + 1 if asked else len(log))]
-    rest, wanted, own = log[len(start):], {}, set()  # type: ignore[var-annotated]
+    rest, wanted = log[len(start):], {}  # type: ignore[var-annotated]
     for reply in replies:
         if type(reply.get("n")) is int and isinstance(reply.get("ms"), (int, float)):
             wanted.setdefault(reply["n"], []).append(reply["ms"])
-    for task, milliseconds, tokens in _WRITTEN.findall(rest):
-        near = [ms for ms in wanted.get(int(tokens), []) if abs(ms - float(milliseconds)) < 0.0101]
+    lines = [(int(task), float(milliseconds), int(tokens)) for task, milliseconds, tokens in _WRITTEN.findall(rest)]
+    has: Dict[int, float] = {}  # the place of a line among them, and the time of the reply that it is taken for
+    for place, (_task, written, tokens) in enumerate(lines):
+        near = [ms for ms in wanted.get(tokens, []) if abs(ms - written) < WITHIN]
         if near:
-            wanted[int(tokens)].remove(min(near, key=lambda ms: abs(ms - float(milliseconds))))
-            own.add(int(task))
+            has[place] = min(near, key=lambda ms: abs(ms - written))
+            wanted[tokens].remove(has[place])
+    for tokens, left in wanted.items():
+        for ms in left:
+            _give(lines, has, tokens, ms)
+    own = {lines[place][0] for place in has}
     kept, launching, slot = [start], {}, None  # type: ignore[var-annotated]
     for line in rest.splitlines(keepends=True):
         if slot is not None and line.startswith(b"\t"):  # the sampler's settings go on over several lines
@@ -98,6 +108,32 @@ def own_part(log: bytes, replies: Sequence[Mapping[str, Any]]) -> bytes:
         elif not about or int(about.group(1)) in own:
             kept.append(line)
     return b"".join(kept)
+
+
+def _give(lines: Sequence[Tuple[int, float, int]], has: Dict[int, float], tokens: int, ms: float) -> None:
+    """A line for a reply that was left without one, if the lines can be shared out so that it has one. Nothing changes if they cannot.
+
+    `lines` are the log's (task, time, length), and `has` says which of them is taken for a reply, by that reply's time. Two replies of one
+    length can both be within reach of one line: an answer gives a reply's time in microseconds and the log in hundredths of a millisecond,
+    so 40.015 ms and 40.025 ms are as far from a line that says 40.02. When that line takes the second reply, whose own line says 40.03,
+    that one is out of reach of the first reply, and a reply that the server logged would count as one that it did not log.
+    So the reply that is left takes a line within its reach, the reply that had that line takes another, and so on to a line that is free.
+    """
+    came: Dict[int, Optional[int]] = {}  # a line that a reply could take, and the line that this reply has now (None for the reply that was left)
+    looking: List[Tuple[Optional[int], float]] = [(None, ms)]  # the replies that look for a line: the line that each has, and its time
+    for theirs, took in looking:  # grows while it is read
+        for place, (_task, written, length) in enumerate(lines):
+            if length == tokens and place not in came and abs(took - written) < WITHIN:
+                came[place] = theirs
+                if place in has:
+                    looking.append((place, has[place]))
+                else:  # free: every reply on the way here moves on by one line
+                    before = came[place]
+                    while before is not None:
+                        has[place] = has[before]
+                        place, before = before, came[before]
+                    has[place] = ms
+                    return
 
 
 def _records(private: Path) -> List[Dict[str, Any]]:
