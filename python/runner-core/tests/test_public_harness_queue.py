@@ -57,6 +57,23 @@ class LogTests(unittest.TestCase):
         self.assertEqual(queue.own_part(log, [{"n": 100, "ms": 5000.468}]), self.START + logged(7, 100, 5000.47, 1, "0.900") + other)
         self.assertEqual(queue.own_part(log, [{"n": 100, "ms": 6000.0}, {"n": None, "ms": None}]), self.START + other)
 
+    def test_replies_a_hundredth_of_a_millisecond_apart_each_keep_a_line(self):
+        # An answer gives a reply's time in microseconds and the log in hundredths of a millisecond. Here the answers say 40.015, 40.025 and 40.035 ms and the
+        # log 40.02, 40.03 and 40.04, as the stand-in server writes them. Each line but the last is as far from the next reply as from its own, and nearer to
+        # the next one by the last bit of a subtraction.
+        times = (40.0153, 40.0253, 40.0353)
+        lines = [logged(task, 60, took, task) for task, took in enumerate(times)]
+        replies = [{"n": 60, "ms": round(took, 3)} for took in times]
+        other = logged(9, 60, 77.0)  # of another benchmark
+        for some in (replies, replies[::-1], replies[:2]):
+            mine = b"".join(line for line, reply in zip(lines, replies) if reply in some)
+            self.assertEqual(queue.own_part(self.START + b"".join(lines) + other, some), self.START + mine, some)
+        # A reply whose line the log does not have yet stays without one, and takes nobody else's.
+        self.assertEqual(queue.own_part(self.START + lines[0] + lines[1] + other, replies), self.START + lines[0] + lines[1])
+        # As llama-server writes them, from the one number that its answer has: 5000.005 and 5000.015 ms, where the second reply's answer was read first.
+        one, two = logged(7, 300, 5000.005), logged(8, 300, 5000.015, 1)
+        self.assertEqual(queue.own_part(self.START + one + two, [{"n": 300, "ms": 5000.015}, {"n": 300, "ms": 5000.005}]), self.START + one + two)
+
     def test_the_lines_of_two_places_that_start_together_are_told_apart(self):
         one, two = logged(3, 10, 1.5, 0).splitlines(True), logged(4, 11, 1.5, 1).splitlines(True)
         self.assertEqual(queue.own_part(self.START + b"".join(one[:4] + two[:4] + one[4:5] + two[4:] + one[5:]), [{"n": 11, "ms": 1.5}]), self.START + b"".join(two))
@@ -327,6 +344,15 @@ class QueueTests(unittest.TestCase):
         first, second = (queue._records(self.work / "runs" / name / "private")[1:] for name in (FIRST, SECOND))
         self.assertLess(max(row["ended"] for row in second), max(row["ended"] for row in first), "the second benchmark is done before the first one's long reply")
 
+    def test_replies_a_hundredth_of_a_millisecond_apart_leave_their_benchmark_complete(self):
+        # Two replies of one benchmark took 40.0153 and 40.0253 ms: the answers say 40.015 and 40.025, the log 40.02 and 40.03. The second one ends later, so
+        # the log has the lines in that order, and the first line is as near to the second reply. Every other reply takes 50 ms and more.
+        ended = self.ask(self.request(took=[["question 9.", 40.0153], ["question 10.", 40.0253]], delays=[["question 10.", 0.3]]), panels=(FIRST, SECOND))
+        self.assertEqual([(report["state"], report["attempts"][0]["outcome"], report["attempts"][0]["server_logged"]["generations"]) for report in ended.values()],
+                         [("complete", "finished", 8)] * 2)
+        own = (self.work / "runs" / SECOND / "private" / queue.LOG).read_bytes()
+        self.assertEqual([own.count(b"eval time = %10.2f ms /    60 tokens" % took) for took in (40.02, 40.03)], [1, 1])
+
     def test_a_run_whose_questions_wait_longer_than_the_harnesses_limit_loses_none_and_asks_none_twice(self):
         request, held = self.request(), threading.Event()
         request["limits"]["request_timeout_seconds"] = 5  # the shortest that a request may name. This harness gives up a silence after it, as the real ones do
@@ -375,16 +401,24 @@ class QueueTests(unittest.TestCase):
 
     def test_in_a_queue_too_every_saved_answer_has_its_prompt_counted_when_it_stops_and_when_it_is_continued(self):
         quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
-        request = {**self.request(delay=0.3, thinks=True, counts=[5, 6]), "protocol": "reference_v1", "sampler": quoted}
+        # The last question of the first benchmark is not answered before the run is stopped, however long anything takes: so that benchmark is stopped with
+        # some of its answers and not all. The stop comes once it has saved one and the second benchmark, whose first question is the ninth, is asked too.
+        gate = self.work / "stopped"
+        request = {**self.request(delay=0.3, thinks=True, counts=[5, 6], holds=[["question 7.", str(gate)]]), "protocol": "reference_v1", "sampler": quoted}
+
+        def saved():
+            return sum(len(lane._jsonl(path)) for path in (self.work / "runs" / FIRST / "private/harness").rglob("*_default.jsonl") if "predictions" in path.parts)
 
         def after_some():
-            while not (self.work / "model.gguf.requests").is_file() or len(self.sent()) < 9:
+            while not (self.work / "model.gguf.requests").is_file() or len(self.sent()) < 9 or not saved():
                 time.sleep(0.01)
             lane.os.kill(lane.os.getpid(), signal.SIGTERM)
         stop = threading.Thread(target=after_some, daemon=True)
         stop.start()
         stopped = {name: report for name, report in self.ask(request).items() if isinstance(report, dict)}
         stop.join()
+        gate.touch()
+        self.assertEqual(sum("output_tokens" in item for item in stopped[FIRST]["items"]) in range(1, 8), True, stopped[FIRST]["attempts"])
         again = self.ask(request, panels=[name for name in (FIRST, SECOND, THIRD) if (stopped.get(name) or {}).get("state") != "complete"])
         partial = 0
         for report in [*stopped.values(), *again.values()]:

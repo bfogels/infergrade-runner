@@ -355,10 +355,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         slot = FREE_SLOTS.get()  # a request waits for a free slot, as in llama-server
         try:
             # With "tasks" each question has a number of its own in the log and the answer says how long it took, as in the real server.
+            # "took" [text to find in the question, milliseconds] names that time for a question, in place of the clock's.
             task, began = next(TASKS) if BEHAVIOR.get("tasks") else 0, time.monotonic()
             self.log_start(body, slot, task)
             time.sleep(BEHAVIOR.get("delay", 0) + next((seconds for text, seconds in BEHAVIOR.get("delays", ()) if text in str(body["messages"])), 0))
-            self.reply(body, slot, task, (time.monotonic() - began) * 1000 if BEHAVIOR.get("tasks") else None)
+            while any(text in str(body["messages"]) and not os.path.exists(path) for text, path in BEHAVIOR.get("holds", ())):
+                time.sleep(0.01)  # "holds" [text to find in the question, file]: no answer to it before that file exists
+            took = next((named for text, named in BEHAVIOR.get("took", ()) if text in str(body["messages"])), (time.monotonic() - began) * 1000)
+            self.reply(body, slot, task, took if BEHAVIOR.get("tasks") else None)
         finally:
             FREE_SLOTS.put(slot)
 

@@ -12,8 +12,15 @@ incremental changes only — see the git history.
 - **Before updating**, let active runs finish and stop listening. Keep the original run folders for any work you need to resume.
   Existing v0.2 results keep their definition. New job options require a compatible Hub and a worker that explicitly offers them.
 - **Privacy on upload.** Runner removes local folder names from model paths and job messages. The original files stay on your machine.
+- **Signed download links.** When Runner falls back to curl, the address of the model file is no longer among curl's process arguments,
+  where other users of the same machine could read a key in it.
 - **Speed reports** identify the quantization type declared in the file header. The filename can differ.
 - **Linux desktop.** Updated the two zbus dependencies used for notifications and single-instance handling.
+
+- **`capability-index run --one-queue`: two replies whose times are a hundredth of a millisecond apart no longer cost a benchmark its score.** Experimental. Each benchmark's part of the shared
+  server's log is found by the length and the time of its replies. Where two replies of one length took 0.01 ms more and less than the time in one line of the log, that line could be taken for the
+  wrong one of them and the other was left without its own. The benchmark then ended `incomplete` with `server_log_does_not_account_for_every_reply`, although the server had logged every reply, and
+  ended so again when it was continued. Now every reply keeps a line wherever the lines can be shared out so. An ordinary run and a Hub job never took this path.
 
 - **A capability index job can change one setting.** Experimental. Its `settings` hold exactly one change: `{"thinking": "off"}`, or `{"reply_limit": TOKENS}`, one number for every benchmark that the job asks, in a tier whose benchmarks all have the same limit. Such a job must
   say how many questions are asked at once. A claim says in `options.settings` which reply limits each tier takes and which model files can be asked without thinking, so a Hub gives such a job only to a Runner

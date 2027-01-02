@@ -464,16 +464,11 @@ def _download_with_curl(
     if expected_size_bytes is not None:
         _download_with_bounded_curl(download_url, destination_path, expected_size_bytes)
         return
-    header_config = _curl_header_config(_auth_headers(download_url))
-    command = ["curl", "--disable", "-L", "--fail"] + _CURL_HTTPS_ONLY
-    run_kwargs = {"capture_output": True, "text": True}
-    if header_config:
-        command.extend(["-K", "-"])
-        run_kwargs["input"] = header_config
-    command.extend(["-o", destination_path, download_url])
     completed = subprocess.run(
-        command,
-        **run_kwargs,
+        ["curl", "--disable", "-L", "--fail"] + _CURL_HTTPS_ONLY + ["-K", "-", "-o", destination_path],
+        input=_curl_config(download_url),
+        capture_output=True,
+        text=True,
     )
     if completed.returncode != 0:
         message = (completed.stderr or completed.stdout or "").strip()
@@ -484,23 +479,20 @@ def _download_with_curl(
 
 def _download_with_bounded_curl(download_url: str, destination_path: str, expected_size_bytes: int) -> None:
     """Stream curl output through Runner so the byte cap does not depend on curl version."""
-    header_config = _curl_header_config(_auth_headers(download_url))
-    command = ["curl", "--disable", "-L", "--fail", "--silent", "--show-error"] + _CURL_HTTPS_ONLY
-    if header_config:
-        command.extend(["-K", "-"])
-    command.append(download_url)
+    config = _curl_config(download_url).encode("utf-8")
     process = subprocess.Popen(
-        command,
-        stdin=subprocess.PIPE if header_config else subprocess.DEVNULL,
+        ["curl", "--disable", "-L", "--fail", "--silent", "--show-error"] + _CURL_HTTPS_ONLY + ["-K", "-"],
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    if header_config and process.stdin is not None:
-        process.stdin.write(header_config.encode("utf-8"))
-        process.stdin.close()
-        process.stdin = None
     copied = 0
     try:
+        try:
+            with process.stdin:
+                process.stdin.write(config)
+        except BrokenPipeError:
+            pass  # curl ended before it read this: its exit code and its own words below say why
         with open(destination_path, "wb") as handle:
             while True:
                 chunk = process.stdout.read(1024 * 1024)
@@ -561,6 +553,7 @@ def _fetch_huggingface_siblings(repo_id: str) -> list:
             payload = json.loads(response.read().decode("utf-8"))
     except Exception as exc:
         if not _should_fallback_to_curl(exc):
+            clean_error(exc, download_credentials(url))
             raise
         payload = _fetch_json_with_curl(url)
     return [item.get("rfilename") for item in payload.get("siblings", []) if item.get("rfilename")]
@@ -568,20 +561,17 @@ def _fetch_huggingface_siblings(repo_id: str) -> list:
 
 def _fetch_json_with_curl(url: str) -> Dict[str, object]:
     """Fetch JSON via curl as a pragmatic fallback on local Python SSL issues."""
-    header_config = _curl_header_config(_auth_headers(url))
-    command = ["curl", "--disable", "-L", "--fail"] + _CURL_HTTPS_ONLY
-    run_kwargs = {"capture_output": True, "text": True}
-    if header_config:
-        command.extend(["-K", "-"])
-        run_kwargs["input"] = header_config
-    command.extend(["-H", "Accept: application/json", url])
     completed = subprocess.run(
-        command,
-        **run_kwargs,
+        ["curl", "--disable", "-L", "--fail"] + _CURL_HTTPS_ONLY + ["-K", "-", "-H", "Accept: application/json"],
+        input=_curl_config(url),
+        capture_output=True,
+        text=True,
     )
     if completed.returncode != 0:
         message = (completed.stderr or completed.stdout or "").strip()
-        raise RuntimeError("curl failed while fetching %s: %s" % (url, message or "unknown error"))
+        raise RuntimeError(
+            "curl failed while fetching %s: %s" % (shown_address(url), cleaned(message, download_credentials(url)) or "unknown error")
+        )
     return json.loads(completed.stdout)
 
 
@@ -627,11 +617,16 @@ def download_credentials(address: Optional[str]) -> List[str]:
     return credentials_in(address) + [value.split(" ", 1)[-1] for value in _auth_headers("https://huggingface.co/").values()]
 
 
-def _curl_header_config(headers: Dict[str, str]) -> str:
-    return "".join('header = "%s: %s"\n' % (_curl_config_escape(key), _curl_config_escape(value)) for key, value in headers.items())
+def _curl_config(url: str) -> str:
+    """What curl reads from its standard input (`-K -`): the address and the headers. Either can hold a key, and every
+    user of this machine can read the arguments of a process."""
+    lines = ['header = "%s: %s"\n' % (_curl_config_escape(key), _curl_config_escape(value)) for key, value in _auth_headers(url).items()]
+    return "".join(lines) + 'url = "%s"\n' % _curl_config_escape(url)
 
 
 def _curl_config_escape(value: str) -> str:
+    if any(ord(mark) < 32 for mark in str(value)):  # a line break would begin another option of curl
+        raise ValueError("The model file's address or its access token has a control character in it.")
     return str(value).replace("\\", "\\\\").replace('"', '\\"')
 
 
