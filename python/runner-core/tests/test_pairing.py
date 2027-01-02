@@ -1,4 +1,7 @@
 import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
+from contextlib import redirect_stdout
+import io
+import json
 import os
 import stat
 import tempfile
@@ -9,6 +12,7 @@ import sys
 
 sys.path.insert(0, "python/runner-core/src")
 
+from infergrade.cli import main
 from infergrade.pairing import (
     TokenIdentity,
     clear_rejected_pairing,
@@ -71,6 +75,14 @@ class PairingTests(unittest.TestCase):
         )
         self.assertEqual(resolve_runner_id(None), "runner_saved")
         self.assertEqual(resolve_runner_execution_mode(None), "local_native")
+
+    def test_unpair_removes_the_pairing_but_not_when_only_asked_for_its_path(self):
+        path = save_runner_profile({"api_url": "http://localhost:8000", "access_token": "paired-token"})
+        for extra, kept in ((["--print-path"], True), (["--print-path", "--json"], True), (["--json"], False)):
+            with self.subTest(extra=extra), redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["unpair", *extra]), 0)
+                self.assertEqual(json.loads(output.getvalue()), {"removed": not kept, "profile_path": path})
+                self.assertEqual(os.path.exists(path), kept)
 
     def test_clear_runner_profile(self):
         save_runner_profile({"api_url": "http://localhost:8000", "access_token": "qbhr_pair_test"})

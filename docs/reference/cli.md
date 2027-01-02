@@ -123,7 +123,7 @@ Remove the saved local runner pairing profile.
 
 | Option | Value | Meaning |
 |---|---|---|
-| `--print-path` |  |  |
+| `--print-path` |  | Only print where the pairing is saved; remove nothing. |
 | `--json` |  | Print the complete machine-readable result. |
 
 ## `infergrade gpu-choice`

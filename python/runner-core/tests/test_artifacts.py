@@ -208,7 +208,7 @@ class ArtifactResolutionTests(unittest.TestCase):
     @mock.patch("infergrade.artifacts.subprocess.Popen")
     def test_curl_fallback_stream_is_bounded_by_runner(self, popen_mock):
         process = mock.MagicMock()
-        process.stdin = None
+        process.stdin = io.BytesIO()
         process.stdout = io.BytesIO(b"four")
         process.stderr = io.BytesIO(b"")
         process.poll.return_value = 0
@@ -221,6 +221,74 @@ class ArtifactResolutionTests(unittest.TestCase):
                 expected_size_bytes=3,
             )
         process.terminate.assert_called_once_with()
+
+    def _with_stand_in_curl(self, body, call):
+        """`call` with a program in curl's place: its arguments, what it read on its standard input, and the result or the error."""
+        folder = tempfile.mkdtemp(dir=self.tempdir.name)
+        program = os.path.join(folder, "curl")
+        with open(program, "w", encoding="utf-8") as handle:
+            handle.write("#!%s\nimport json, os, sys\nfolder = os.path.dirname(os.path.abspath(__file__))\n%s" % (sys.executable, body))
+        os.chmod(program, 0o755)
+        with mock.patch.dict(os.environ, {"PATH": folder, "HF_TOKEN": "hf_" + "s" * 24}), \
+                mock.patch.object(artifacts, "open_artifact_request", side_effect=urllib_error.URLError("ssl")):
+            try:
+                result = call()
+            except Exception as exc:
+                result = exc
+        seen = os.path.join(folder, "seen.json")
+        if not os.path.exists(seen):
+            return None, None, result
+        with open(seen, encoding="utf-8") as handle:
+            return (*json.load(handle), result)
+
+    def test_curl_gets_address_and_token_on_its_standard_input_alone(self):
+        key = "made-up-signature"
+        signed = 'https://huggingface.co/m.gguf?a="b\\c&Signature=%s' % key
+        token = "hf_" + "s" * 24
+        record = "json.dump([sys.argv[1:], sys.stdin.read()], open(os.path.join(folder, 'seen.json'), 'w'))\n"
+        take = "out = sys.argv[sys.argv.index('-o') + 1] if '-o' in sys.argv else None\n(open(out, 'w') if out else sys.stdout).write('GGUF')\n"
+        fail = "sys.exit('curl: (22) refused %s with %s' % (" + repr(signed) + ", " + repr(token) + "))\n"
+        target = os.path.join(self.tempdir.name, "out.tmp")
+        calls = {
+            "any size": lambda: _download_remote_artifact(signed, target),
+            "known size": lambda: _download_remote_artifact(signed, target, expected_size_bytes=4),
+            "names": lambda: artifacts._fetch_huggingface_siblings("org/model"),
+        }
+        for name, call in calls.items():
+            for failing in (False, True):
+                with self.subTest(name, failing=failing):
+                    answer = "print('{\"siblings\": [{\"rfilename\": \"m.gguf\"}]}')\n" if name == "names" else take
+                    arguments, read, result = self._with_stand_in_curl(record + (fail if failing else answer), call)
+                    self.assertEqual(arguments[0], "--disable")
+                    self.assertEqual(arguments[arguments.index("-K") + 1], "-")
+                    for secret in (key, token, "https://"):
+                        self.assertNotIn(secret, " ".join(arguments))
+                    address = "https://huggingface.co/api/models/org/model" if name == "names" else signed.replace("\\", "\\\\").replace('"', '\\"')
+                    self.assertEqual(read, 'header = "Authorization: Bearer %s"\nurl = "%s"\n' % (token, address))
+                    if failing:
+                        shown = "".join(traceback.format_exception(type(result), result, result.__traceback__))
+                        self.assertIn("curl failed while", str(result))
+                        self.assertNotIn(key, shown)
+                        self.assertNotIn(token, shown)
+                    elif name == "names":
+                        self.assertEqual(result, ["m.gguf"])
+                    else:
+                        self.assertIsNone(result)
+                        with open(target, encoding="utf-8") as handle:
+                            self.assertEqual(handle.read(), "GGUF")
+
+    def test_curl_that_ends_before_it_reads_the_address_still_says_why(self):
+        address = "https://example.test/m.gguf?pad=" + "x" * 1000000  # more than a pipe holds, so the writing always meets the end
+        target = os.path.join(self.tempdir.name, "out.tmp")
+        for size in (None, 4):
+            with self.subTest(size=size):
+                _, _, result = self._with_stand_in_curl("sys.exit('curl: (2) no library')\n", lambda: _download_remote_artifact(address, target, expected_size_bytes=size))
+                self.assertEqual(str(result), "curl failed while downloading https://example.test/m.gguf: curl: (2) no library")
+
+    def test_line_break_cannot_give_curl_another_option(self):
+        with self.assertRaisesRegex(ValueError, "control character") as raised:
+            artifacts._curl_config('https://example.test/m.gguf?Signature=made-up\noutput = "elsewhere"')
+        self.assertNotIn("made-up", str(raised.exception))
 
     @mock.patch("infergrade.artifacts._install_cache_file_without_overwrite")
     @mock.patch("infergrade.artifacts._download_remote_artifact")
@@ -389,7 +457,7 @@ class ArtifactResolutionTests(unittest.TestCase):
             self.assertEqual(command[1], "--disable")
             self.assertEqual(command[command.index("--proto") + 1], "=https")
             self.assertEqual(command[command.index("--proto-redir") + 1], "=https")
-            self.assertIsNone(input)
+            self.assertEqual(input, 'url = "https://huggingface.co/TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF/resolve/main/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf"\n')
             with open(destination_path, "wb") as handle:
                 handle.write(b"curl-download")
             return mock.Mock(returncode=0, stdout="", stderr="")
@@ -1119,11 +1187,11 @@ class ArtifactAddressTests(unittest.TestCase):
                     asked, done = [], subprocess.CompletedProcess([], 22, "", "curl: (22) refused %s" % self.BARE)
                     with mock.patch.object(runner, "get_adapter", return_value=AddressStandIn()), mock.patch.object(runner, "resolve_runtime_lock", return_value=None), \
                             mock.patch.object(artifacts, "open_artifact_request", side_effect=error), mock.patch.object(artifacts.shutil, "which", return_value=curl), \
-                            mock.patch.object(artifacts.subprocess, "run", side_effect=lambda command, **more: asked.append(command[-1]) or done), self.assertRaises(Exception) as raised:
+                            mock.patch.object(artifacts.subprocess, "run", side_effect=lambda command, **more: asked.append(more.get("input")) or self.assertNotIn(self.KEY, " ".join(command)) or done), self.assertRaises(Exception) as raised:
                         runner.run_infergrade(self.request(signed, run={"output_dir": folder}), emit_progress=asked.append)
                     found = raised.exception
                     if curl and isinstance(error, urllib_error.URLError):
-                        self.assertIn(signed, asked)  # curl had the whole address, and only its own words are cleaned
+                        self.assertIn('url = "%s"\n' % signed, asked)  # curl had the whole address, and only its own words are cleaned
                         self.assertIn("curl failed while downloading %s: curl: (22) refused [withheld]" % self.CLEAN, str(found))
                     else:
                         self.assertIs(found, error)

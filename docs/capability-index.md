@@ -83,11 +83,22 @@ describe` prints it. A published definition is never edited. A change is a new f
 definition and that file's digest.
 
 **Every version is kept in** `runtime/capability_index/index_history.json`: 0.1, the original benchmarks, which can still be
-run, then 0.2. Scores of the two are not comparable. The candidates and drafts on the way to 0.2 are listed there as development versions. A new definition needs an entry in it.
+run, then 0.2, and 0.2.1 beside it. Scores of 0.1 and 0.2 are not comparable. The candidates and drafts on the way to 0.2 are listed there as development versions. A new definition needs an entry in it.
 
 **Runs of an earlier definition** keep their own index and are never pooled with new ones. `migrate <run>` says what differs. v0.2 is the index.
 The last definition before it can still be asked by hand, with `--index capability-index-v1.0-candidate.16 --tier quick`, and is no
 longer taken as a Hub job.
+
+**v0.2.1 is for model files where InferGrade could not establish the maker's settings** from the available records. It asks the questions of v0.2 and differs from it in one rule:
+the model is asked with the sampler that the file's own header names (`general.sampling.*`), and what the header does not
+name is switched off. Only a Hub job asks it, because the Hub looks for the makers' settings. A model file in JSON cannot ask it either, also not one that a job wrote. Runner
+refuses a file that it lists, and one whose header does not name exactly the settings that the job quotes. The report says under
+`settings_rule` where each setting is from, with the mark `file_settings`. Such a run is never a reference run, and is never
+pooled or compared with a run of v0.2. A file whose header names no usable settings is asked with the defaults
+of the pinned llama-server build, all seven sent with each request. They are on record in `runtime/llama_cpp_sampler_defaults.json`, read from
+that build's source and held to its running server. The job names the build and the digest of its record, and the report repeats both, with the
+mark `default_settings`. Another build or record is refused, also where the numbers are the same. So far the record was held to the Metal
+server alone: a worker on CUDA or on a processor does not offer these defaults.
 
 ## How a model is asked
 
@@ -128,8 +139,10 @@ INDEX     51.9   (95% interval 46.4 to 57.4)   416 questions · all counted comp
 - **An asterisk means an estimate.** A counted benchmark is missing, and the report names it. Every Standard index has one.
 - **`answered` and `ran out`** say how many replies reached an answer and how many hit the reply limit. 62% with 68%
   answered says something else about a model than 62% with all answered.
-- **Verified** means that an offline regrade gave the same grades and no answer holds thinking text. A score that is not
-  verified is counted like any other, and the report says what is missing. Only a regrade that gave other grades, or a
+- **Verified** means that an offline regrade gave the same grades, no answer holds thinking text, and no prompt is known
+  to have been asked again after a cancellation near the request time limit. The report counts such cancellations,
+  without those that seem to come from a stopped run. That is a rule of thumb and cannot tell every stop. A score that is
+  not verified is counted like any other, and the report says what is missing. Only a regrade that gave other grades, or a
   report that contradicts its own files, takes a score out. For programs, which are run again under time limits, other grades
   leave the score in and not verified.
 - **By hand** lists what you set otherwise than the index does, such as a reply limit, a sampler or thinking off.
@@ -172,13 +185,19 @@ run takes, and not what is asked. With several at once a reply cannot be reprodu
 eighth of the Mac's memory, at least 2 GB, for the rest. Then it measures for a minute or two which number is fastest here, because one
 more at once can make a server slower. It keeps that result for the next run, and `--measure-again` repeats it.
 
-- `plan` says how many fit now, and how many with other programs closed.
+The number should also leave one reply enough time. A request that takes longer than an hour is given up, and its question may be asked
+again from the start. So from the same speeds a run estimates how long a reply of the full limit takes, and passes over numbers at which
+that comes near the hour. It is an estimate from a short measurement: a long reply can be slower and still run out of time. If even one at a time is too slow, it asks one at a time and says so. If the measurement fails, it is
+made once more. After that the rounds that were completed decide, and without any the run asks one at a time.
+
+- `plan` says how many fit now, and how many with other programs closed. It warns if a `--slots` number does not fit, or is
+  too high for the time of one reply where this Mac has a kept measurement. The run still uses your number.
 - If not even one fits, a run that you start goes on with a warning, and stops if memory becomes critical. With `--unattended`, as a
   [Hub job](hub-jobs.md#take-jobs) runs it, nothing is started.
 - A run that you continue keeps its number, and waits up to 30 minutes for the memory it needs.
 
 **On NVIDIA cards** the number comes from the cards' free memory. If it cannot be read, it is 4, or 2 for a file of 16 GB or more.
-On a processor alone it is 1.
+On a processor alone it is 1. Speed is not measured there, so the time of one reply is not checked.
 
 **Other ways to save time**
 

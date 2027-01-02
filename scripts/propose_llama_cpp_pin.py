@@ -111,6 +111,7 @@ def checks(tag: str, before: str, found: Dict[str, Any], today: datetime.datetim
                   "    gh workflow run portable-linux-runtime.yml --repo %s --ref <branch> -f index_build=%s" % (OURS, tag),
                   "    gh release create managed-llama-cpp-%s-glibc228-<yyyymmdd> --repo %s --prerelease llama-%s-bin-glibc228-*-x64.tar.gz" % (tag, OURS, tag),
                   "    python3 scripts/propose_llama_cpp_pin.py %s" % tag]
+    lines += ["  The build's sampler defaults need a record, its digest in llama_cpp_sampler_defaults.py, and a check on each kind of machine: scripts/check_llama_cpp_sampler_defaults.py."]
     return lines + ["  Then the checks on real machines, old build against new: docs/contributing/runtime-updates.md, \"Move the capability index's build\"."]
 
 

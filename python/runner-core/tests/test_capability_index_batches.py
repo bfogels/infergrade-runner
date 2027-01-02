@@ -559,7 +559,8 @@ class BatchRunTests(made.CandidateFiveRunTests):
         rows, setup = {one["component"]: one for one in self.read("many")["components"]}, self.read("many", "index-run.json")["setup"]
         self.assertEqual((setup["slots"], setup["at_once"]), (16, {"chosen_by": "the_cards_free_memory", "most": 16}))
         self.assertEqual((rows["gpqa_diamond"]["slots"], rows["gpqa_diamond"]["at_once_chosen"]),
-                         (16, {"asked": 16, "used": 16, "because": escalate.THE_MOST, "memory": {"free_mib": 24564, "model_and_buffers_mib": 3000, "each_mib": 1229}}))
+                         (16, {"asked": 16, "used": 16, "because": escalate.THE_MOST, "memory": {"free_mib": 24564, "model_and_buffers_mib": 3000, "each_mib": 1229},
+                               "measurement": {"not_measured": index.at_once_measured.NOT_ON_THIS_BACKEND}}))
         self.assertIn("at most 16 at once, by the cards' memory", said)
         # The same command again asks nothing, looks at nothing and keeps what the rows say.
         code, _, looks, asked = self.on_cards("many", free=9000.0)
@@ -580,7 +581,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
         row, setup = self.read("many")["components"][0], self.read("many", "index-run.json")["setup"]
         self.assertEqual((setup["slots"], setup["at_once"]), (16, {"chosen_by": "this_macs_free_memory", "most": 16}))
         self.assertEqual((row["slots"], row["at_once_chosen"]), (16, {"asked": 16, "used": 16, "because": escalate.THE_MOST, "chosen_by": "this_macs_free_memory", "memory": {
-            "free_mib": 24564, "model_and_buffers_mib": 3000, "each_mib": 1229, "working_set_mib": 27648}}))
+            "free_mib": 24564, "model_and_buffers_mib": 3000, "each_mib": 1229, "working_set_mib": 27648}, "measurement": {"not_measured": index.at_once_measured.NOT_ON_THIS_BACKEND}}))
         self.assertIn("at most 16 at once, by this Mac's memory", said)
         self.assertIn("16 at once (the most allowed, by this Mac's free memory)", said)
         self.assertIn("by this Mac&#x27;s memory", (self.root / "runs/many/index-report.html").read_text())
@@ -620,7 +621,7 @@ class BatchRunTests(made.CandidateFiveRunTests):
             self.context = int(command[command.index("-c") + 1]) // int(command[command.index("-np") + 1])
             yield None
         patches = contextlib.ExitStack()
-        for target, name, value in ((index, "MEASURED_ON", ("metal",)), (measured, "burst", burst), (measured, "busy", lambda: busy), (measured.lane, "_wait_ready", lambda *_: None), (measured.lane, "_free_port", lambda: 1),
+        for target, name, value in ((index, "MEASURED_ON", ("metal",)), (measured, "burst", burst), (measured, "busy", lambda *_, **__: busy), (measured.lane, "_wait_ready", lambda *_: None), (measured.lane, "_free_port", lambda: 1),
                                     (measured.lane, "leashed", leashed), (measured.lane, "default_cache", lambda: self.root / "cache")):
             patches.enter_context(mock.patch.object(target, name, value))
         return patches
@@ -745,14 +746,51 @@ class BatchRunTests(made.CandidateFiveRunTests):
         code, said, _, _ = self.on_a_mac("chosen")
         self.assertEqual(("given for this run" in said, self.read("chosen", "index-run.json")["setup"]["slots_given"]), (False, False))
 
-    def test_a_machine_that_cannot_be_measured_now_goes_by_memory_and_says_so(self):
+    def test_a_machine_that_cannot_be_measured_now_is_asked_one_at_a_time_and_says_so(self):
         with self.measuring(self.STUDIO, busy="another local model server or benchmark is running"):
             for name, run in (("busy", self.on_a_mac), ("queue", lambda *given, **named: self.queued(*given, mac=True, **named))):
                 code, said, _, _ = run(name, free=15200.0)
-                self.assertEqual((code, self.bursts, self.requests[0]["concurrency"]), (0, [], 9), said)
+                self.assertEqual((code, self.bursts, self.requests[0].get("concurrency", 1)), (0, [], 1), said)
                 why = self.read(name)["components"][0]["at_once_chosen"]
-                self.assertEqual((why["used"], why["because"], why["measurement"]), (9, escalate.BY_MEMORY, {"not_measured": "another local model server or benchmark is running"}))
-                self.assertIn("was not measured (another local model server or benchmark is running), so as many were asked as memory held", said)
+                words = "The speed measurement failed twice, because the machine was busy; using 1. How long one reply takes here is not known"
+                self.assertEqual((why["used"], why["because"], why["measurement"]),
+                                 (1, index.at_once_measured.NO_READING, {"not_measured": "another local model server or benchmark is running", "ceiling": 9, "words": words}))
+                self.assertIn(words + " (another local model server or benchmark is running).", said)
+                self.assertNotIn("as many as this Mac's free memory held", said)
+
+    def test_one_at_a_time_after_a_busy_machine_is_no_leave_to_ask_beside_it(self):
+        """The number is a fallback for later. The benchmark waits for the machine by itself, and asks nothing while that is busy."""
+        problem, seen = "another local model server or benchmark is running", []
+        with self.measuring(self.STUDIO):
+            def busy(*_, **__):
+                seen.append(1)  # from here on for the benchmark's own look as well
+                return problem
+            with mock.patch.object(index.at_once_measured, "busy", busy), mock.patch.object(index, "wait_until_free", lambda _say, _shared=False: problem if seen else None):
+                code, said, _, asked = self.on_a_mac("still-busy", free=15200.0)
+        self.assertEqual((code, asked, self.bursts), (2, [], []), said)
+        self.assertIn("; using 1.", said)
+        self.assertIn("the machine stayed busy, so the run ends here", said)
+        self.assertIn(problem, self.read("still-busy", "index-run.json")["notes"]["gpqa_diamond"]["problem"])
+
+    def test_the_numbers_at_once_of_a_row_agree_with_each_other_however_they_came_about(self):
+        """`slots` is what was asked with, `used` is the same number, and neither is above `asked` or what memory held."""
+        def fails(*_):
+            raise lane.HarnessError("the server did not answer")
+        slow = {count: 3.0 + count / 10 for count in self.STUDIO}  # even one is too slow
+        for name, table, burst, busy in (("fast", self.STUDIO, None, None), ("slow", slow, None, None), ("failed", self.STUDIO, fails, None), ("busy", self.STUDIO, None, "another local model server or benchmark is running")):
+            with self.subTest(name), contextlib.ExitStack() as stack:
+                shutil.rmtree(self.root / "cache", ignore_errors=True)  # nothing is kept of the case before
+                stack.enter_context(self.measuring(table, busy=busy))
+                if burst:
+                    stack.enter_context(mock.patch.object(index.at_once_measured, "burst", burst))
+                code, said, _, _ = self.on_a_mac(name, free=15200.0)
+                self.assertEqual(code, 0, said)
+                rows = self.read(name)["components"]
+                self.assertEqual({row["slots"] for row in rows}, {8 if name == "fast" else 1})
+                for row in rows:  # with a cap: `test_a_measurement_is_no_look_at_the_memory` of v0.2
+                    why = row["at_once_chosen"]
+                    self.assertEqual((row["slots"], "capped" in why), (why["used"], False))
+                    self.assertTrue(1 <= why["used"] <= why["measurement"]["ceiling"] <= why["asked"] == 16, why)
 
     def queued(self, output, *extra, mac=False, ends=None, room=99, **named):
         """A run with --one-queue. The queue's own server and harnesses are replaced: each benchmark leaves what the lane would leave."""

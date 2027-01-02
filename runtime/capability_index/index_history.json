@@ -41,6 +41,24 @@
     "sha256": "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5"
    },
    "catalog": null
+  },
+  {
+   "id": "0.2.1",
+   "name": "Capability index v0.2.1",
+   "status": "beside",
+   "beside": "0.2",
+   "current_from": null,
+   "current_until": null,
+   "measured": [
+    "The questions of 0.2, for model files where InferGrade could not establish the maker's settings from the available records"
+   ],
+   "note": "Such a file is asked with the settings that the file itself names, or with the defaults of the pinned llama-server build where it names no usable ones. Its run carries a mark, is never a reference result, and is not compared with a run of 0.2.",
+   "definition": {
+    "index": "capability-index-v0.2.1",
+    "file": "runtime/capability_index/capability-index-v0.2.1.json",
+    "sha256": "81a698e32ff3918ed5506683d40d66c60e3b7b9d08d464b2a7f0c45fab311bd6"
+   },
+   "catalog": null
   }
  ],
  "development": {

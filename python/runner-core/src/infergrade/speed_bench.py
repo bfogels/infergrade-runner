@@ -1863,8 +1863,11 @@ def render_summary(record: Dict[str, Any], width: Optional[int] = None) -> str:
     lines += [
         _measured_line(record), NOT_MEASURED_LINE,
         "Your file     %s, sha256 %s" % (file_info["filename"], file_info["sha256"][:16]),
-        "              %s, %s, %s bytes" % (gguf.get("architecture") or "unknown architecture",
-                                            gguf.get("file_type_label") or "unknown type", "{:,}".format(file_info["size_bytes"])),
+        # The type is what the file's header says of itself. Published files exist whose header names another type
+        # than their weights have, so it is shown as the header's word and not as a finding.
+        "              %s, type in its header: %s, %s bytes" % (
+            gguf.get("architecture") or "unknown architecture", gguf.get("file_type_label") or "unknown",
+            "{:,}".format(file_info["size_bytes"])),
     ]
 
     rates = [

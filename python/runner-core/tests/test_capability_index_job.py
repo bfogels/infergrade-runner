@@ -313,6 +313,7 @@ class StandInRun(Worker):
             return bool(index_named and job["tier"] in index_named["tiers"] and job["protocol"] == index_named["protocol"]
                         and allowed is not None and allowed.get("sampler", job["sampler"]) == job["sampler"]
                         and ("builtin" not in model or "sha256" not in model or (options.get("builtin_identity") is True and allowed["sha256"] == model["sha256"]))
+                        and ("split_manifest" not in model or options.get("split_models") is True) and not re.search(r"-\d{5}-of-\d{5}\.gguf$", model.get("url", ""))
                         and job.get("batch", 0) <= options["batch"] and job.get("slots", 0) <= options["slots"])
 
         options = field["options"]
@@ -368,7 +369,7 @@ class StandInRun(Worker):
         with mock.patch.object(index_job, "_free_bytes", side_effect=lambda place: {self.work / "state" / index_job.FILES: 5, self.work / "big": 7}[place]):
             self.once(hub)
             said = hub.offer["capability_index"]["options"]
-            self.assertEqual(said, {"batch": 10, "slots": 16, "model_fetch": False, "ready": False, "builtin_identity": True, "free_disk_bytes": 5, "memory_bytes": 36 * 2**30, "model_memory_bytes": 36 * 2**30, "machine": {"accelerator": "cpu", "system": "Linux", "gpus": []}, "builtin_models": {
+            self.assertEqual(said, {"batch": 10, "slots": 16, "model_fetch": False, "ready": False, "builtin_identity": True, "split_models": True, "free_disk_bytes": 5, "memory_bytes": 36 * 2**30, "model_memory_bytes": 36 * 2**30, "machine": {"accelerator": "cpu", "system": "Linux", "gpus": []}, "builtin_models": {
                 name: {"label": model["label"], "sha256": model["sha256"], "size_bytes": model["bytes"], "sampler": model["sampler"]} for name, model in index.MODELS.items()}})
             self.once(hub, machine=index_job.Machine(self.work / "big", True))
             self.assertEqual(hub.offer["capability_index"]["options"], {**said, "model_fetch": True, "ready": True, "free_disk_bytes": 7})
@@ -381,7 +382,7 @@ class StandInRun(Worker):
         self.run.machine = mock.Mock(side_effect=OSError)
         with mock.patch.object(index_job.shutil, "disk_usage", side_effect=OSError):
             self.once(hub)
-        self.assertEqual(set(hub.offer["capability_index"]["options"]), {"batch", "slots", "model_fetch", "ready", "builtin_identity", "builtin_models"})
+        self.assertEqual(set(hub.offer["capability_index"]["options"]), {"batch", "slots", "model_fetch", "ready", "builtin_identity", "split_models", "builtin_models"})
         self.assertGreater(index_job._free_bytes(self.work / "not" / "made" / "yet"), 0)  # the disk it will be on
 
     def test_a_report_without_the_machines_memory_is_read_and_continued_as_before(self):
@@ -529,6 +530,26 @@ class StandInRun(Worker):
                 self.assertFalse((self.work / "files").exists())
                 if sha != "0" * 64:
                     self.assertEqual(self.model_named, listed)
+
+    def test_a_second_file_of_a_listed_model_is_offered_and_taken_by_its_own_digest_alone(self):
+        machine = index_job.Machine(self.work / "files", True)
+        for name, sibling, sha in (("nanbeige4.3-3b-q8_0", "nanbeige4.3-3b", "ce7e36fe9782fbe45d960d3dcca0fce46026b7cffdc7c209ddb8b10b75aad097"),
+                                   ("cascade-3-30b-a3b-q8_0", "cascade-3-30b-a3b", "82900b52e767786fe6511b198df0c92202a45fbec642801479dcbc16b4f69537"),
+                                   ("nemochonk-nano-95b-a7b-ud-iq2_xxs", "nemochonk-nano-95b-a7b-ud-q2_k_xl", "72a642e0b534291b6af359d08813d31d674d33cd0c5312ee035c0dc081b55839")):
+            listed, refused = index.MODELS[name], "this Runner's built-in model %s is another file than the job names"
+            near = sha[:-1] + ("0" if sha[-1] != "0" else "1")
+            for builtin, named, wanted in ((name, sha, ("completed", None, 1)), (name, near, ("failed", refused % name, 0)), (name, index.MODELS[sibling]["sha256"], ("failed", refused % name, 0)),
+                                           (sibling, sha, ("failed", refused % sibling, 0))):
+                with self.subTest(builtin, sha=named), tempfile.TemporaryDirectory() as folder, mock.patch.object(index_job, "_free_bytes", return_value=10**12):
+                    self.work, self.calls = Path(folder), []
+                    hub = FakeHub(self.by_model({"builtin": builtin, "sha256": named}, sampler=listed["sampler"]))
+                    outcome = self.once(hub, machine=machine)
+                    self.assertEqual((outcome["status"], outcome.get("reason"), len(self.calls)), wanted)
+                    offered = hub.offer["capability_index"]["options"]["builtin_models"]
+                    self.assertEqual(offered[name], {"label": listed["label"], "sha256": sha, "size_bytes": listed["bytes"], "sampler": listed["sampler"]})
+                    self.assertEqual({key for key in offered[name] if offered[name][key] != offered[sibling][key]}, {"label", "sha256", "size_bytes"})
+                    if wanted[2]:
+                        self.assertEqual(self.model_named, listed)
 
     def test_a_job_that_names_its_model_is_refused_in_plain_words_where_it_cannot_run(self):
         on, off, other = index_job.Machine(None, True), index_job.Machine(), {"settings": {"temperature": 0.9}, "source": JOB["sampler"]["source"]}
@@ -1194,7 +1215,7 @@ class VocabularyTests(unittest.TestCase):
                     LINK["url"].replace(revision, "main"), LINK["url"].replace(revision, revision.upper()), LINK["url"] + "\n", LINK["url"] + "#x", LINK["url"].replace(revision, revision + "/.."),
                     LINK["url"].replace(revision, revision + "/%2e%2e"), LINK["url"].replace(revision, revision + "/" + "x" * 400))),
                 (dict(by_link, model={**LINK, "url": LINK["url"].replace(".gguf", "-00002-of-00003.gguf")}),
-                 "model.url names one part of a model that is split into several files, and only a model in one file can be fetched"),
+                 "model.url names one part of a model that is split into several files. Such a model is named by all of them, in model.split_manifest"),
                 (dict(by_link, model={**LINK, "sha256": LINK["sha256"].upper()}), "model.sha256 must be the 64 hexadecimal digits of the file's SHA-256"),
                 (dict(by_link, model={**LINK, "size_bytes": 0}), "model.size_bytes must be the file's size in bytes"),
                 (dict(by_link, model={**LINK, "sampler": {"settings": {}, "source": JOB["sampler"]["source"]}}), "model.sampler.settings needs temperature"),
@@ -1306,8 +1327,23 @@ def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished
         report = report_of(component, request["panel"], 0.5, limit=request["limits"]["output_tokens_per_item"], state="complete" if ending == "finished" else "incomplete",
                            outcome=ending, where=request.get("model_code"))
         (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": begun, "attempts": [{"asked": True}]}))
-        report["identity"].update(model={"sha256": request["model"]["sha256"]}, concurrency=begun["concurrency"], server={**(report["identity"].get("server") or {}), **begun["server"]})
+        report["identity"].update(model={key: value for key, value in request["model"].items() if key not in ("label", "path")}, concurrency=begun["concurrency"], server={**(report["identity"].get("server") or {}), **begun["server"]})
         left_by_the_lane(folder, report, regrade=None)  # with the digest of its settings, which every report of the lane carries
+        return report
+    return run
+
+
+def with_the_lanes_record(asks):
+    """`lane_stand_in`, with what the real lane keeps of each benchmark: the identity of the very request, the same in its run.json and in its report.json."""
+    def run(request, folder, cache, **more):
+        report = asks(request, folder, cache, **more)
+        record = json.loads((folder / "run.json").read_text())
+        identity = lane._identity(request, lane.load_panel(request["panel"]), report["identity"].get("harness") or {}, 1, 2 if "customer" in request else None)
+        record.update(identity=identity, identity_sha256=lane._digest(identity))
+        record["attempts"][0]["server"] = {"context_tokens_per_slot": request["server"]["context_tokens"]}  # as llama-server says it of itself
+        (folder / "run.json").write_text(json.dumps(record))
+        report.update(identity=identity, identity_sha256=record["identity_sha256"])
+        left_by_the_lane(folder, report, regrade=None)
         return report
     return run
 

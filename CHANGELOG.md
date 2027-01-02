@@ -7,6 +7,74 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+## 0.4.6 (contract 0.3.44)
+
+- **Before updating**, let active runs finish and stop listening. Keep the original run folders for any work you need to resume.
+  Existing v0.2 results keep their definition. New job options require a compatible Hub and a worker that explicitly offers them.
+- **Privacy on upload.** Runner removes local folder names from model paths and job messages. The original files stay on your machine.
+- **Signed download links.** When Runner falls back to curl, the address of the model file is no longer among curl's process arguments,
+  where other users of the same machine could read a key in it.
+- **Speed reports** identify the quantization type declared in the file header. The filename can differ.
+- **Linux desktop.** Updated the two zbus dependencies used for notifications and single-instance handling.
+
+- **`capability-index run --one-queue`: two replies whose times are a hundredth of a millisecond apart no longer cost a benchmark its score.** Experimental. Each benchmark's part of the shared
+  server's log is found by the length and the time of its replies. Where two replies of one length took 0.01 ms more and less than the time in one line of the log, that line could be taken for the
+  wrong one of them and the other was left without its own. The benchmark then ended `incomplete` with `server_log_does_not_account_for_every_reply`, although the server had logged every reply, and
+  ended so again when it was continued. Now every reply keeps a line wherever the lines can be shared out so. An ordinary run and a Hub job never took this path.
+
+- **A capability index job can change one setting.** Experimental. Its `settings` hold exactly one change: `{"thinking": "off"}`, or `{"reply_limit": TOKENS}`, one number for every benchmark that the job asks, in a tier whose benchmarks all have the same limit. Such a job must
+  say how many questions are asked at once. A claim says in `options.settings` which reply limits each tier takes and which model files can be asked without thinking, so a Hub gives such a job only to a Runner
+  that takes it. The report names the change, and the maker's other sampler where thinking off brings one. A report that does not show the change for every benchmark is not sent, and a job does not continue a run with
+  another setting. A job without `settings` runs as before. By hand, `--reply-limit` now refuses a benchmark that is named twice, where the last one used to win.
+
+- **A capability index job can say how its model file is asked to think**, for a file that Runner does not list. Experimental. The job's `reasoning` has `asked` (`on`, or the highest level), `levels`, all that the maker
+  declares, and `source`, the page at a fixed commit that says so. It is how the reference run asks that file and no changed setting. Runner runs it as `--thinking-levels` and `--thinking-source` do by hand, goes on only in
+  a folder of a run with the same instruction, and sends no report that shows another. For a listed file its own entry decides, and a job that says anything else is refused. A claim says `job_reasoning`, and in
+  `job_reasoning_asks` the words that it takes. A Runner from before this refuses such a job. A job without `reasoning` runs as before.
+
+- **capability-index-v0.2.1, for model files where InferGrade could not establish the maker's sampler settings.** Experimental. It is v0.2 with one rule more: such a file is asked with the settings that its own header names
+  (`general.sampling.*`), and what the header does not name is switched off. Only a Hub job asks under it, and only a worker that fetches the models that jobs name offers it. Runner refuses a file that it lists, and one whose
+  header does not name exactly the settings that the job quotes. The report says in `setup.settings_rule` where each setting is from, with the mark `file_settings`. Such a run is never a reference run, is not pooled with a run of
+  v0.2 and is not compared with one. A file whose header names no usable settings is asked with the defaults of the pinned server, from a
+  reviewed record (`runtime/llama_cpp_sampler_defaults.json`). Its job has `sampler.defaults`, the step, the build and the digest of the record, in the place of `sampler.source`, and a claim says in `default_settings` which it
+  takes. So far only a Mac offers that: the record was held to no other server. Such a run has the mark `default_settings`. v0.2, its jobs and its runs
+  are as before. A run under v0.2.1 is the first that uses the settings rule's module, to read the header.
+
+- **Second files of three listed models for the capability index.** Nanbeige4.3 3B at Q8_0, Nemotron-Labs-Cascade-3 30B-A3B at Q8_0 and NemoChonk Nano 95B-A7B at UD-IQ2_XXS. Each comes from the repository and
+  revision of the file that is listed already, and is asked with the same sampler and reasoning. Nothing changes for the 25 files listed before. Check fit before starting. Nanbeige's Q4_K_M was trained further for
+  its quantization, so its two files differ in more than that.
+
+- **An uploaded result no longer holds private values of `--backend-flags`.** A key, a folder, a file or an address in an option is replaced by `[redacted]`, and so is every option that Runner does not know.
+  The result on disk keeps them as typed. A digest of the options is still sent, so that runs with other values are told apart. Results that were uploaded before are not changed.
+
+- **`publish-run-config` refuses private values in `--backend-flags`.** A key, a folder, a file, an address or a name in an option was sent to the Hub with the config. Now nothing is sent, and the message names the options without their values.
+  It also refuses `--artifact-cache-dir` and the `--llama-cpp-*-path` options, which name folders of this machine. Give those to `infergrade run`.
+  A request passed to `publish_run_config` in Python is refused if it names an output folder.
+  A model, a model file or a file name that holds a folder of this machine is refused too. Repositories, public addresses and plain file names are published as before.
+
+- **`infergrade unpair --print-path` only prints where the pairing is saved.** Before, it also removed the pairing.
+
+- **An index run weighs the time of one reply when it chooses how many questions to ask at once.** On a Mac it passes over numbers at which a reply of the full limit would probably not end within a request's
+  time. That is an estimate from a short speed measurement, and a long reply can still run out of time. A measurement that fails is made once more, then the completed rounds decide, or it is one at a time: never the most that memory holds. `plan` warns about a `--slots` number that
+  does not fit in memory, or that by the kept speeds may be too high for the time of one reply. On NVIDIA cards the number is chosen as before, and the report says that time was not checked.
+
+- **An index report says when requests were cancelled near the request time limit.** The benchmark's remarks have their number, from the model server's own log. Where that log also shows that the same
+  prompt was asked again, the remarks say so, and the score is not verified (`request_timeout_retry`). The score, its interval and every count stay as they are. Requests that seem to
+  end because a run is stopped are left out, by a rule of thumb: the server ended within seconds of them. It cannot tell every stop.
+
+- **An index run keeps how long its replies took** in `reply-speeds.json` in its folder: the longest, the most tokens and the slowest long reply, beside the measured speed for one. It is in no report and is not sent.
+
+- **The contract bundle carries a settings rule and its test vectors** (contract 0.3.44). Experimental, and no run uses it. `settings_rule` v1 reads the sampler and the level of reasoning for a model file
+  from what its maker publishes: `generation_config.json`, the file's own header and the chat templates, each as a document at a pinned commit. It contacts no host and renders no template. A source that says
+  something wrong is invalid and ends the rule, and levels count only where the maker's template holds the effort selector to one set of words and the file's own header template says the same.
+  `schemas/settings_rule/v1/` holds more than 400 cases with their documents. The bundle carries them, and one copy of the module itself, each with its SHA-256 in the contract manifest: the digest names the
+  reviewed bytes and gives nobody leave to run them. No definition, no listed model and no stored result changes.
+
+- **A capability index job can name a model that is split into several files.** Experimental. Such a job has a split manifest, `infergrade.split_manifest.v1`: each part by its link at one fixed revision, its SHA-256 and its
+  size, in order, up to 32 of them, with one split manifest digest over all. Runner fetches each part as it fetches a single file, goes on where a download stopped, and starts no server until every part lies under its own
+  name in the set's own folder and was checked there. A file with other data at a part's name is refused and left as it is. The report has the manifest without the links, in the place of a file's SHA-256. A claim says
+  `split_models`, so a Hub gives such a job only to a Runner that takes it. A split file given by its path is still refused.
+
 ## 0.4.5
 
 - **Before updating**, let active runs finish and stop listening. Keep the original folders for any runs you need to resume.

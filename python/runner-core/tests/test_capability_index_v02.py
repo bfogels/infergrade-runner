@@ -56,7 +56,7 @@ class TheFile(unittest.TestCase):
         self.new, self.draft, self.old = (json.loads((definition.FOLDER / (name + ".json")).read_text(encoding="utf-8")) for name in (V02, DRAFT, CANDIDATE_16))
 
     def test_its_name_never_points_to_another_file(self):
-        """When this fails, somebody changed a frozen file. Put it back. A change is a new name, v0.2.1, with a file of its own."""
+        """When this fails, somebody changed a frozen file. Put it back. A change is a new name with a file of its own, as v0.2.1 is."""
         digest, name = (FILE.parent / (FILE.name + ".sha256")).read_text(encoding="utf-8").split()
         self.assertEqual((name, hashlib.sha256(FILE.read_bytes()).hexdigest()), (FILE.name, digest))
         self.assertEqual(digest, "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5")
@@ -116,7 +116,7 @@ class TheFile(unittest.TestCase):
         self.assertIn("ingle-reply question", self.new["reply_limits"]["asked_once"])
 
     def test_it_is_the_default_and_the_words_for_it_are_plain(self):
-        self.assertEqual((definition.CURRENT, index.INDEX, definition.frozen(), definition.offered()), (V02, V02, (V02,), (V02, definition.DRAFT, DRAFT, CANDIDATE_16)))
+        self.assertEqual((definition.CURRENT, index.INDEX, definition.frozen(), definition.offered()), (V02, V02, (V02, definition.V021), (V02, definition.V021, definition.DRAFT, DRAFT, CANDIDATE_16)))
         self.assertEqual((definition.index_words(definition.load()), definition.state_words(definition.load())), ("capability index v0.2", "experimental"))
         self.assertEqual(definition.index_words(definition.load(DRAFT)), "capability index")
 
@@ -422,6 +422,21 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
             free[0] = 21000.0
             self.assertIn("(kept, measured 2026-12-28). Fewer where memory holds fewer", plan()[0])
             self.assertIn("2 questions at once", plan("--slots", "2")[0])  # a number given by hand is that number
+            self.assertFalse([line for line in plan("--slots", "2") if "WARNING" in line])
+            # What speaks against a number given by hand: the memory rule, and the time of one reply by the kept speeds of this machine.
+            free[0], kept_file = 9000.0, kept / ("%s.json" % lane._digest(key)[:32])
+            fast, slow = json.loads(kept_file.read_text()), {1: 24.0, 2: 40.0, 3: 50.0, 4: 66.0, 7: 70.0, 8: 80.0}
+            told = [line for line in plan("--slots", "16") if "WARNING" in line]
+            self.assertEqual((len(told), told[0].startswith("WARNING: 16 at once does not fit in memory now, by the estimate that Runner goes by: ")), (1, True), told)
+            free[0] = 21000.0
+            kept_file.write_text(json.dumps({**fast, "readings": {count: [speed] * 3 for count, speed in slow.items()}}))
+            told = [line for line in plan("--slots", "4") if "WARNING" in line]
+            self.assertEqual((len(told), told[0].startswith("WARNING: 4 at once may be too many for the time one reply may take. By an estimate")), (1, True), told)
+            self.assertFalse([line for line in plan("--slots", "2") if "WARNING" in line])
+            self.assertIn("2 at once, limited by the time one reply may take: with 8 at once more is written in total", plan()[0])
+            kept_file.unlink()  # without a speed nothing is said about time
+            self.assertFalse([line for line in plan("--slots", "4") if "WARNING" in line])
+            kept_file.write_text(json.dumps(fast))
             prepared[0] = True
             for name, panel in index.TIERS["quick"].items():
                 pinned = lane.load_panel(panel)
@@ -443,7 +458,7 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
             return plain(request, *given, **named)
 
         for fails in (False, True):
-            for left, places in ((15200.0, 9 if fails else 8), (7000.0, 2), (6000.0, 1), (4500.0, 0), (None, 0)):  # by the figures of this stand-in: nine, two, one and none. And no reading at all
+            for left, places in ((15200.0, 1 if fails else 8), (7000.0, 1 if fails else 2), (6000.0, 1), (4500.0, 0), (None, 0)):  # by the figures of this stand-in: nine, two, one and none. And no reading at all
                 for words in (("--one-queue",), ()):
                     with self.subTest((fails, left, words)):
                         measured = []
@@ -466,7 +481,7 @@ class HowItIsAsked(stable.NoStoredIdWhereAPersonReads):
                         shared = [(4, places)] if words and places > 1 else []
                         self.assertEqual((code, together, asked), (0, shared, [] if shared else [places] * 4), said)
                         row, text = self.ran(name)[1]["components"][0], (self.root / name / "index-report.txt").read_text()
-                        chosen = 9 if fails else 8
+                        chosen = 1 if fails else 8  # nobody knows how fast this machine is then
                         capped = {"from": chosen, "to": places, "because": "less_memory_was_free_at_the_start"} if places < chosen and (shared or not words) else None
                         self.assertEqual((row["slots"], row["at_once_chosen"]["used"], row["at_once_chosen"].get("capped")), (places, places, capped))
                         self.assertEqual("GPQA Diamond %d instead of %d" % (places, chosen) in text, bool(capped))

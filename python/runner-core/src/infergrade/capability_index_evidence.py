@@ -23,7 +23,9 @@ import statistics
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from infergrade import capability_index_batches as batches
+from infergrade import capability_index_file_settings as file_settings
 from infergrade import llama_cpp_builds
+from infergrade import llama_cpp_sampler_defaults
 from infergrade import public_harness as lane
 from infergrade import public_harness_card_sampling as card_sampling
 from infergrade import public_harness_escalate as escalate
@@ -294,7 +296,7 @@ def overrides(setup: Mapping[str, Any], *, tier: Mapping[str, str], own_limits: 
     if thinking and model.get("reasoning") and model["reasoning"] != (listed or {}).get("reasoning"):
         given("thinking_levels", {"levels": list(model["reasoning"]["levels"]), "source": model["reasoning"]["source"]})
     if model["sampler"]["settings"] != ((listed or {}).get("sampler") or {}).get("settings"):
-        given("sampler", {"settings": dict(model["sampler"]["settings"]), "source": model["sampler"].get("source")})
+        given("sampler", {"settings": dict(model["sampler"]["settings"]), **({"defaults": dict(model["sampler"]["defaults"])} if llama_cpp_sampler_defaults.names_them(model["sampler"]) else {"source": model["sampler"].get("source")})})
     missing = [name for name in tier if name not in panels and name not in left]
     if missing:
         given("components", {"asked": [name for name in tier if name in panels], "not_asked": missing})
@@ -368,13 +370,13 @@ def _settings(value: Mapping[str, Any]) -> str:
     return ", ".join("%s %s" % (name.replace("_", " "), setting) for name, setting in value.items())
 
 
-def override_words(one: Mapping[str, Any], name_of: Callable[[str], str]) -> str:
-    """One entry of `overrides` for a reader, with every benchmark by its name."""
+def override_words(one: Mapping[str, Any], name_of: Callable[[str], str], from_its_file: bool = False) -> str:
+    """One entry of `overrides` for a reader, with every benchmark by its name. `from_its_file`: the run's setup says that its sampler is the one of the file's own header (`capability_index_file_settings`)."""
     name, value = one["name"], one["value"]
     return {"reply_limit": lambda: "reply limit of %s" % ", ".join("%s %s tokens" % (name_of(part), format(limit, ",")) for part, limit in value.items()),
             "thinking": lambda: thinking_words(value, one.get(FOLLOWS) or ()),
             "thinking_levels": lambda: "the model's levels of reasoning (%s)" % (", ".join(value["levels"]) or "none"),
-            "sampler": lambda: "the sampler, quoted from the model's card (%s)" % _settings(value["settings"]),
+            "sampler": lambda: "the sampler, %s (%s)" % ("the defaults of llama.cpp %s" % value["defaults"]["build"] if llama_cpp_sampler_defaults.names_them(value) else "quoted from the %s" % ("file's own header" if from_its_file else "model's card"), _settings(value["settings"])),
             "components": lambda: "%s not asked" % ", ".join(map(name_of, value["not_asked"])),
             "extras": lambda: "also asked: %s" % ", ".join(map(name_of, value)), "extension": lambda: "also asked: %s" % ", ".join(map(name_of, value)),
             "hours": lambda: "at most %g hours for a benchmark" % value, "server_binary": lambda: "a server of its own (sha256 %s...)" % value[:16],
@@ -446,8 +448,9 @@ def setup_rows(setup: Mapping[str, Any], name_of: Callable[[str], str]) -> List[
     return [("Server", "%s%s, %s" % (build["ran"]["runtime"], " (%s)" % build["ran"]["build"] if build["ran"]["build"] else "", said)),
             ("Context", context), ("KV cache", _cache_words(cache) if cache else "; ".join("%s: %s" % (name_of(name), _cache_words(one)) for name, one in setup["kv_cache_by_benchmark"].items()) if any(setup["kv_cache_by_benchmark"].values()) else _cache_words(None)),
             *([("Reasoning", _confirmed_words(setup))] if "reasoning_confirmed" in setup else []),
+            *([(file_settings.title(setup), file_settings.words(setup))] if file_settings.words(setup) else []),
             *([("Graded by", ", ".join(packages))] if packages else []),
-            ("By hand", "not recorded" if given is None else "; ".join(override_words(one, name_of) for one in given) or NOTHING)]
+            ("By hand", "not recorded" if given is None else "; ".join(override_words(one, name_of, file_settings.FIELD in setup) for one in given) or NOTHING)]
 
 
 # How long one task takes --------------------------------------------------------------------------------------

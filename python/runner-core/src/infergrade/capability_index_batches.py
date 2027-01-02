@@ -25,6 +25,7 @@ from infergrade import llama_cpp_builds
 from infergrade import public_harness as lane
 from infergrade import public_harness_card_sampling as card_sampling
 from infergrade import public_harness_tau2 as tau2
+from infergrade import split_model
 from infergrade.paths import runner_root
 
 # The name of a pooled report's format. candidate_1, after prototype_1: runs are pooled by each benchmark's scoring version where the
@@ -288,9 +289,10 @@ def limits_path(identity: Mapping[str, Any]) -> Optional[List[Any]]:
 
 
 DEFINED = "definition"  # the index that the run was asked under, by the name and the digest that the run itself recorded. What a report was read with since says nothing of it
+FROM = "settings from"  # where the settings of a file without its maker's are from: the step, the origin of each, and the record of a server's defaults. None for every other run
 CACHE = "KV cache"  # its types change what is computed. By the server's log, so a folder without one does not record it, and then it is alike only with another that does not
 # What of a setup holds for a whole run, whichever benchmarks it asked, by the names of `setup_of`. The rest is a benchmark's own: its limit, context, tools and scoring version.
-RUN_WIDE = (DEFINED, "mode", "sampler", "sampling counts", "asked", "reasoning", "server build", CACHE)
+RUN_WIDE = (DEFINED, "mode", "sampler", FROM, "sampling counts", "asked", "reasoning", "server build", CACHE)
 
 
 def asked_by(setup: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -353,10 +355,10 @@ def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
 def other_setup(mine: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
     """What keeps a run of this model from being a batch of this setup, by what `same_run_setup` holds the two to, in words about the other run."""
     theirs = recorded_setup(other)
-    words = {DEFINED: "asked under %s" % (theirs[DEFINED]["index"] if theirs[DEFINED] else "an index that it does not record"), "mode": "another mode", "sampler": "another sampler", "sampling counts": "sampled in another way", "asked": theirs["asked"], "reasoning": level_words(level_of(other)), "server build": "another server",
+    words = {DEFINED: "asked under %s" % (theirs[DEFINED]["index"] if theirs[DEFINED] else "an index that it does not record"), "mode": "another mode", "sampler": "another sampler", FROM: "settings from another place", "sampling counts": "sampled in another way", "asked": theirs["asked"], "reasoning": level_words(level_of(other)), "server build": "another server",
              CACHE: "its KV cache is not recorded" if theirs.get(CACHE) is None else "another KV cache"}
     apart = run_wide_apart(recorded_setup(mine), theirs)
-    return [words[name] for name in (DEFINED, "reasoning", "sampler", "mode", "asked", "sampling counts", "server build", CACHE) if name in apart] + (["other reply limits"] if _limits_apart(mine, other) else [])
+    return [words[name] for name in (DEFINED, "reasoning", "sampler", FROM, "mode", "asked", "sampling counts", "server build", CACHE) if name in apart] + (["other reply limits"] if _limits_apart(mine, other) else [])
 
 
 def held_here(folders: Path, setup: Mapping[str, Any], tiers: Mapping[str, Mapping[str, str]], finished: Callable[[Path], Sequence[str]],
@@ -459,6 +461,13 @@ def server_in_doubt(identity: Mapping[str, Any], setup: Mapping[str, Any]) -> Op
     return None
 
 
+def settings_from(setup: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """Where a run's settings are from, by its own record (capability_index_file_settings). Two runs with the same numbers from two places, or from two records of a server's defaults, are
+    two setups. None for a run under any other index, which records nothing of it."""
+    held = setup.get("settings_rule")
+    return {name: held.get(name) for name in ("rule", "step", "origins", "defaults")} if held else None
+
+
 def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mapping[str, Any], sampling: Optional[str] = None) -> Dict[str, Any]:
     """What one benchmark's run was asked with, as far as it decides how a reply comes out: two runs are pooled only if all of it is the same.
 
@@ -480,9 +489,10 @@ def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mappin
     # asked with, in order, and the context at the last one: a run that drew again only what ran out is another measurement than one that asked once.
     first, context = (identity.get("limits") or {}).get("output_tokens_per_item"), (identity.get("server") or {}).get("context_tokens")
     last = (rungs.get("ceiling_tokens") or (rungs.get("limits") or [None])[-1] or first) if rungs.get("escalates") else first
-    return {"model file": (identity.get("model") or {}).get("sha256") or model.get("sha256"),
+    return {"model file": split_model.identity_of(identity.get("model")) or split_model.identity_of(model),
             "mode": identity.get("protocol") or setup.get("protocol"),
             "sampler": ((identity.get("sampler") or model.get("sampler") or {}).get("settings")),
+            FROM: settings_from(setup),
             "request settings": generation or None,
             "sampling counts": sampling,
             "reply limits": limits_path(identity),
@@ -503,7 +513,7 @@ def digest(value: Any) -> str:
 
 def _short(value: Any) -> str:
     text = format(value, ",") if type(value) is int else value if isinstance(value, str) else json.dumps(value, sort_keys=True)
-    return "none" if value is None else text if len(text) <= 40 else text[:16] + "..."
+    return "none" if value is None else split_model.shown(text) if text.startswith("infergrade.split_manifest.") else text if len(text) <= 40 else text[:16] + "..."
 
 
 def _two(mine: Any, theirs: Any) -> str:
@@ -699,7 +709,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
     names = [folder.name for folder in folders]
     if len(set(names)) != len(names):  # as a worker's runs, which all lie in a folder `index`: what tells them apart, as in a comparison
         names = index.run_names(folders, [summary for _, summary in summaries])
-    for what, held in (("model file", [summary["setup"]["model"].get("sha256") for _, summary in summaries]), ("mode", [summary["setup"].get("protocol") for _, summary in summaries])):
+    for what, held in (("model file", [split_model.identity_of(summary["setup"]["model"]) for _, summary in summaries]), ("mode", [summary["setup"].get("protocol") for _, summary in summaries])):
         for name, value in zip(names, held):
             if not value:
                 raise index.IndexError_("%s does not record its %s, so it cannot be pooled" % (name, what))
@@ -853,7 +863,7 @@ def pooled(folders: Sequence[Path], index: Any) -> Dict[str, Any]:
               "lane code": [sorted({each["lane_sha256"] for one in components for each in one["runs"] if each["run"] == name and each["lane_sha256"]}) for name, _ in used]}
     first_setup = summaries[0][1]["setup"]
     return {"version": POOL_VERSION, "experimental": True, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "model": {"label": first_setup["model"]["label"], "sha256": first_setup["model"]["sha256"]}, "runs": names,
+            "model": {"label": first_setup["model"]["label"], **split_model.digest_field(first_setup["model"])}, "runs": names,
             "asked_under": {name: {**summary["asked_under"], "words": index.asked_under_words(summary["asked_under"])} for name, (_, summary) in zip(names, summaries)},
             "pooled_runs": [] if tied else [name for name, _ in used], **({"tied": tied} if tied else {}), **index.tiers_of_drafts(names, [summary for _, summary in summaries]), "state": index.DEFINITION["state"], "index_words": index.definition.index_words(index.DEFINITION), "index": found, "components": components, "separated": separated,
             "rounds": sorted({setup.get("round", 1) for _, setup in used}), "not_to_nothing": NOT_TO_NOTHING,
@@ -902,7 +912,7 @@ def pooled_text(found: Mapping[str, Any]) -> str:
     lines += ["InferGrade %s, pooled over %d run%s of one setup (%s, %s): measured on this model file, on the machines of these runs" % (
                  found.get("index_words") or "capability index",
                  len(found["pooled_runs"]), "" if len(found["pooled_runs"]) == 1 else "s", "experimental draft" if found.get("state") == "draft" else "experimental", index["index"]), "",
-             "Model     %s  (sha256 %s...)" % (found["model"]["label"], str(found["model"]["sha256"])[:16]),
+             "Model     %s  (%s...)" % (found["model"]["label"], "split manifest %s" % found["model"]["split_manifest_sha256"][:16] if "split_manifest_sha256" in found["model"] else "sha256 %s" % str(found["model"]["sha256"])[:16]),
              "Runs      %s" % ", ".join(found["pooled_runs"]),
              *(["Tiers     %s" % "; ".join("%s: %s" % pair for pair in found["tiers"].items())] if found.get("tiers") else []), ""]
     if index["value"] is None:

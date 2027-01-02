@@ -507,6 +507,20 @@ class RunBenchTests(_TempDirTest):
         for forbidden in ("TTFT", "Cold load", "identical", "will fit", "needs "):
             self.assertNotIn(forbidden, summary)
 
+    def test_the_type_in_the_header_is_shown_as_the_headers_word(self):
+        # A published Q8_0 file says type 15 (Q4_K_M) in its header. The report must not give that as its own finding.
+        model = os.path.join(self.tempdir, "synthetic-model-q8_0.gguf")
+        write_synthetic_gguf(model, file_type=15)
+        summary = sb.render_summary(run_with(smoke_options(model), default_runner()))
+        self.assertIn("synthetic-model-q8_0.gguf", summary)
+        self.assertEqual(summary.count("Q4_K_M"), 1)
+        self.assertIn("type in its header: Q4_K_M,", summary)
+
+    def test_a_type_without_a_name_is_shown_as_unknown(self):
+        write_synthetic_gguf(self.model, file_type=999)
+        summary = sb.render_summary(run_with(smoke_options(self.model), default_runner()))
+        self.assertIn("type in its header: unknown,", summary)
+
     def test_runtime_that_differs_from_selected_is_named_in_the_first_lines(self):
         record = run_with(smoke_options(self.model), default_runner(), runtime=fake_runtime(differs=True))
         head = sb.render_summary(record).splitlines()[:5]

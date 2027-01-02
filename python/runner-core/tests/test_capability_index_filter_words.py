@@ -610,6 +610,9 @@ class OnlyWhereRunnerWritesIt(BothWaysOut):
                     before = [(at, one) for at, key, one in strings(given["report"]) if at[-3:] == index_job._MEASUREMENT_REASON]
                     after = [(at, one) for at, key, one in strings(body["report"]) if at[-3:] == index_job._MEASUREMENT_REASON]
                     self.assertEqual(({one for _, one in before}, {one for _, one in after}, len(after) > 0), ({said}, {FAILED}, True))
+                    words = {one for at, key, one in strings(body["report"]) if at[-3:] == ("at_once_chosen", "measurement", "words")}  # what became of it, in fixed words
+                    self.assertEqual(words, {"The speed measurement %s; using 1. How long one reply takes here is not known" % (
+                        "failed twice with no complete round" if isinstance(error, lane.HarnessError) else "gave no number and no complete round")})
                     for private in NEVER:
                         self.assertNotIn(private, json.dumps(body))
         # A sentence that the measurement writes itself stays, also where the user is called like a word in it: here the lane's own for a machine that is busy.
@@ -620,6 +623,15 @@ class OnlyWhereRunnerWritesIt(BothWaysOut):
             for body, given in (self.deliver(self.root / "busy"), self.worked()):
                 kept = {one for at, _, one in strings(body["report"]) if at[-3:] == index_job._MEASUREMENT_REASON}
                 self.assertEqual((kept, body["report"]), ({self.busy["found"]}, index_job.for_the_hub(given["ordinary"])))
+        # That speed is not measured on a backend is no failure, and stays told apart from one in what is sent, whatever the user is called.
+        self.busy["found"] = None
+        with mock.patch.object(index, "MEASURED_ON", ()), mock.patch.dict(os.environ, {"USER": "speed", "LOGNAME": "speed"}):
+            self.assertEqual(self.run("no-probe")[0], 0)
+            for body, given in (self.deliver(self.root / "no-probe"), self.worked()):
+                kept = {one for at, _, one in strings(body["report"]) if at[-3:] == index_job._MEASUREMENT_REASON}
+                self.assertEqual(kept, {at_once.NOT_ON_THIS_BACKEND})
+                self.assertNotEqual(at_once.NOT_ON_THIS_BACKEND, FAILED)
+                self.assertNotIn("The speed measurement failed", json.dumps(body))
         self.busy["found"], self.machine = None, ORDINARY[1]
         # Each of those sentences as the measurement's own code writes it: whole under every word of it, and a reason with anything added.
         with mock.patch.object(at_once, "key_of", side_effect=OSError("no such folder")):
@@ -629,7 +641,7 @@ class OnlyWhereRunnerWritesIt(BothWaysOut):
         for words in (index_job.NOT_SETTLED, index_job.COULD_NOT_BE_MADE):
             self.assertIn('"%s"' % words, inspect.getsource(at_once.measured))
         unsettled = index_job.NOT_SETTLED % (301, at_once.in_words({2: [100.0, 101.2], 4: [180.4], 16: [1250.0]}), at_once.RANKS_ONLY)
-        own = (nothing, broke, unsettled, BUSY({}, True), BUSY({"system": "Darwin", "pressure_level": 2}, False), BUSY({"system": "Darwin", "pressure_level": None}, False), *index.LOCKED, index_job.COULD_NOT_BE_MADE % "URLError", index_job.COULD_NOT_BE_MADE % "JSONDecodeError")
+        own = (at_once.NOT_ON_THIS_BACKEND, nothing, broke, unsettled, BUSY({}, True), BUSY({"system": "Darwin", "pressure_level": 2}, False), BUSY({"system": "Darwin", "pressure_level": None}, False), *index.LOCKED, index_job.COULD_NOT_BE_MADE % "URLError", index_job.COULD_NOT_BE_MADE % "JSONDecodeError")
 
         def in_a_row(text):
             return {"components": [{"at_once_chosen": {"measurement": {"not_measured": text}}, "escalation": {"rungs": [{"at_once_chosen": {"measurement": {"not_measured": text}}}]}}],

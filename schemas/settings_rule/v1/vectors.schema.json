@@ -1,0 +1,887 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infergrade.com/schemas/settings_rule/v1/vectors.schema.json",
+  "title": "InferGrade settings rule v1 test vectors",
+  "description": "A file of test vectors for settings_rule v1: the rule that reads the sampler and the level of reasoning a model file is asked with from what its maker publishes. Experimental. Every implementation of the rule must give each case's expected result for its input, and must refuse each case that is marked refused. A case carries its documents, so a test needs no network.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "settings_rule",
+    "about",
+    "documents",
+    "cases"
+  ],
+  "properties": {
+    "format": {
+      "const": "infergrade.settings_rule_vectors.1"
+    },
+    "settings_rule": {
+      "const": "v1",
+      "description": "The version of the rule that these vectors hold."
+    },
+    "about": {
+      "type": "string",
+      "minLength": 1,
+      "description": "What the cases of this file cover, and where their documents are from."
+    },
+    "documents": {
+      "type": "object",
+      "description": "Documents that cases of this file name by their key, each with where it is from.",
+      "additionalProperties": {
+        "$ref": "#/$defs/storedDocument"
+      }
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/case"
+      }
+    }
+  },
+  "$defs": {
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "about",
+        "covers",
+        "input"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]{1,120}$",
+          "description": "Unique over all vector files of this version."
+        },
+        "about": {
+          "type": "string",
+          "minLength": 1
+        },
+        "covers": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_]{1,60}$"
+          },
+          "description": "The steps and rules that the case is there for."
+        },
+        "input": {
+          "description": "What the rule takes, as the Runner's `infergrade.settings_rule` module describes it. Its documents are `file.template`, `upstream.generation_config` and the `text` of each of `upstream.templates`; each is written as `$defs/document` says and is made into text or bytes before the rule is called. The input of a refused case may have any shape."
+        },
+        "expected": {
+          "$ref": "#/$defs/result"
+        },
+        "refused": {
+          "const": true,
+          "description": "The input has another shape than the rule takes: the rule raises its one error and gives no result."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "expected"
+          ]
+        },
+        {
+          "required": [
+            "refused"
+          ]
+        }
+      ]
+    },
+    "document": {
+      "description": "How a case writes a document. null: there is none. A string: the text itself. `document`: the text of that key of this file's `documents`. `base64`: bytes, which need not be UTF-8. `repeat`: the text `before`, then `repeat` written `times` times, then `after`, for a document too large to write out.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "document"
+          ],
+          "properties": {
+            "document": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "base64"
+          ],
+          "properties": {
+            "base64": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "repeat",
+            "times"
+          ],
+          "properties": {
+            "before": {
+              "type": "string"
+            },
+            "repeat": {
+              "type": "string",
+              "minLength": 1
+            },
+            "times": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000000
+            },
+            "after": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "storedDocument": {
+      "description": "A document with where it is from. `verbatim`: the repository's own document, unchanged, with its SHA-256; only from repositories whose licence allows it. `changed`: such a document with one line put in, which is named, for a case that asks what the rule makes of that line; it is no document of any repository. `stand_in`: written for these tests in place of the named document, keeping only what the rule reads of it. `written`: written for these tests, and standing for no document of any repository.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "repository",
+            "revision",
+            "license",
+            "sha256",
+            "text"
+          ],
+          "properties": {
+            "origin": {
+              "const": "verbatim"
+            },
+            "repository": {
+              "$ref": "#/$defs/repository"
+            },
+            "revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "license": {
+              "enum": [
+                "apache-2.0"
+              ],
+              "description": "The licence that the repository declares on Hugging Face."
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The file in the repository."
+            },
+            "api_field": {
+              "const": "gguf.chat_template",
+              "description": "For a chat template that was read from Hugging Face's description of the repository's GGUF files and not from a file of its own."
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "Of the text as UTF-8."
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "path"
+              ]
+            },
+            {
+              "required": [
+                "api_field"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "stands_for",
+            "text"
+          ],
+          "properties": {
+            "origin": {
+              "const": "stand_in"
+            },
+            "stands_for": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "repository",
+                "revision",
+                "license"
+              ],
+              "properties": {
+                "repository": {
+                  "$ref": "#/$defs/repository"
+                },
+                "revision": {
+                  "$ref": "#/$defs/revision"
+                },
+                "license": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "api_field": {
+                  "const": "gguf.chat_template"
+                }
+              },
+              "oneOf": [
+                {
+                  "required": [
+                    "path"
+                  ]
+                },
+                {
+                  "required": [
+                    "api_field"
+                  ]
+                }
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "text"
+          ],
+          "properties": {
+            "origin": {
+              "const": "written"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "of",
+            "inserted",
+            "before",
+            "text"
+          ],
+          "properties": {
+            "origin": {
+              "const": "changed"
+            },
+            "of": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "repository",
+                "revision",
+                "license",
+                "sha256"
+              ],
+              "properties": {
+                "repository": {
+                  "$ref": "#/$defs/repository"
+                },
+                "revision": {
+                  "$ref": "#/$defs/revision"
+                },
+                "license": {
+                  "enum": [
+                    "apache-2.0"
+                  ]
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "api_field": {
+                  "const": "gguf.chat_template"
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "Of the unchanged document."
+                }
+              },
+              "description": "The unchanged document, which this file also holds as `verbatim`."
+            },
+            "inserted": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The line that was put in."
+            },
+            "before": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The text that the line was put before, which the unchanged document holds once."
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "repository": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "level": {
+      "enum": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "temperature"
+      ],
+      "properties": {
+        "temperature": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "top_p": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "top_k": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "min_p": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "repeat_penalty": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 2
+        },
+        "presence_penalty": {
+          "type": "number",
+          "minimum": -2,
+          "maximum": 2
+        },
+        "frequency_penalty": {
+          "type": "number",
+          "minimum": -2,
+          "maximum": 2
+        }
+      }
+    },
+    "samplerOutcome": {
+      "enum": [
+        "exception",
+        "maker_config",
+        "maker_file",
+        "file_header",
+        "default"
+      ]
+    },
+    "templateOutcome": {
+      "enum": [
+        "declared_levels",
+        "switch",
+        "no_selector",
+        "switch_rebound",
+        "free_form",
+        "not_exhaustive",
+        "unknown_level",
+        "incomplete_declaration",
+        "conflicting_declarations",
+        "fewer_than_two_levels",
+        "selector_rebound",
+        "guard_bypassed"
+      ],
+      "description": "What one chat template says of thinking by itself."
+    },
+    "result": {
+      "type": "object",
+      "description": "What the rule gives for one model file.",
+      "additionalProperties": false,
+      "required": [
+        "settings_rule",
+        "index",
+        "kind",
+        "marks",
+        "exception",
+        "upstream",
+        "sampler",
+        "reasoning",
+        "notes"
+      ],
+      "properties": {
+        "settings_rule": {
+          "const": "v1"
+        },
+        "index": {
+          "enum": [
+            "capability-index-v0.2",
+            "capability-index-v0.2.1",
+            null
+          ],
+          "description": "The index that the outcome belongs to: v0.2 for a maker's settings, v0.2.1 for a file's own and for default settings, null where a source is invalid."
+        },
+        "kind": {
+          "enum": [
+            "makers",
+            "file",
+            "default",
+            "invalid"
+          ],
+          "description": "Whose sampler it is. invalid: a source says something wrong, and the rule gives no settings."
+        },
+        "marks": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "default_settings",
+              "file_settings",
+              "template_default_thinking"
+            ]
+          },
+          "description": "In this order."
+        },
+        "exception": {
+          "enum": [
+            "digest",
+            "mapping",
+            null
+          ],
+          "description": "Whether a reviewed entry answered, and how it reached this file: by the file's own digest, or by a reviewed mapping row."
+        },
+        "upstream": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "repository",
+            "revision",
+            "found_by",
+            "followed",
+            "maker_row"
+          ],
+          "properties": {
+            "repository": {
+              "$ref": "#/$defs/repository"
+            },
+            "revision": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/revision"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "null where the upstream cannot be read."
+            },
+            "found_by": {
+              "enum": [
+                "card",
+                "same_owner_name",
+                "itself"
+              ]
+            },
+            "followed": {
+              "type": "array",
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "named",
+                  "repository"
+                ],
+                "properties": {
+                  "named": {
+                    "$ref": "#/$defs/repository",
+                    "description": "As the card writes it."
+                  },
+                  "repository": {
+                    "$ref": "#/$defs/repository",
+                    "description": "As Hugging Face answered."
+                  }
+                }
+              }
+            },
+            "maker_row": {
+              "enum": [
+                "owner_of_upstream",
+                "original_publication",
+                null
+              ],
+              "description": "The kind of the reviewed row that says the file's publisher is its maker, where the caller gave one. Nothing else makes a publisher a maker."
+            }
+          }
+        },
+        "sampler": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "step",
+            "outcome",
+            "settings",
+            "effective",
+            "origins",
+            "source",
+            "sources"
+          ],
+          "properties": {
+            "step": {
+              "enum": [
+                "S0",
+                "S1",
+                "S2",
+                "S3",
+                "S4",
+                null
+              ],
+              "description": "null with settings_invalid."
+            },
+            "outcome": {
+              "enum": [
+                "exception",
+                "maker_config",
+                "maker_file",
+                "file_header",
+                "default",
+                "settings_invalid"
+              ]
+            },
+            "settings": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/settings"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only what the source names. null where nothing gives any."
+            },
+            "origins": {
+              "type": "object",
+              "additionalProperties": {
+                "enum": [
+                  "exception",
+                  "maker_config",
+                  "maker_file",
+                  "file_header",
+                  "default",
+                  "off"
+                ]
+              },
+              "description": "Of each effective setting, the outcome it came from, or off for one that the source leaves out."
+            },
+            "source": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The link to the file that was read, at its commit. For an exception the entry's own source, for server defaults what the caller gave."
+            },
+            "effective": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/effective"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sources": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "maker_config": {
+                  "$ref": "#/$defs/sourceState"
+                },
+                "file_header": {
+                  "$ref": "#/$defs/sourceState"
+                }
+              },
+              "description": "The state of each source that the rule looked at. Empty where a reviewed entry answered."
+            }
+          }
+        },
+        "reasoning": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "step",
+            "outcome",
+            "asked",
+            "asked_as",
+            "level",
+            "worker_must_send",
+            "levels",
+            "from",
+            "source",
+            "file_template",
+            "templates"
+          ],
+          "properties": {
+            "step": {
+              "enum": [
+                "R0",
+                "R1",
+                "R2",
+                "R3"
+              ]
+            },
+            "outcome": {
+              "enum": [
+                "reviewed",
+                "declared_levels",
+                "switch",
+                "no_selector",
+                "switch_rebound",
+                "free_form",
+                "not_exhaustive",
+                "unknown_level",
+                "incomplete_declaration",
+                "conflicting_declarations",
+                "fewer_than_two_levels",
+                "selector_rebound",
+                "guard_bypassed",
+                "no_template",
+                "no_maker_template",
+                "templates_disagree",
+                "file_template_not_read"
+              ]
+            },
+            "asked": {
+              "type": "string",
+              "pattern": "^([a-z]{1,16}|template_default)$",
+              "description": "A level, on, or template_default."
+            },
+            "levels": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z]{1,16}$"
+              },
+              "description": "The declared levels, the lowest first. Empty unless the outcome is declared_levels or reviewed. A reviewed entry may name words beyond the six."
+            },
+            "from": {
+              "enum": [
+                "exception",
+                "maker_template",
+                "file_template",
+                null
+              ]
+            },
+            "source": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "templates": {
+              "type": "array",
+              "maxItems": 2,
+              "description": "What each template that could be read says by itself: the maker's first.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "from",
+                  "path",
+                  "outcome",
+                  "levels",
+                  "levels_by"
+                ],
+                "properties": {
+                  "from": {
+                    "enum": [
+                      "maker_template",
+                      "file_template"
+                    ]
+                  },
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "outcome": {
+                    "$ref": "#/$defs/templateOutcome"
+                  },
+                  "levels": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "#/$defs/level"
+                    }
+                  },
+                  "levels_by": {
+                    "enum": [
+                      "list",
+                      "mapping",
+                      "compared",
+                      null
+                    ]
+                  }
+                }
+              }
+            },
+            "asked_as": {
+              "enum": [
+                "level",
+                "switch",
+                "template_default"
+              ],
+              "description": "Which of the three ways the model is asked in."
+            },
+            "level": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-z]{1,16}$",
+              "description": "The level that a run has to be asked at. null wherever no level is asked: the template's default is never the highest."
+            },
+            "worker_must_send": {
+              "enum": [
+                "reasoning_effort",
+                "enable_thinking",
+                null
+              ],
+              "description": "What a worker has to be able to send for this result. One that cannot must be refused the job, not given it at the template's default."
+            },
+            "file_template": {
+              "enum": [
+                "header",
+                "repository_copy",
+                null
+              ],
+              "description": "What the template on the file's side was: read from this very file's header, or what Hugging Face shows for the repository."
+            }
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(maker_config|file_header|maker_template|file_template):"
+          },
+          "description": "Why a source was not used, as <source>:<reason>, in the order the rule came to them."
+        }
+      }
+    },
+    "sourceState": {
+      "enum": [
+        "none",
+        "not_the_makers",
+        "absent",
+        "invalid",
+        "valid"
+      ],
+      "description": "none: no such document. not_the_makers: a document of a repository that was only located, by the same owner's name or as its own upstream, with no reviewed row for it. absent: nothing in it is wrong and it names no temperature. invalid: it says something wrong. valid: it names a sampler."
+    },
+    "effective": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "temperature",
+        "top_p",
+        "top_k",
+        "min_p",
+        "repeat_penalty",
+        "presence_penalty",
+        "frequency_penalty"
+      ],
+      "properties": {
+        "temperature": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "top_p": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "top_k": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "min_p": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "repeat_penalty": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 2
+        },
+        "presence_penalty": {
+          "type": "number",
+          "minimum": -2,
+          "maximum": 2
+        },
+        "frequency_penalty": {
+          "type": "number",
+          "minimum": -2,
+          "maximum": 2
+        }
+      },
+      "description": "Every setting as a run sends it: what the source leaves out is switched off."
+    }
+  }
+}

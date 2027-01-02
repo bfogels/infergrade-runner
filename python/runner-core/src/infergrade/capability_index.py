@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import contextvars
 import hashlib
 import http.client
 import importlib
@@ -50,6 +51,7 @@ from infergrade import capability_index_definition as definition  # noqa: E402
 from infergrade import capability_index_batches as batches  # noqa: E402 - `run --batch` and `pool`
 from infergrade import capability_index_html  # noqa: E402
 from infergrade import capability_index_evidence as evidence  # noqa: E402
+from infergrade import capability_index_file_settings as file_settings  # noqa: E402 - the settings of a file where its maker's could not be established, for the index beside v0.2
 from infergrade import capability_index_migrate as migrate  # noqa: E402 - `migrate`: what two definitions differ in, and what a run is worth under another
 from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import __version__, agent_tasks  # noqa: E402
@@ -58,6 +60,7 @@ from infergrade import paired_difference  # noqa: E402
 from infergrade import kept_folder  # noqa: E402 - the folder for models, known by what it is
 from infergrade import place_file  # noqa: E402
 from infergrade import pinned_files  # noqa: E402 - where a fetched file goes beside other people's
+from infergrade import split_model  # noqa: E402 - a model in several files
 from infergrade import capability_index_at_once as at_once_measured  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_automation as automation  # noqa: E402
@@ -131,7 +134,7 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # index's own, which is the one it is read with; the setup's `definition`, where that is recorded; the index's `regrade_once_differed`; a row's
 # `items_sha256`, `scoring_version`, `lane_sha256` and `model_sha256`, `disputed` where its grades are in doubt, `sandbox` for SciCode too, and `sampling`
 # for agent tasks too. `earlier_regrade_differed_on` can stand on any benchmark's row, is null where the number is not known, and such a row is
-# not verified (`regrade_once_differed`). Another reason is `model_not_recorded`. `sampling.counts_as` says with which runs a
+# not verified (`regrade_once_differed`). Other reasons are `model_not_recorded` and `request_timeout_retry`. `sampling.counts_as` says with which runs a
 # row's sampling is matched, and is part of what makes two runs the same setup: `as_the_processor`, `card_sampler_not_plain`, or null for none.
 # Added with capability-index-v1.0-candidate.13, as new fields: a row's `reply_limits_count_as`, the last reply limit in tokens, by which runs are
 # matched, beside the real `reply_limits_asked`. In a comparison's file each run has its own `index` and `scores`, a benchmark is left out only
@@ -164,6 +167,7 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # `at_once`, `customer`, `reasoning`, `terminal_bench_turns` and `model.source` null where there is none, and a run of a batch has its `round` also when that is 1. A report without one of these
 # is of a folder that an earlier version began: there it is not known, and it does not mean false. New too: `time_per_task`, on each row and for the run. Nothing of candidate_7 is gone or means something else.
 # `passed_by_question` on a row with a score: which of its questions passed, one character each in the order of the panel, see `by_question`.
+# New where the model is split into several files, and nowhere else: `setup.model.split_manifest` in the place of its `sha256`, and `model_split_manifest_sha256` in the place of `model_sha256`.
 # `publishable` is gone, which was false in every report before: it was written when no index report left the machine, and read as a promise that a run stays private.
 # Nothing here read it. `experimental` stays: the index is, and its method can still change. Whether a run is public no field says (capability_index_job.for_the_hub).
 VERSION = "infergrade.capability_index_run.candidate_8"
@@ -281,13 +285,17 @@ def _which_file(file: Path) -> Dict[str, Any]:
     return {"file": file.name, "size_bytes": seen.st_size, "inode": seen.st_ino, "modified_ns": seen.st_mtime_ns}
 
 
-def source_of(model: Mapping[str, Any], file: Path, sha256: str) -> Optional[Dict[str, str]]:
+def source_of(model: Mapping[str, Any], file: Path, sha256: Optional[str], receipts: Optional[Path] = None) -> Optional[Dict[str, str]]:
     """The setup's `model.source`: where the file is from by its address, and in `known_from` how that is known.
 
     `stated`: a person said it of a file on this machine. `fetched`: this Runner downloaded this very file from that Hugging Face repository at that commit, by the receipt
     that it wrote when it had received and checked it. Without either there is no `known_from`: a file that was found may have come from anywhere, also where its bytes are
     the same. Runner's downloads never use a token. Nothing here checks a statement: a Hub can, by the file's digest and size. An address that is no public locator is not
     recorded, only that it is none (`NOT_PUBLIC`)."""
+    if model.get(split_model.FIELD):  # fetched only where every part was. The receipts lie beside the set's own folder
+        parts = model[split_model.FIELD]["parts"]
+        each = [source_of({"url": part["url"]}, path, part["sha256"], file.parent.parent) for path, part in zip(split_model.beside(file, len(parts)), parts)]
+        return next((one for one in each if one and "known_from" not in one), each[0])
     if not model.get("url"):
         return None
     found = model_source(model["url"])
@@ -296,7 +304,7 @@ def source_of(model: Mapping[str, Any], file: Path, sha256: str) -> Optional[Dic
     if model.get("path"):
         return {**found, "known_from": "stated"}
     whole = {"state": "fetched", "url": model["url"], **_which_file(file)}
-    receipt = _receipt(file.parent, sha256) or {}
+    receipt = _receipt(receipts or file.parent, str(sha256)) or {}
     return {**found, **({"known_from": "fetched"} if {key: receipt.get(key) for key in whole} == whole else {})}
 
 
@@ -850,6 +858,33 @@ MODELS: Dict[str, Dict[str, Any]] = {
                     "source": HF + "maritaca-ai/S5-nano/blob/fe3a3581c33cb22917770ef1987b7c6e30929425/README.md"},
         "reasoning": {"switch": True, "levels": [], "source": HF + "maritaca-ai/S5-nano/blob/fe3a3581c33cb22917770ef1987b7c6e30929425/README.md",
                       "off_settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0}}},
+    # Second files of three models above, listed on 1 January 2027. Each is of the same repository and revision as the file listed before it, and is asked with the same settings. The headers
+    # of both files were read at that revision: they have the same template, sampler keys, context length and architecture.
+    # By its card the file at Q4_K_M was trained further for its quantization and this one was not. So the two differ in more than the quantization. Its header calls itself Q4_K_M, and its
+    # tensors are Q8_0.
+    "nanbeige4.3-3b-q8_0": {
+        "label": "nanbeige4.3-3b-q8_0", "file": "Nanbeige4.3-3B-Q8_0.gguf", "bytes": 4434786912,
+        "sha256": "ce7e36fe9782fbe45d960d3dcca0fce46026b7cffdc7c209ddb8b10b75aad097", "cards": "0",
+        "url": HF + "Nanbeige/Nanbeige4.3-3B-GGUF/resolve/fe50591c889c2beeb957f0bc39a9bec23783846f/Nanbeige4.3-3B-Q8_0.gguf",
+        "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+                    "source": HF + "Nanbeige/Nanbeige4.3-3B-GGUF/blob/fe50591c889c2beeb957f0bc39a9bec23783846f/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "Nanbeige/Nanbeige4.3-3B-GGUF/blob/fe50591c889c2beeb957f0bc39a9bec23783846f/README.md"}},
+    "cascade-3-30b-a3b-q8_0": {
+        "label": "cascade-3-30b-a3b-q8_0", "file": "Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf", "bytes": 33585503488,
+        "sha256": "82900b52e767786fe6511b198df0c92202a45fbec642801479dcbc16b4f69537", "cards": "0,1",
+        "url": HF + "bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF/resolve/c7f1d2f6a84bee199e8f31f2d7ae92b308beb1f5/Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 0},
+                    "source": HF + "nvidia/Nemotron-Labs-Cascade-3-30B-A3B/blob/382ac0c782af4bf77e1648df08cbfd219b99dcf1/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "nvidia/Nemotron-Labs-Cascade-3-30B-A3B/blob/382ac0c782af4bf77e1648df08cbfd219b99dcf1/README.md"}},
+    # The file's own header has the sampler of its card: temperature 1.0, top_p 1.0, min_p 0.005. Its template takes low, high and max, asks at high where no level is named, and ignores
+    # enable_thinking=false. The card's default is high too. The reviewed setting is the one of the file at UD-Q2_K_XL: max, the highest level that the card names, which the server is started at.
+    "nemochonk-nano-95b-a7b-ud-iq2_xxs": {
+        "label": "nemochonk-nano-95b-a7b-ud-iq2_xxs", "file": "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf", "bytes": 26760020512,
+        "sha256": "72a642e0b534291b6af359d08813d31d674d33cd0c5312ee035c0dc081b55839", "cards": "0,1",
+        "url": HF + "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/230bd63684ec5070de38c6feecec8ce2767de429/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005},
+                    "source": HF + "mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/001e8a39c5a0559a4da5683056bcc5547f0a2a18/README.md"},
+        "reasoning": {"switch": True, "levels": ["low", "high", "max"], "no_off": "high", "source": HF + "mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/001e8a39c5a0559a4da5683056bcc5547f0a2a18/README.md"}},
 }
 
 
@@ -1037,24 +1072,29 @@ def fetched(url: str, wished: Path, sha256: str, size: int, say: Callable[[str],
     else:
         if target.name != wished.name and os.path.lexists(wished):
             say("%s holds other data and is left as it is, so the file gets the name %s. Remove it only if you have made sure that it is left from a copy that broke off" % (wished, target.name))
-        listener = watching or (lambda stage, there, whole: None)
-        # A public address is noted before the first byte, so that a download that goes on later is known to be of one address too. No other address is written down.
-        public, partial = stage == MODEL and model_source(url) is not None, pinned_files.partial_of(target, sha256)
-        earlier = _receipt(target.parent, sha256) or {}
-        one_address = public and (not os.path.lexists(partial) or (earlier.get("state"), earlier.get("url")) == ("begun", url))
-        if one_address:
-            _write_receipt(target.parent, sha256, state="begun", url=url)
-        received = False
-        try:
-            received = fetch(url, target, sha256, size, say, lambda there: listener(stage, there, size))
-        finally:
-            listener(None, 0, 0)
-            if one_address and not received and not os.path.lexists(partial) and (_receipt(target.parent, sha256) or {}).get("state") == "begun":  # nothing of a download is left
-                _still_there(target)
-                _receipt_at(target.parent, sha256).unlink(missing_ok=True)
-        if one_address and received:
-            _write_receipt(target.parent, sha256, state="fetched", url=url, **_which_file(target))
+        _received(url, target, sha256, size, say, stage, target.parent)
     return target
+
+
+def _received(url: str, target: Path, sha256: str, size: int, say: Callable[[str], None], stage: str, receipts: Path) -> None:
+    """Fetch the pinned file to this very path, with its receipt in that folder."""
+    listener = watching or (lambda stage, there, whole: None)
+    # A public address is noted before the first byte, so that a download that goes on later is known to be of one address too. No other address is written down.
+    public, partial = stage == MODEL and model_source(url) is not None, pinned_files.partial_of(target, sha256)
+    earlier = _receipt(receipts, sha256) or {}
+    one_address = public and (not os.path.lexists(partial) or (earlier.get("state"), earlier.get("url")) == ("begun", url))
+    if one_address:
+        _write_receipt(receipts, sha256, state="begun", url=url)
+    received = False
+    try:
+        received = fetch(url, target, sha256, size, say, lambda there: listener(stage, there, size))
+    finally:
+        listener(None, 0, 0)
+        if one_address and not received and not os.path.lexists(partial) and (_receipt(receipts, sha256) or {}).get("state") == "begun":  # nothing of a download is left
+            _still_there(target)
+            _receipt_at(receipts, sha256).unlink(missing_ok=True)
+    if one_address and received:
+        _write_receipt(receipts, sha256, state="fetched", url=url, **_which_file(target))
 
 
 @contextlib.contextmanager
@@ -1273,7 +1313,7 @@ def known_by_digest(model: Dict[str, Any]) -> Dict[str, Any]:
 
 def _load_model(name: str, sampler: Optional[str] = None, source: Optional[str] = None, label: Optional[str] = None) -> Dict[str, Any]:
     """A listed model, a GGUF file with its sampler given on the command line, or a JSON file:
-    label, sampler {settings, source}, and either url + sha256 + bytes or path."""
+    label, sampler {settings, source}, and either url + sha256 + bytes or path. A model in several files has `split_manifest` in their place, as in a job."""
     if name in MODELS:
         return dict(MODELS[name])
     path = Path(name).expanduser()
@@ -1288,6 +1328,12 @@ def _load_model(name: str, sampler: Optional[str] = None, source: Optional[str] 
                 "sampler": sampler_from(sampler, source)}
     model = json.loads(path.read_text(encoding="utf-8"))
     missing = [key for key in ("label", "sampler") if key not in model]
+    if split_model.FIELD in model:
+        manifest = model[split_model.FIELD]
+        wrong = "the model file of a split model needs label, sampler and split_manifest, and no path, url or sha256" if missing or {"path", "url", "sha256"} & set(model) else split_model.problem(manifest, _PUBLIC_FILE, 10**12)
+        if wrong or model.get("bytes") not in (None, manifest["size_bytes"]):
+            raise IndexError_(wrong or "the model file's bytes are not those of its split_manifest")
+        return {"cards": "0", **model, "bytes": manifest["size_bytes"], "file": split_model.first_file(manifest)}
     if missing or not ("path" in model or all(key in model for key in ("url", "sha256", "bytes"))):
         raise IndexError_("the model file needs label, sampler, and either path or url with sha256 and bytes")
     model.setdefault("cards", "0")
@@ -1299,7 +1345,47 @@ def _load_model(name: str, sampler: Optional[str] = None, source: Optional[str] 
     return model
 
 
-def model_file(model: Dict[str, Any], files: Path, say: Callable[[str], None]) -> Tuple[str, str]:
+def fetched_parts(model: Mapping[str, Any], files: Path, say: Callable[[str], None]) -> Path:
+    """The first file of a split model, once every part is there under its own name and was checked. Called under the lock for fetching.
+
+    Each part is fetched and continued as a single file is, but to its very name: llama.cpp finds the parts by their names. So a name that holds anything else is
+    refused and left as it is, and a copy of a part under another name is not looked for. What is there stays where a later part fails, and the same command goes on."""
+    first, parts = files / model["file"], model[split_model.FIELD]["parts"]
+    folder, paths = first.parent, split_model.beside(first, len(parts))
+    if os.path.lexists(folder) and (folder.is_symlink() or not folder.is_dir()):
+        raise IndexError_("%s is no folder of Runner's own for the parts of a model. It was left as it is; move it away" % folder)
+    folder.mkdir(parents=not _still_there(folder), exist_ok=True)
+    listener, whole, before, new = watching or (lambda stage, there, whole: None), split_model.total_bytes(parts), 0, False
+    try:
+        for path, part in zip(paths, parts):
+            if os.path.lexists(path):
+                if not lane.is_this_part(path, part):
+                    _still_there(path)
+                    raise IndexError_("there is another file named %s in %s, where a part of the model should go. It was left as it is; move it away" % (path.name, folder))
+            else:
+                new = True
+                with watched(lambda stage, there, _size: listener(stage, before + there, whole) if stage else None):  # noqa: B023 - called here and now
+                    _received(part["url"], path, part["sha256"], part["size_bytes"], say, MODEL, files)
+            before += part["size_bytes"]
+    finally:
+        listener(None, 0, 0)
+    _still_there(first)
+    lane.check_parts(first, model[split_model.FIELD])  # all of them, as they lie there now
+    if not new:
+        say("using the %d files of the model already in %s" % (len(parts), folder))
+    return first
+
+
+def _asked_model(model: Mapping[str, Any], found: Mapping[str, Any]) -> Dict[str, Any]:
+    """The model in the lane's words. Of a split one the path is its first file, and the lane checks every part."""
+    held = model.get(split_model.FIELD)
+    return {"label": model["label"], "path": found["model"], **({split_model.FIELD: split_model.without_links(held)} if held else {"sha256": found["model_sha256"]})}
+
+
+def model_file(model: Dict[str, Any], files: Path, say: Callable[[str], None]) -> Tuple[str, Optional[str]]:
+    """The path that the server is given, and the file's SHA-256. A split model has none, and the path is its first part's."""
+    if model.get(split_model.FIELD):
+        return str(fetched_parts(model, files, say)), None
     if model.get("path"):
         path = Path(model["path"]).expanduser().resolve()
         if not path.is_file():
@@ -1407,7 +1493,7 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
             free_disk = max(free_disk, spec.get("free_disk_gb") or 0)
         named = {} if agent_benchmark(component) == agent_tasks.BENCHMARKS[0] else {"benchmark": agent_benchmark(component)}  # without a name the lane runs 2.1, as it always did
         return {"request_version": agent_tasks.REQUEST_VERSION, **named, "tasks": panel[len(agent_prefix(component)):], "trials": 1, "protocol": PROTOCOL,
-                "model": {"label": model["label"], "path": found["model"], "sha256": found["model_sha256"]},
+                "model": _asked_model(model, found),
                 "server": {"mode": "managed", "binary": found["server"], "binary_sha256": found["server_sha256"],
                            "context_tokens": spec["context"], "gpu_layers": 0 if kind == "cpu" else 99},
                 # The agent asks more often than it takes turns: it also summarizes, and asks again after a reply it cannot read.
@@ -1420,7 +1506,7 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
     count *= COMPONENTS[component].get("replies_per_item", 1)  # for the limit on all tokens: a conversation is many replies
     request: Dict[str, Any] = {
         "request_version": lane.REQUEST_VERSION, "panel": panel, "protocol": PROTOCOL,
-        "model": {"label": model["label"], "path": found["model"], "sha256": found["model_sha256"]},
+        "model": _asked_model(model, found),
         "server": {"mode": "managed", "binary": found["server"], "binary_sha256": found["server_sha256"],
                    "context_tokens": place_context(component, reply, pinned), "gpu_layers": 0 if kind == "cpu" else 99},
         "limits": {"output_tokens_per_item": reply, "total_output_tokens": min(50_000_000, (count + 8) * reply),
@@ -2003,7 +2089,7 @@ def over_budget_before(model: Mapping[str, Any], kind: str, needs: Sequence[Tupl
         return lane.NoReading("the free memory of this machine could not be learned")
     seen: Dict[str, Any] = {}
     with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
-        kept = lane._load(lane.default_cache() / at_once_measured.KEPT / (TAKES % str(model.get("sha256"))[:32]))
+        kept = lane._load(lane.default_cache() / at_once_measured.KEPT / (TAKES % split_model.kept_name(model)))
         seen = {name: float(kept[name]) for name in ("cache_mib_per_token", "other_mib", "working_set_mib", "processor_mib")}
     if seen:
         free = max(0.0, min(seen["working_set_mib"], free - seen["processor_mib"]))
@@ -2052,19 +2138,52 @@ def say_what_closing_would_do(fits: int, why: Mapping[str, Any], say: Callable[[
             print("%sThe largest now: %s" % (indent, largest_programs()), flush=True)
 
 
+REPLY_SPEEDS = "reply-speeds.json"  # in the run's folder, and only there: no report has it and nothing sends it
+
+
+def note_reply_speeds(output: Path, component: str, row: Mapping[str, Any], say: Callable[[str], None]) -> None:
+    """Keep and say how long this benchmark's replies really took, beside the speed that the measurement gave for one reply with as many at once. The two
+    together are what `at_once_measured.ROOM` can be set from. One entry for each server log: a later reply limit has its own, and can have its own number at once."""
+    folder, found = output / "runs" / component, []
+    chosen = [row.get("at_once_chosen") or {}, *(rung.get("at_once_chosen") or {} for rung in (row.get("escalation") or {}).get("rungs") or [])]
+    for log in [folder / "private/server.log", *sorted(folder.glob(escalate.RUNGS + "/*/private/server.log"))]:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            seen = lane.reply_speeds(log)
+            if not seen:
+                continue
+            at_once = json.loads((log.parent.parent / "run.json").read_text(encoding="utf-8"))["identity"].get("concurrency", 1)
+            totals = [one["tokens_per_second"] for why in chosen for one in (why.get("measurement") or {}).get("tried") or [] if why.get("used") == at_once == one["at_once"]]
+            measured = round(totals[0] / at_once, 2) if totals else None
+            found.append({"log": log.relative_to(output).as_posix(), **seen, "at_once": at_once, **({"measured_tokens_per_second_for_one_reply": measured} if totals else {})})
+            slowest = seen["slowest_long_reply_tokens_per_second"]
+            say("   replies: the longest took %s s, the most tokens in one %s%s. %d at once%s" % (
+                format(round(seen["longest_reply_seconds"]), ","), format(seen["most_tokens_in_a_reply"], ","),
+                ", the slowest of those from %s tokens on %.1f tokens a second" % (format(lane.LONG_REPLY, ","), slowest) if slowest else "",
+                at_once, ", where the measurement gave %.1f for one reply" % measured if totals else ""))
+    if found:
+        with contextlib.suppress(OSError, ValueError):
+            kept = json.loads((output / REPLY_SPEEDS).read_text(encoding="utf-8")) if (output / REPLY_SPEEDS).is_file() else {}
+            write_json_atomic(str(output / REPLY_SPEEDS), {**kept, component: found})
+
+
 def fastest_under(kind: str, ceiling: int, why: Mapping[str, Any], request: Mapping[str, Any], seen: Mapping[str, Any], cache: Path, say: Callable[[str], None],
                   afresh: List[bool], locked: bool = False, *, gate: Optional[Callable[[int, int], lane.Go]]) -> Tuple[int, Dict[str, Any]]:
     """(how many at once, why): the number that this server writes fastest with on this machine, of those that memory allows. `ceiling` and `why` are the
-    memory rule's own answer, which stands where nothing could be measured. `afresh` holds one True until the first measurement that a person asked for anew."""
-    if kind not in MEASURED_ON or ceiling < 2 or why["because"] == escalate.NO_FIGURES:
+    memory rule's own answer, which stands on a backend that this measurement is not made on. Where it is made and fails, see `best_known`. `afresh` holds one True until the first measurement that a person asked for anew."""
+    if ceiling < 2 or why["because"] == escalate.NO_FIGURES:
         return ceiling, dict(why)
-    found = at_once_measured.measured(request, ceiling, seen, cache, lambda line: say("   " + line), afresh=bool(afresh), locked=locked, gate=gate)
+    if kind not in MEASURED_ON:
+        say("   %s" % at_once_measured.NOT_ON_THIS_BACKEND)
+        return ceiling, at_once_measured.settled_by(why, {"not_measured": at_once_measured.NOT_ON_THIS_BACKEND})
+    found = at_once_measured.best_known(request, ceiling, seen, cache, lambda line: say("   " + line), afresh=bool(afresh), locked=locked, gate=gate)
     if not found.get("kept"):
         afresh.clear()  # what is kept now is the fresh one
-    if "used" not in found:
-        say("   not measured how many at once is fastest: %s. As many as memory holds" % found["not_measured"])
+    if "not_measured" in found:
+        say("   not measured how many at once is fastest: %s" % found["not_measured"])
+    if "tried" not in found:
+        say("   %s" % found["words"])
     else:
-        say("   %s. Tokens a second %s: %s (%s)" % (found["words"], at_once_measured.RANKS_ONLY, at_once_measured.tried_words(found["tried"]), "kept, measured %s" % found["measured"] if found["kept"] else "%.0f s" % found["seconds"]))
+        say("   %s. Tokens a second %s: %s (%s)" % (found["words"], at_once_measured.RANKS_ONLY, at_once_measured.tried_words(found["tried"]), "kept, measured %s" % found["measured"] if found.get("kept") else "%.0f s" % found["seconds"]))
     chosen = at_once_measured.settled_by(why, found)
     return chosen["used"], chosen
 
@@ -2090,7 +2209,7 @@ def look_at_memory(memory: List[Optional[Dict[str, float]]], request: Dict[str, 
     if seen and "settled_mib" in seen:
         with contextlib.suppress(OSError):
             (cache / at_once_measured.KEPT).mkdir(exist_ok=True, mode=0o700)
-            write_json_atomic(str(cache / at_once_measured.KEPT / (TAKES % request["model"]["sha256"][:32])), {name: seen[name] for name in ("cache_mib_per_token", "other_mib", "working_set_mib", "processor_mib")})
+            write_json_atomic(str(cache / at_once_measured.KEPT / (TAKES % split_model.kept_name(request["model"]))), {name: seen[name] for name in ("cache_mib_per_token", "other_mib", "working_set_mib", "processor_mib")})
     return None
 
 
@@ -2887,10 +3006,10 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         return result
     if setup is not None:
         recorded = (identity.get("request") or {}) if spec.get("agent") else identity
-        result["model_sha256"] = (recorded.get("model") or {}).get("sha256")
-        for what, theirs, ours in (("the model file", result["model_sha256"], setup["model"].get("sha256")), ("the mode", recorded.get("protocol"), setup.get("protocol"))):
+        result.update(split_model.digest_field(recorded.get("model"), "model_"))
+        for what, theirs, ours in (("the model file", split_model.identity_of(recorded.get("model")), split_model.identity_of(setup["model"])), ("the mode", recorded.get("protocol"), setup.get("protocol"))):
             if theirs and theirs != ours:
-                result["problem"] = "its saved run asked %s %s, and this run's setup names %s. It is not this run's score" % (what, str(theirs)[:16], str(ours)[:16])
+                result["problem"] = "its saved run asked %s %s, and this run's setup names %s. It is not this run's score" % (what, split_model.shown(theirs), split_model.shown(ours))
                 return result
     seen = machines_of(folder, report)
     result.update(machine=seen[0] if seen else None, **({"other_machines": seen[1:]} if len(seen) > 1 else {}))
@@ -2953,6 +3072,10 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     for row in rows:
         if row["note"]:
             notes[row["note"]] = notes.get(row["note"], 0) + 1
+    for word, note in ((lane.NEAR_LIMIT, NEAR_LIMIT), (lane.ASKED_AGAIN, ASKED_AGAIN)):
+        found = sum((attempt.get("server_logged") or {}).get(word, 0) for attempt in report["attempts"])
+        if found:
+            notes[note] = found
     result.update(
         state=report["state"], answered=len(rows), reply_limit=limit, reply_ceiling=ceiling,
         reply_limits_asked=batches.limits_path(identity),  # null where the lane asked again and its record does not say with which limits
@@ -3141,8 +3264,8 @@ def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
     """Why a measured score is not verified: each reason as a word for a program and a sentence for a reader. Empty: it is verified.
 
     Measured means that the harness graded the replies and the lane reported a score. Verified is more: an offline regrade
-    of exactly this report's saved answers gave the same grades (`component_result` reads it) and none before it gave others, and no answer is known to
-    hold thinking text, which the harness grades as part of the answer. A benchmark without an offline regrade is measured
+    of exactly this report's saved answers gave the same grades (`component_result` reads it) and none before it gave others, no answer is known to
+    hold thinking text, which the harness grades as part of the answer, and no prompt is known to have been asked again after a cancellation near the request time limit. A benchmark without an offline regrade is measured
     and never verified. Whether a score is counted in the index is another question, answered in `component_result`.
     """
     regrade, found = one.get("regrade"), []
@@ -3164,6 +3287,8 @@ def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
         found.append((ONCE_DIFFERED, once_differed_words(one)))
     if one.get("thinking_in_answers"):
         found.append(("thinking_in_answers", thinking_words(one)))
+    if (one.get("harness_notes") or {}).get(ASKED_AGAIN):  # only where the lane saw the same prompt come back (`cancelled_near_the_limit`), never for a request that was only cancelled
+        found.append((TIMEOUT_RETRY, TIMEOUT_RETRY_WORDS))
     return [{"reason": reason, "words": words} for reason, words in found]
 
 
@@ -3178,6 +3303,22 @@ def not_verified_words(entries: Iterable[Mapping[str, Any]]) -> str:
 def cut_off_at(one: Mapping[str, Any]) -> str:
     """The reply limit that a row's `cut_off` is about, in tokens: the last one. `reply_limit` is the first, and what ran out there was asked again."""
     return format(one.get("reply_ceiling") or one["reply_limit"], ",")
+
+
+NEAR_LIMIT = "requests that were cancelled near the request time limit"  # in `harness_notes`, with their number. By itself no word against `verified`
+ASKED_AGAIN = "times that the same prompt was asked again after that, at least"
+
+
+TIMEOUT_RETRY, TIMEOUT_RETRY_WORDS = "request_timeout_retry", "the same prompt was asked again after a cancellation near the request time limit"  # in `not_verified`. The number is in a remark
+
+
+def asked_again_words(count: int) -> str:
+    """A number and fixed words: it leaves the machine as one of the remarks. What was seen, and not why."""
+    return "in at least %d case%s the same prompt was asked again after a cancellation near the request time limit" % (count, "" if count == 1 else "s")
+
+
+def near_limit_words(count: int) -> str:
+    return "%d request%s cancelled near the request time limit" % (count, " was" if count == 1 else "s were")
 
 
 def remarks(one: Mapping[str, Any]) -> List[str]:
@@ -3215,6 +3356,10 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("%s, so the score rests on the run's own grading alone" % next(why["words"] for why in unverified(one) if why["reason"].startswith("regrade")))
     if "earlier_regrade_differed_on" in one:
         said.append(once_differed_words(one))
+    if one["harness_notes"].get(NEAR_LIMIT):
+        said.append(near_limit_words(one["harness_notes"][NEAR_LIMIT]))
+    if one["harness_notes"].get(ASKED_AGAIN):
+        said.append(asked_again_words(one["harness_notes"][ASKED_AGAIN]))
     if one.get("error") is None:
         said.append("NOT COUNTED: one %s alone is too little for an error, so it cannot enter the index" % unit_of(one["component"]))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
@@ -3535,7 +3680,7 @@ def extension_lines(summary: Mapping[str, Any]) -> List[str]:
 def text_report(summary: Mapping[str, Any]) -> str:
     index, setup = summary["index"], summary["setup"]
     lines = ["InferGrade %s, %s (%s): %s" % (definition.index_words(DEFINITION), definition.state_words(DEFINITION), index["index"], (summary.get("measured_on") or {}).get("words") or "measured on this model file, on this machine"), "",
-             "Model     %s  (sha256 %s...)%s" % (setup["model"]["label"], setup["model"]["sha256"][:16], " · quant by %s (%s)" % (
+             "Model     %s  (%s...)%s" % (setup["model"]["label"], split_model.shown(split_model.identity_of(setup["model"])) if split_model.FIELD in setup["model"] else "sha256 %s" % setup["model"]["sha256"][:16], " · quant by %s (%s)" % (
                  capability_index_html.maker_words(setup["model"]), setup["model"]["source"]["repository"]) if (setup["model"].get("source") or {}).get("provider") else ""),
              "Machine%s" % ("s  %d: see each row" % len(setup["machines"]) if setup.get("machines") else "   %s" % (
                  ", ".join("%s" % gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"])),
@@ -3670,14 +3815,23 @@ def text_report(summary: Mapping[str, Any]) -> str:
         lines += ["", "How many at once was measured on this machine, on the model's server alone. That sets up the run and is no result about the model. The tokens a second are "
                   + at_once_measured.RANKS_ONLY + ":"]
         lines += ["  %s: %s" % (", ".join(names), words) for words, names in told_of.items()]
-    unmeasured = {one["at_once_chosen"]["measurement"]["not_measured"]: None for one in summary["components"] if "not_measured" in ((one.get("at_once_chosen") or {}).get("measurement") or {})}
+    noticed: Dict[str, List[str]] = {}
+    for one in summary["components"]:
+        words = None if one in chosen else at_once_measured.notice(one.get("at_once_chosen") or {})  # those of `chosen` are in the lines above
+        if words:
+            if one["at_once_chosen"]["because"] == at_once_measured.NO_READING:  # why, for whoever reads it here. What leaves the machine has it in a field of its own
+                words = "%s (%s)" % (words, one["at_once_chosen"]["measurement"]["not_measured"])
+            noticed.setdefault(words, []).append(one["name"])
+    lines += ["", *("How many at once, %s: %s." % (", ".join(names), words) for words, names in noticed.items())] if noticed else []
+    unmeasured = {one["at_once_chosen"]["measurement"]["not_measured"]: None for one in summary["components"] if "not_measured" in ((one.get("at_once_chosen") or {}).get("measurement") or {})
+                  and one not in chosen and not at_once_measured.notice(one["at_once_chosen"])}  # a report from before a failed measurement left the number to its own rounds, or to 1
     if unmeasured:
         lines += ["", "Which number at once is fastest was not measured (%s), so as many were asked as memory held." % "; ".join(unmeasured)]
     fewer = [one for one in summary["components"] if one not in chosen and not COMPONENTS[one["component"]].get("one_at_a_time") and not COMPONENTS[one["component"]].get("agent")
              and one.get("slots") and one["slots"] < (setup.get("slots") or 1)]
     if fewer and by_this_mac(setup):
         unknown = [one for one in fewer if (one.get("at_once_chosen") or {}).get("because") == escalate.NO_FIGURES]
-        held = [one for one in fewer if one not in unknown and (one.get("at_once_chosen") or {}).get("because") != escalate.AS_BEGUN]
+        held = [one for one in fewer if one not in unknown and (one.get("at_once_chosen") or {}).get("because") not in (escalate.AS_BEGUN, at_once_measured.NO_READING)]
         lines += ["", "Fewer at once than %d, as many as this Mac's free memory held: %s." % (setup["slots"], ", ".join("%s %d" % (one["name"], one["slots"]) for one in held))] if held else []
         lines += ["", "%s: %s." % (MAC_NOT_KNOWN, ", ".join(one["name"] for one in unknown))] if unknown else []
     elif fewer and setup.get("at_once"):
@@ -3820,7 +3974,7 @@ def first_things(summary: Dict[str, Any]) -> None:
     where = ", ".join(gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"]
     if setup.get("machines"):
         where = "; ".join(capability_index_html.machine_words(seen, setup["machines"]) for seen in setup["machines"])
-    summary["measured_on"] = {"model_file": setup["model"].get("file"), "model_sha256": setup["model"]["sha256"], "machine": where,
+    summary["measured_on"] = {"model_file": setup["model"].get("file"), **split_model.digest_field(setup["model"], "model_"), "machine": where,
                               "words": "measured on this model file, on %s" % ("%d machines" % len(setup["machines"]) if setup.get("machines") else "this machine")}
     index["questions"] = sum(one["questions"] for one in results if one["counted"])
     # A reply that holds no answer is graded as wrong, whatever the model would have said. One that was cut off in its answer is graded as it stands, and is
@@ -3997,11 +4151,14 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
 
 
 def reply_limits(args: argparse.Namespace) -> Dict[str, int]:
-    limits = {name: spec["reply"] for name, spec in COMPONENTS.items()}
+    limits, named = {name: spec["reply"] for name, spec in COMPONENTS.items()}, set()
     for entry in args.reply_limit or []:
         name, _, value = entry.partition("=")
         if name not in limits or not value.isdigit() or not 64 <= int(value) <= 65536:
             raise IndexError_("--reply-limit takes COMPONENT=TOKENS, for example ifbench=32768")
+        if name in named:  # the last one would win, and nobody would see it
+            raise IndexError_("--reply-limit names %s twice" % name)
+        named.add(name)
         limits[name] = int(value)
     return limits
 
@@ -4265,8 +4422,8 @@ def whole_runs_like_this(args: argparse.Namespace, model: Mapping[str, Any], lim
     mine, found = setup_to_ask(args, model, limits), []
     for name, summary in earlier:
         setup, rows = summary["setup"], [row for row in summary["components"] if row.get("state")]
-        sha256 = model.get("sha256")
-        same_file = setup["model"].get("sha256") == sha256 if sha256 else setup["model"].get("file") == model.get("file")
+        known = split_model.identity_of(model)
+        same_file = split_model.identity_of(setup["model"]) == known if known else setup["model"].get("file") == model.get("file")
         if not same_file or not batches.same_run_setup(mine, setup) or setup.get("runtime") != RUNTIMES[kind] \
                 or setup.get("machines") or not setup.get("machine") or another_machine(setup["machine"], here):
             continue
@@ -4407,25 +4564,49 @@ def kept_at_once(fits: int, panels: Mapping[str, str], model: Mapping[str, Any],
     """For `plan`: the number at once that `run` would take from its kept measurement for this model file, server build and machine, where memory holds `fits`. None where
     nothing is kept, or the server is not there yet by which it is kept."""
     several = [name for name in panels if not COMPONENTS[name].get("one_at_a_time") and not COMPONENTS[name].get("agent")]
-    if kind not in MEASURED_ON or not several or not model.get("sha256"):
+    request = kept_request(several, panels, model, limits, ladders, kind, files)
+    return at_once_measured.kept(request, fits, here, lane.default_cache()) if request else None
+
+
+def kept_request(several: Sequence[str], panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]], kind: str, files: Path) -> Optional[Dict[str, Any]]:
+    """The request that `run` would measure with, without starting or fetching anything. None where nothing can be kept for it."""
+    if kind not in MEASURED_ON or not several or not split_model.identity_of(model):
         return None
     with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
         note, pin = lane._load(files / RUNTIMES[kind] / ".infergrade-unpacked.json"), llama_cpp_builds.archive(kind) or {}
         if note["archive_sha256"] != pin["sha256"]:  # another build was unpacked there, and `run` will not use it
             return None
-        found = {"server": str(files / RUNTIMES[kind] / note["server"]), "server_sha256": pin["server_sha256"], "model": str(model.get("path") or files / model["file"]), "model_sha256": model["sha256"]}
-        return at_once_measured.kept(request_for(several[0], panels[several[0]], model, found, kind, 1, 1, (ladders.get(several[0]) or [limits[several[0]]])[-1], 1.0), fits, here, lane.default_cache())
+        found = {"server": str(files / RUNTIMES[kind] / note["server"]), "server_sha256": pin["server_sha256"], "model": str(model.get("path") or files / model["file"]), "model_sha256": model.get("sha256")}
+        return request_for(several[0], panels[several[0]], model, found, kind, 1, 1, (ladders.get(several[0]) or [limits[several[0]]])[-1], 1.0)
     return None
 
 
+def named_number_lines(slots: int, panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]], kind: str, files: Path, here: Mapping[str, Any]) -> List[str]:
+    """For `plan`, of a number at once that a person named: what speaks against it, by the memory rule and by the time one reply may take, each only where this
+    machine has the figures to judge by. `run` asks with that number all the same."""
+    several = [name for name in panels if not COMPONENTS[name].get("one_at_a_time") and not COMPONENTS[name].get("agent")]
+    said, fits = plan_memory_lines(max(2, slots), panels, model, limits, ladders) if kind == "metal" else ([], None)
+    lines = []
+    if said and said[0].startswith(NOT_EVEN_ONE):
+        lines.append("WARNING: not even one at a time fits in memory now, by the estimate that Runner goes by. The run starts all the same, and stops if memory becomes critical.")
+    elif fits is not None and fits < slots:
+        lines.append("WARNING: %d at once does not fit in memory now, by the estimate that Runner goes by: %d would. The run starts all the same, and stops if memory becomes critical." % (slots, fits))
+    request = kept_request(several, panels, model, limits, ladders, kind, files)
+    late = at_once_measured.time_warning(request, slots, here, lane.default_cache()) if request else None
+    return [*lines, *([late + "."] if late else [])]
+
+
 def kept_number_words(kept: Mapping[str, Any]) -> str:
-    return "%d at once is the number that this server wrote fastest with on this machine (kept, measured %s)%s" % (
-        kept["used"], kept["measured"][:10], ". Memory holds more now, so a run first measures %s as well" % " and ".join(map(str, kept["untried"])) if kept["untried"] else "")
+    return "%s (kept, measured %s)%s" % (
+        kept.get("time") or "%d at once is the number that this server wrote fastest with on this machine" % kept["used"], kept["measured"][:10], ". Memory holds more now, so a run first measures %s as well" % " and ".join(map(str, kept["untried"])) if kept["untried"] else "")
 
 
 def to_download(panels: Mapping[str, str], model: Mapping[str, Any], customer: Optional[Mapping[str, Any]], kind: str, files: Path, cache: Path) -> Tuple[List[str], List[str]]:
     """For `plan`: what `run` would still have to fetch, and the benchmark data among it, by what is on this machine now. The files are known by name and size. `run` checks their digests."""
     def there(one: Mapping[str, Any]) -> bool:
+        if one.get(split_model.FIELD):
+            parts = one[split_model.FIELD]["parts"]
+            return all(path.is_file() and path.stat().st_size == part["size_bytes"] for path, part in zip(split_model.beside(files / one["file"], len(parts)), parts))
         return any(path.is_file() and path.stat().st_size == one["bytes"] for path in (files / name for name in pinned_files._names(one["file"], one["sha256"])))
 
     missing = ["the model (%.1f GB)" % (model["bytes"] / 1e9)] if not model.get("path") and not there(model) else []
@@ -4451,6 +4632,9 @@ def to_download(panels: Mapping[str, str], model: Mapping[str, Any], customer: O
     return missing, data
 
 
+NOT_EVEN_ONE = "Memory: this model does not fit this machine now at this tier"
+
+
 def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, Any], limits: Mapping[str, int], ladders: Mapping[str, List[int]]) -> Tuple[List[str], Optional[int]]:
     """For `plan` on a Mac: how many questions at once fit now, by one look, and how many with other programs closed. A model that was never loaded here has no figures yet.
     With the number that fits, where it is known."""
@@ -4460,7 +4644,7 @@ def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, 
         return [], None
     fits: Optional[int] = None
     with contextlib.suppress(OSError, ValueError, TypeError):
-        seen = lane._load(lane.default_cache() / at_once_measured.KEPT / (TAKES % str(model.get("sha256"))[:32]))
+        seen = lane._load(lane.default_cache() / at_once_measured.KEPT / (TAKES % split_model.kept_name(model)))
     known = isinstance(seen, dict) and all(type(seen.get(name)) in (int, float) for name in ("cache_mib_per_token", "other_mib", "working_set_mib", "processor_mib"))
     context = max(place_context(name, (ladders.get(name) or [limits[name]])[-1], lane.load_panel(panels[name])) for name in several)
     if not known:
@@ -4470,14 +4654,41 @@ def plan_memory_lines(most: int, panels: Mapping[str, str], model: Mapping[str, 
         fits, why = escalate.slots_that_fit(most, context, seen, free)
         closed = escalate.slots_that_fit(most, context, seen, max(0.0, min(seen["working_set_mib"], look["free"] + look["others"] - seen["processor_mib"])))[0]
         words = closing_words(fits, {**why.get("memory", {}), "others_hold_mib": look["others"], "fit_with_others_closed": closed}) or (
-            "Memory: this model does not fit this machine now at this tier: %s" % over_budget(why) if over_budget(why) else "Memory: %d at once fit%s now" % (fits, "s" if fits == 1 else ""))
+            "%s: %s" % (NOT_EVEN_ONE, over_budget(why)) if over_budget(why) else "Memory: %d at once fit%s now" % (fits, "s" if fits == 1 else ""))
         words += ", with %s tokens of context each" % format(context, ",")
     return [words + ".", *(["The largest now: %s" % largest_programs()] if at_a_terminal() else [])], fits
 
 
+# The model of the job that the worker runs now, for an index that only a job asks under. It is set by `capability_index_job` around the one call of `main` for that job, and by nothing else.
+# No file, option or variable sets it: whatever is written down can be copied, and would then say of any run that a job had chosen it.
+_JOB: contextvars.ContextVar[Optional[Mapping[str, Any]]] = contextvars.ContextVar("the model of the job that a worker runs", default=None)
+
+
+@contextlib.contextmanager
+def for_a_job(model: Mapping[str, Any]) -> Iterator[None]:
+    """For the worker alone: what runs inside is the run of a job for this very model file and sampler. Over on every way out."""
+    token = _JOB.set(json.loads(json.dumps(model)))  # a copy: nothing that holds the original can change it
+    try:
+        yield
+    finally:
+        _JOB.reset(token)
+
+
 def model_of(args: argparse.Namespace) -> Dict[str, Any]:
-    return load_model(args.model, args.sampler, args.sampler_source, args.label, getattr(args, "thinking_levels", None), getattr(args, "thinking_source", None),
-                      getattr(args, "model_source", None))
+    job = _JOB.get()
+    if definition.without_a_maker(DEFINITION) and job is None:  # before the file that the line names is read, and long before anything is fetched
+        raise IndexError_(AS_A_JOB % (INDEX, definition.CURRENT))
+    model = load_model(args.model, args.sampler, args.sampler_source, args.label, getattr(args, "thinking_levels", None), getattr(args, "thinking_source", None),
+                       getattr(args, "model_source", None))
+    if definition.without_a_maker(DEFINITION) and (any(model.get(name) != value for name, value in (job or {}).items()) or listed_as(model)
+                                                       or file_settings.step_of(model["sampler"]) == file_settings.STEP and not file_settings.cited_from_itself(model, model["sampler"])):
+        raise IndexError_(AS_A_JOB % (INDEX, definition.CURRENT))
+    return model
+
+
+# Whether the maker's settings can be established is read from the maker's own pages by the settings rule, and nothing here opens those. So it is never taken from a person's word.
+AS_A_JOB = ("%s is asked as a Hub job names it, and not by hand: it is for model files where InferGrade could not establish the maker's settings, which the Hub looks for. "
+            "To ask a file by hand, name its sampler with --sampler and --sampler-source under %s")
 
 
 def set_by_hand(args: argparse.Namespace, setup: Mapping[str, Any], model: Mapping[str, Any], sha256: Optional[str], earlier: Sequence[Mapping[str, Any]] = (), pinned: bool = False) -> List[Dict[str, Any]]:
@@ -4502,7 +4713,13 @@ def by_hand(args: argparse.Namespace, asked: Mapping[str, Any], panels: Mapping[
     setup = {"panels": {**(before.get("panels") or {}), **panels}, "left_out": {**(before.get("left_out") or {}), **left}, "reply_limits": {name: limits[name] for name in panels}, "reply_ceilings": reply_ceilings(args),
              "reasoning": asked.get("thinking"), "batch": getattr(args, "batch", None), "hours": getattr(args, "hours", None) or evidence.HOURS,
              "server_sha256": digest, "terminal_bench_turns": (getattr(args, "terminal_bench_turns", None) or None) if "terminal_bench" in panels else None}
-    return evidence.by_hand_lines(set_by_hand(args, setup, model, model.get("sha256"), before.get("overrides") or [], bool(digest) and digest == before.get("server_sha256") and before.get("runtime") != batches.CUSTOM_SERVER), lambda name: COMPONENTS[name]["name"], {name: spec["reply"] for name, spec in COMPONENTS.items()})
+    given = set_by_hand(args, setup, model, model.get("sha256"), before.get("overrides") or [], bool(digest) and digest == before.get("server_sha256") and before.get("runtime") != batches.CUSTOM_SERVER)
+    lines = []
+    if definition.without_a_maker(DEFINITION):  # the sampler is the one that this index asks with, where the header turns out to name it
+        given, lines = [one for one in given if one["name"] != "sampler"], [
+            "The sampler is %s. This run will not count as a reference run." % ("quoted from the file's own header" if file_settings.step_of(model["sampler"]) == file_settings.STEP else
+                                                                                 "the defaults of llama.cpp %s, as the job names them" % model["sampler"]["defaults"]["build"])]
+    return lines + evidence.by_hand_lines(given, lambda name: COMPONENTS[name]["name"], {name: spec["reply"] for name, spec in COMPONENTS.items()})
 
 
 def plan(args: argparse.Namespace) -> int:
@@ -4550,6 +4767,8 @@ def plan(args: argparse.Namespace) -> int:
     if most and kind == "metal":
         for line in memory_said:
             print(line)
+    for line in named_number_lines(args.slots, panels, model, limits, ladders, kind, files, here) if args.slots else ():
+        print(line)
     print("%-18s %-31s %9s %16s %s" % ("component", "panel", "questions", "reply limits", "tokens, rough guess"))
     total, guessed = 0, []
     for component, panel in panels.items():
@@ -4837,13 +5056,21 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         if with_customer:  # the same file for every model under test, named by the index's definition
             found["customer_label"] = MODELS[CUSTOMER["model"]]["label"]
             found["customer"], found["customer_sha256"] = model_file(MODELS[CUSTOMER["model"]], files, say)
+    manifest = model.get(split_model.FIELD)
+    of_the_file = {}
+    if definition.without_a_maker(DEFINITION):  # before anything is written or asked: the header of the very file that is asked has to say these settings
+        try:
+            of_the_file = {file_settings.FIELD: file_settings.of_run(model, Path(found["model"]), manifest["parts"][0]["sha256"] if manifest else found["model_sha256"], lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
+                                                                     kind, (found["server_sha256"], found.get(LIBRARIES)))}
+        except file_settings.NotItsSettings as error:
+            raise IndexError_("%s. Nothing was asked" % error) from None
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
              **libraries_in(found),
              "server_expected": {"runtime": RUNTIMES[kind], "archive_sha256": (llama_cpp_builds.archive(kind) or {}).get("sha256"), **{name: found[name] if found.get("server_archive_sha256") else None for name in ("server_sha256", "beside_binary_sha256")}}, "server_archive_sha256": found.get("server_archive_sha256"),
-             "model": {"label": model["label"], "sha256": found["model_sha256"], "file": without_a_query(Path(found["model"]).name), "sampler": model["sampler"],
+             "model": {"label": model["label"], **({split_model.FIELD: split_model.without_links(manifest)} if manifest else {"sha256": found["model_sha256"]}), "file": without_a_query(Path(found["model"]).name), "sampler": model["sampler"],
                        "sampler_sent": lane.sampler({"protocol": PROTOCOL, "sampler": model["sampler"]}),
-                       "size_bytes": Path(found["model"]).stat().st_size,  # measured on the file that runs
+                       "size_bytes": sum(path.stat().st_size for path in (split_model.beside(Path(found["model"]), len(manifest["parts"])) if manifest else [Path(found["model"])])),  # measured on what runs
                        "source": source_of(model, Path(found["model"]), found["model_sha256"])},  # null for a local file of which nobody said it, or another address
              "machine": machine(kind), "commit": commit(), "definition": {"index": INDEX, "sha256": DEFINITION["sha256"]}, "shared_machine": shared, "hours": args.hours, "left_out": left,
              # From here on also the usual value is written (USUAL): a reader cannot tell a field that is missing because all was as usual from one that was not recorded.
@@ -4854,6 +5081,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
              queue.FIELD: bool(getattr(args, "one_queue", False)),
              "asked_once": definition.asks_once(DEFINITION, args.tier),  # by the tier, whatever the machine holds
              "reasoning": model.get("thinking") or None,
+             **of_the_file,
              "sampling_on_card": card_for_sampling(args.tier, kind, model),
              "batch": args.batch or None,
              **({"round": args.batch_round} if args.batch else {})}  # which asking of that batch this is. Without a batch there is none
@@ -4883,7 +5111,8 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         changed += ["index"] if tier_here(before) != before["tier"] else []
         # A draft changes under one name, and a frozen file could only by mistake. The folder keeps the definition it began under, so its later benchmarks would be another one's under that label.
         changed += ["version of %s" % INDEX] if DEFINITION.get("succeeds") and (before.get("definition") or {}).get("index") == INDEX and before["definition"].get("sha256") != DEFINITION["sha256"] else []
-        changed += [key for key in ("sha256", "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
+        changed += [key for key in ("sha256", split_model.FIELD, "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
+        changed += ["where its settings are from"] if before.get(file_settings.FIELD) != setup.get(file_settings.FIELD) else []
         changed += ["reply limit of %s" % name for name, limit in setup["reply_limits"].items() if before["reply_limits"].get(name) not in (None, limit)]
         # One fixed limit and limits that escalate are two measurements. A benchmark that this folder has not asked yet may come with either.
         changed += ["escalating reply limits of %s" % name for name in panels if name in before["panels"] and (before.get("reply_ceilings") or {}).get(name) != rising.get(name)]
@@ -5207,6 +5436,7 @@ def _run(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
         one = next(item for item in (*summary["components"], *summary["extension"]["components"]) if item["component"] == component)
         say("   %s: %s" % (COMPONENTS[component]["name"], "score %s" % percent(one["score"]).strip() if one["score"] is not None
                            else "no score (%s)" % (one.get("problem") or in_words(one))))
+        note_reply_speeds(output, component, one, say)
         if UNSETTLED in notes[component]:  # before anything else is started: what may still run takes the time and memory of whatever comes next
             pids = ", ".join(map(str, notes[component][UNSETTLED]))
             say("%s %s, then the same command continues." % (NOTHING_ELSE, "Check and end PID %s first" % pids if pids else "Check first that nothing of it still runs"))
@@ -5434,6 +5664,8 @@ def note_words(note: Mapping[str, Any]) -> str:
         what = "it asked in other ways (%s; %s), which are not yet known to give the same scores" % tuple("in one queue with other benchmarks" if value else "by itself" for value in values)
     elif note["what"] == "reasoning":
         what = "reasoning that is not known to be the same (%s; %s)" % tuple(map(level_words, values))
+    elif note["what"] == file_settings.FIELD:
+        what = "settings that are not from one kind of source: one was asked under %s and the other under %s, and only the one of them asks with settings that are not the maker's" % tuple(map(migrate.short, values))
     elif note["what"] == "terminal_bench_turns":
         what = "another most number of turns (%s and %s), which is another measurement" % tuple("the default" if value is None else value for value in values)
     else:
@@ -5478,7 +5710,7 @@ def notes_in_lines(notes: Sequence[Mapping[str, Any]], names: Sequence[str], mad
                     "reasoning_history": "of one model file asked with and without its own earlier reasoning, which is another measurement",
                     "sandbox": "that tested the model's programs in other sandboxes", "panel": "whose panels share no question",
                     "one_queue": "of which one asked it in a queue with other benchmarks and one by itself",
-                    "reasoning": "whose reasoning is not known to be the same",
+                    "reasoning": "whose reasoning is not known to be the same", file_settings.FIELD: "of which some were asked with their maker's settings and some, under another version of the index, were not",
                     "sampling": "whose replies were sampled in other ways, or in ways that are not known to be alike"}[what], told))
     return lines
 
@@ -5536,12 +5768,15 @@ def compare(args: argparse.Namespace) -> int:
         both = (labels[a], labels[b])
         if one.get("protocol") != other.get("protocol"):
             raise IndexError_("%s and %s differ in their mode (%s and %s), so their scores cannot be set side by side." % (*both, one.get("protocol"), other.get("protocol")))
-        same_file = one["model"].get("sha256") is not None and one["model"].get("sha256") == other["model"].get("sha256")
+        same_file = split_model.identity_of(one["model"]) is not None and split_model.identity_of(one["model"]) == split_model.identity_of(other["model"])
         sampler = evidence.sampler_apart(one, other)
         numbers: Tuple[Dict[str, List[int]], Dict[str, List[int]]] = ({}, {})  # how many each run asked at once, by benchmark
         sampled: Tuple[Dict[str, str], Dict[str, str]] = ({}, {})  # and where each sampled, for benchmarks that count as sampled alike in two places
         for name in [name for name in COMPONENTS if name in one["panels"] and name in other["panels"] and not COMPONENTS[name].get("extension")]:
             spec, about = COMPONENTS[name], {"component": name, "name": COMPONENTS[name]["name"], "runs": list(both), "at": (a, b)}
+            under = [(batches.asked_by(side) or {}).get("index") for side in (one, other)]
+            if (definition.V021 in under) and under[0] != under[1]:  # the same questions, and never the same thing: see the definition's own `never_a_reference`
+                notes.append({**about, "what": file_settings.FIELD, "values": [str(name_) for name_ in under], "done": "left_out", "shown": [migrate.short(str(name_)) for name_ in under]})
             # What each run was asked with: its row says it once it has asked, and until then its setup says what it would ask with.
             planned = [batches.planned_limits(side, name) for side in (one, other)]
             asked = [next((row.get("reply_limits_asked") for row in rows if row["component"] == name), None) for rows in (mine, theirs)]
@@ -5594,7 +5829,7 @@ def compare(args: argparse.Namespace) -> int:
             # another measurement. The harness's own default counts as what it comes to.
             sent = [batches.history_sent(row.get("reasoning_history") or {}) for row in pair]
             if name == "tau2_retail" and sent[0] != sent[1]:
-                files = [side["model"].get("sha256") for side in (one, other)]
+                files = [split_model.identity_of(side["model"]) for side in (one, other)]
                 notes.append({**about, "what": "reasoning_history", "values": sent, "done": "left_out" if files[0] == files[1] else "noted", "shown": [batches.HISTORY_WORDS[value] for value in sent]})
             kinds = [row.get("sandbox") for row in pair]
             if spec.get("model_code") and (None in kinds or kinds[0] != kinds[1]):  # another sandbox is another Python and another clock
@@ -5619,7 +5854,7 @@ def compare(args: argparse.Namespace) -> int:
         if others:
             notes.append({**about_both, "what": "settings", "differs_in": others, "values": [{key: pair[side] for key, pair in others.items()} for side in (0, 1)]})
     for note in notes:  # one line for all benchmarks of which the same is to be said
-        alike = [other["name"] for other in notes if all(other[key] == note[key] for key in ("what", "runs", "values", "done"))] if note["what"] in ("sampling", "scoring_version", "reply_limit", "one_queue", "reasoning") else [note["name"]]
+        alike = [other["name"] for other in notes if all(other[key] == note[key] for key in ("what", "runs", "values", "done"))] if note["what"] in ("sampling", "scoring_version", "reply_limit", "one_queue", "reasoning", file_settings.FIELD) else [note["name"]]
         note["words"] = note_words({**note, "name": ", ".join(alike) if note["name"] else None})
     scored = [{row["name"]: row for row in summary["components"] if row["score"] is not None and not COMPONENTS[row["component"]].get("extension")} for summary in summaries]
     apart = {(note["at"], note["component"]) for note in notes if note["done"] == "left_out"}  # the pairs of runs that do not match on a benchmark
@@ -5780,7 +6015,7 @@ def compare(args: argparse.Namespace) -> int:
     if args.json:
         # Which report each run is, by the digest of its index-report.json as it lies in the folder: the one that a worker sends with a report, made
         # in the same way. None where the folder has none. The scores compared here are read from the run itself, whatever that file says.
-        described = [{"run": folder.name, "name": labels[at], "label": summary["setup"]["model"]["label"], "model_sha256": summary["setup"]["model"]["sha256"], "report_sha256": saved_report_digest(folder),
+        described = [{"run": folder.name, "name": labels[at], "label": summary["setup"]["model"]["label"], **split_model.digest_field(summary["setup"]["model"], "model_"), "report_sha256": saved_report_digest(folder),
                       "asked_under": summary["asked_under"], "many_empty_replies": hollow[at],
                       "index": {key: summary["index"].get(key) for key in ("value", "interval", "estimated", "components_counted")},  # as in the table, see `index_column`
                       "scores": {name: {key: row.get(key) for key in ("score", "interval", "questions", "counted", "reply_limits_asked", "reply_limits_count_as")}
@@ -5931,7 +6166,7 @@ def add_arguments(parser: argparse.ArgumentParser, named: bool = False) -> None:
             sub.add_argument("--thinking-levels", metavar="LEVELS", help="For a model that Runner does not list: the efforts that its maker documents, the lowest first, such as low,high. on for one that has "
                                                                          "only on and off, none for one that does not think. Without it the model is asked at its chat template's default, and the report says so.")
             sub.add_argument("--thinking-source", metavar="URL", help="The maker's page that says so: https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md")
-        sub.add_argument("--index", choices=definition.offered(), help="Which index to ask. Default %s, which is the index. The others are an earlier definition and drafts: they can be asked by hand, and are not taken as Hub jobs." % definition.CURRENT)
+        sub.add_argument("--index", choices=definition.offered(), help="Which index to ask. Default %s, which is the index. The others are an earlier definition and drafts, which can be asked by hand and are not taken as Hub jobs, and %s, which only a Hub job can ask." % (definition.CURRENT, definition.V021))
         sub.set_defaults(options_of=DEFINITION)  # the index that these tiers and options are of, see `command`
         tier_option(sub, named)
         if DEFINITION.get("extras"):
@@ -6059,6 +6294,7 @@ def measure_at_once(args: argparse.Namespace) -> int:
     seen = at_once_measured.measured(request, ceiling, machine(kind), cache, say, gate=None, afresh=True, settings={
         "counts": at_once_measured.EVERY if args.every_number else at_once_measured.POWERS, "servers": at_once_measured.ONE_EACH if args.one_server_each else at_once_measured.ONE_SERVER,
         "tokens": args.tokens, "rounds": args.rounds, "most_rounds": args.most_rounds or max(args.rounds, at_once_measured.SETTINGS["most_rounds"]), "seconds": args.seconds}, most=fits)
+    seen.pop(at_once_measured.AGAIN, None)
     if seen.get("tried"):
         say("tokens a second %s:" % at_once_measured.RANKS_ONLY)
     for one in seen.get("tried", []):
