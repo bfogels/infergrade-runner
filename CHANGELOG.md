@@ -17,6 +17,8 @@ incremental changes only — see the git history.
 - **Before updating**, let active runs finish and stop listening. Keep the original run folders for any work you need to resume.
   Existing v0.2 results keep their definition. New job options require a compatible Hub and a worker that explicitly offers them.
 - **Privacy on upload.** Runner removes local folder names from model paths and job messages. The original files stay on your machine.
+- **Signed download links.** When Runner falls back to curl, the address of the model file is no longer among curl's process arguments,
+  where other users of the same machine could read a key in it.
 - **Speed reports** identify the quantization type declared in the file header. The filename can differ.
 - **Linux desktop.** Updated the two zbus dependencies used for notifications and single-instance handling.
 
