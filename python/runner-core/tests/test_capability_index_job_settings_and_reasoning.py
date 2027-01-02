@@ -5,7 +5,6 @@ The same stand-in machine as in test_capability_index_job_reasoning.py. No model
 import own_folders  # noqa: F401 - first, so that no test touches the folders of whoever runs it
 import contextlib
 import copy
-import json
 import unittest
 from unittest import mock
 

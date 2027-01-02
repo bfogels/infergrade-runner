@@ -19,9 +19,9 @@ from unittest import mock
 
 import test_capability_index_v021 as v021
 from test_capability_index_job import EXAMPLES, FakeHub, JOB, OFFER, index, index_job
-from test_capability_index_v021 import ANY_MODEL, FULL, HEADER, REASONING, V02, V021, a_gguf
+from test_capability_index_v021 import ANY_MODEL, HEADER, REASONING, V02, V021, a_gguf
 from with_linux_servers import setUpModule, tearDownModule  # noqa: F401
-from infergrade import capability_index_batches as batches, capability_index_definition as definition, capability_index_file_settings as file_settings, experimental_jobs as jobs, llama_cpp_builds
+from infergrade import capability_index_batches as batches, capability_index_definition as definition, experimental_jobs as jobs, llama_cpp_builds
 from infergrade import llama_cpp_sampler_defaults as defaults, public_harness as lane, settings_rule
 
 ROOT = Path(__file__).resolve().parents[3]
