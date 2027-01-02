@@ -11,6 +11,7 @@ from infergrade.artifacts import download_credentials
 from infergrade.cache_control import cache_lease_stack, cache_read_lease, request_cache_lease
 from infergrade.cuda_job_choices import apply_job_choice
 from infergrade.doctor import run_doctor
+from infergrade.local_paths import folders_of, report_without_local_folders
 from infergrade.models import RunRequest
 from infergrade.paths import resolve_worker_output_dir
 from infergrade.run_configs import request_from_run_config_document
@@ -125,8 +126,12 @@ class _ClaimedJob:
             self.runner.worker_id,
             api_token=self.runner.api_token,
             run_token=self.run_token,
-            **fields,
+            **self._for_hub(fields),
         )
+
+    def _for_hub(self, said: Any) -> Any:
+        """What is sent to Hub names no folder of this machine. The terminal and Desktop still do."""
+        return report_without_local_folders(said, folders_of(self.request))
 
     def _clean(self, said: Any) -> Any:
         """What this run says to Hub and on the terminal, without the parts of an address and the credentials that it was given."""
@@ -286,7 +291,7 @@ class _ClaimedJob:
         now = time.monotonic()
         if self._heartbeat_due(now, stage, detail, message):
             try:
-                self.runner.report_job(message, self.run_id)
+                self.runner.report_job(self._for_hub(message), self.run_id)
             except Exception:
                 reporting_failed = True
             try:
@@ -383,6 +388,7 @@ class _ClaimedJob:
                 failure.setdefault("details", {})["lifecycle_timing"] = timing
         # Preserve the original failure even when Hub is unreachable.
         with suppress(Exception):
+            failure = self._for_hub(failure)
             transport.fail_run_job(
                 self.runner.api_url,
                 self.run_id,

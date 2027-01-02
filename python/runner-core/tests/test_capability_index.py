@@ -525,7 +525,9 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
                                 "qwen4-35b-a3b": 20, "qwen4-35b-a3b-q3_k_m": 20, "flint-1.1": 20, "flint-1.1-ud-q3_k_xl": 20, "ternary-bonsai-2.5-27b": 20, "nemotron-3.5-bolt-e2b": 0,
                                 # NemoChonk's and OpenFrogNano's cards name none.
                                 "agent-venus-35b-a3b": 20, "nemochonk-nano-95b-a7b-ud-q2_k_xl": 0, "muse-glimmer-1.5-30b-q3_k_m": 64, "openfrognano-4b": 0, "medgemma-2-26b-a4b": 64, "medgemma-2-e4b": 64,
-                                "apriel-agent-26b-a4b": 64, "s5-nano": 20})
+                                "apriel-agent-26b-a4b": 64, "s5-nano": 20,
+                                # Second files of three models, each with the card of the first.
+                                "nanbeige4.3-3b-q8_0": 20, "cascade-3-30b-a3b-q8_0": 0, "nemochonk-nano-95b-a7b-ud-iq2_xxs": 0})
         self.assertNotIn("top_k", index.MODELS["minicpm5-15b-a2.5b"]["sampler"]["settings"])
 
     def test_a_gguf_file_takes_its_sampler_from_the_command_line(self):

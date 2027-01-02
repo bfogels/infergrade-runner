@@ -77,7 +77,13 @@ needed. What to know first, which it also prints each time it starts:
   the benchmark tools can use, the listener says so once, goes on with ordinary jobs, and looks again every 30 minutes.
 - If the folder for models goes away or is replaced, as with a drive that you take out, no index job is taken. One that is running goes back to the queue
   before anything more is downloaded, and nothing is written or made in the folder's place. Ordinary jobs go on.
+- A job can change one setting of the index, to show what it does: thinking off, or one reply limit for every benchmark. The report names the change, and the run does not count as a reference run.
+  Runner tells the Hub which model files can be asked without thinking, and refuses the job for any other. One reply limit goes only with a tier whose benchmarks all have the same one.
+  Such a job names how many questions are asked at once, and the index's own time limit for a benchmark: `component_wall_seconds` is exactly 43200.
 - It takes only jobs that name their own model. For your own `--setups`, use the separate worker.
+
+- A job for `capability-index-v0.2.1` names its model file by its link and quotes the sampler from that file's own header. Runner takes one only where it
+  fetches the models that jobs name. [What v0.2.1 is for](capability-index.md#what-is-counted).
 
 The desktop app does the same while it listens: [capability index runs in the app](desktop.md#capability-index-runs).
 
@@ -132,6 +138,12 @@ infergrade experimental-worker --capability-index --files /path/for/models
 This takes capability index jobs that name their own model. The worker then **downloads the model, the pinned server and
 the benchmark tools**, and runs programs that the model wrote [in a sandbox](sandbox.md). It sends each finished index run to the
 Hub, where index results are [public once the public index is open](capability-index.md#send-a-run-to-the-hub).
+
+A job for a model file that Runner does not list can also say how the reference run asks it to think: with its switch on, or at the highest of the
+levels that its maker declares, and the page that says so (`reasoning`). The report names both. For a listed file Runner's own entry decides, and a
+job that says anything else is refused before anything is downloaded. A job that says nothing is asked at the template's own default, and its report says that.
+A job can have both this and one changed setting: a file's reference, and what was changed. Thinking is turned off only for a model file that Runner itself
+lists with a way to do it, whatever the job says of another one.
 
 For models that you prepared yourself, name them first. A job can then ask only for these names, and for no path, address
 or command:

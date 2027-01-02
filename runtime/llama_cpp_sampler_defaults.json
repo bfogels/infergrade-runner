@@ -1,0 +1,135 @@
+{
+  "what": "The sampler defaults of the llama-server builds of runtime/llama_cpp_index_builds.json. `record` is what a build's own source says, read at its commit; its digest is pinned in llama_cpp_sampler_defaults.py. `checked` says on which archives of the build a running server was held to it, by scripts/check_llama_cpp_sampler_defaults.py. An archive that is not there has no defaults that a run may use.",
+  "builds": {
+    "b13714": {
+      "record": {
+        "format": "infergrade.llama_cpp_sampler_defaults.v1",
+        "build": "b13714",
+        "commit": "26d4e0308aaf6f47f3e44d93fd4086f0692ee86a",
+        "settings": {
+          "temperature": 0.8,
+          "top_p": 0.95,
+          "top_k": 40,
+          "min_p": 0.05,
+          "repeat_penalty": 1.0,
+          "presence_penalty": 0.0,
+          "frequency_penalty": 0.0
+        },
+        "source": {
+          "file": "common/common.h",
+          "sha256": "24a4cdba25ecea3903df9f948b7bf3bfea4fb8f7ca8fdb169d416d5fc17e7a4d",
+          "structure": "common_params_sampling",
+          "lines": {
+            "temperature": 248,
+            "top_p": 243,
+            "top_k": 242,
+            "min_p": 244,
+            "repeat_penalty": 252,
+            "presence_penalty": 254,
+            "frequency_penalty": 253
+          }
+        }
+      },
+      "checked": {
+        "metal": {
+          "check": "sampler-defaults-check-1",
+          "record_sha256": "d5c98cf91368271a2f073297ac9774900c1b55abc09f839ac344061805088f2f",
+          "server_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
+          "beside_server_sha256": "196af18118af3312d8a27ee23faba032713dcf2b6879ce14c9220c49b275397d",
+          "build_info": "b13714-26d4e0308",
+          "showed": [
+            "the_server_says_them_itself",
+            "a_request_without_settings_gets_them",
+            "a_request_with_all_seven_gets_them",
+            "a_header_goes_before_them",
+            "a_request_goes_before_a_header",
+            "the_order_is_the_lanes"
+          ],
+          "chain": "logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> dist",
+          "left_to_the_server": {
+            "adaptive_decay": 0.8999999761581421,
+            "adaptive_target": -1.0,
+            "backend_sampling": false,
+            "dry_allowed_length": 2,
+            "dry_base": 1.75,
+            "dry_penalty_last_n": 64,
+            "dynatemp_exponent": 1.0,
+            "dynatemp_range": 0.0,
+            "min_keep": 0,
+            "mirostat_eta": 0.10000000149011612,
+            "mirostat_tau": 5.0,
+            "n_probs": 0,
+            "top_n_sigma": -1.0,
+            "typical_p": 1.0,
+            "xtc_threshold": 0.10000000149011612
+          }
+        }
+      }
+    },
+    "b13368": {
+      "record": {
+        "format": "infergrade.llama_cpp_sampler_defaults.v1",
+        "build": "b13368",
+        "commit": "7b923e60af99239b876f33c192b736623ab573cf",
+        "settings": {
+          "temperature": 0.8,
+          "top_p": 0.95,
+          "top_k": 40,
+          "min_p": 0.05,
+          "repeat_penalty": 1.0,
+          "presence_penalty": 0.0,
+          "frequency_penalty": 0.0
+        },
+        "source": {
+          "file": "common/common.h",
+          "sha256": "28fb4594c67cb0226e80a0bb86cd9bd228151bac285c6648e8fa71a5493f6cce",
+          "structure": "common_params_sampling",
+          "lines": {
+            "temperature": 248,
+            "top_p": 243,
+            "top_k": 242,
+            "min_p": 244,
+            "repeat_penalty": 252,
+            "presence_penalty": 254,
+            "frequency_penalty": 253
+          }
+        }
+      },
+      "checked": {
+        "metal": {
+          "check": "sampler-defaults-check-1",
+          "record_sha256": "17df3fcf28aef0418edfbd1c700f1299bd555c800c48adcef656518fbff3a8f4",
+          "server_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
+          "beside_server_sha256": "eb2a0ea77c9b574e24411aa7d4d22c03c9836ecaa2500a43782491b7c3e852ec",
+          "build_info": "b13368-7b923e60a",
+          "showed": [
+            "the_server_says_them_itself",
+            "a_request_without_settings_gets_them",
+            "a_request_with_all_seven_gets_them",
+            "a_header_goes_before_them",
+            "a_request_goes_before_a_header",
+            "the_order_is_the_lanes"
+          ],
+          "chain": "logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> dist",
+          "left_to_the_server": {
+            "adaptive_decay": 0.8999999761581421,
+            "adaptive_target": -1.0,
+            "backend_sampling": false,
+            "dry_allowed_length": 2,
+            "dry_base": 1.75,
+            "dry_penalty_last_n": 64,
+            "dynatemp_exponent": 1.0,
+            "dynatemp_range": 0.0,
+            "min_keep": 0,
+            "mirostat_eta": 0.10000000149011612,
+            "mirostat_tau": 5.0,
+            "n_probs": 0,
+            "top_n_sigma": -1.0,
+            "typical_p": 1.0,
+            "xtc_threshold": 0.10000000149011612
+          }
+        }
+      }
+    }
+  }
+}

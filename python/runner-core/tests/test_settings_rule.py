@@ -300,7 +300,7 @@ class VectorTests(unittest.TestCase):
 
 
 class ListedModelTests(unittest.TestCase):
-    """The 25 files that the Runner lists by hand, against the rule alone and against the rule with their entries."""
+    """The 28 files that the Runner lists by hand, against the rule alone and against the rule with their entries."""
 
     def listed(self, cover):
         by_url = {one["url"]: one for one in index.MODELS.values()}
@@ -317,7 +317,7 @@ class ListedModelTests(unittest.TestCase):
             self.assertEqual(len(found), len(index.MODELS))
             self.assertEqual({entry["sha256"] for _, _, entry in found}, {one["sha256"] for one in index.MODELS.values()})
             self.assertEqual({case["input"]["file"]["sha256"] for case, _, _ in found}, {one["sha256"] for one in index.MODELS.values()})
-        self.assertEqual({case["input"]["file"]["template_from"] for case, _, _ in self.listed("listed")}, {"repository_copy"})  # nobody has read a template out of one of these files
+        self.assertEqual({case["input"]["file"]["template_from"] for case, _, _ in self.listed("listed")}, {"repository_copy"})  # what the repository shows: the cases beside them take it as the header's
         self.assertEqual(len({case["expected"]["upstream"]["repository"].lower() for case, _, _ in self.listed("listed")}), 21)
 
     def against(self, cover):
@@ -337,10 +337,10 @@ class ListedModelTests(unittest.TestCase):
 
     def test_the_rule_alone_against_the_reviewed_entries(self):
         """The counts of the design's comparison, for the file's side as it was read and as it would be if each file's own header said the same. A change of the rule that moves one of them is a change of what it reads."""
-        self.assertEqual(self.against("listed_if_header"), {"upstream": {"same": 22, "differs": 3}, "sampler": {"same": 17, "differs": 3, "nothing": 5}, "levels": {"same": 17, "differs": 8}, "asked": {"same": 18, "differs": 7},
-                                                             "group": {"reference": 13, "template_default_thinking": 3, "default_settings": 5, "file_settings": 4}})
-        self.assertEqual(self.against("listed"), {"upstream": {"same": 22, "differs": 3}, "sampler": {"same": 17, "differs": 3, "nothing": 5}, "levels": {"same": 2, "differs": 23}, "asked": {"same": 2, "differs": 23},
-                                                   "group": {"template_default_thinking": 16, "default_settings": 5, "file_settings": 4}})
+        self.assertEqual(self.against("listed_if_header"), {"upstream": {"same": 24, "differs": 4}, "sampler": {"same": 19, "differs": 3, "nothing": 6}, "levels": {"same": 19, "differs": 9}, "asked": {"same": 20, "differs": 8},
+                                                             "group": {"reference": 14, "template_default_thinking": 3, "default_settings": 6, "file_settings": 5}})
+        self.assertEqual(self.against("listed"), {"upstream": {"same": 24, "differs": 4}, "sampler": {"same": 19, "differs": 3, "nothing": 6}, "levels": {"same": 2, "differs": 26}, "asked": {"same": 2, "differs": 26},
+                                                   "group": {"template_default_thinking": 17, "default_settings": 6, "file_settings": 5}})
         # No listed file is reference by the rule alone through an upstream that only a name located.
         for case, _, _ in self.listed("listed_if_header"):
             if case["expected"]["upstream"]["found_by"] != "card":
@@ -650,14 +650,15 @@ class NoRunChangesTests(unittest.TestCase):
     def test_the_released_definition_is_the_same_file(self):
         self.assertEqual(hashlib.sha256(DEFINITION.read_bytes()).hexdigest(), "0202b2b9dcad3517eebe702f6b8a3bbc1003e7fbc35a003216b3f90ddf96fed5")
 
-    def test_the_listed_models_are_the_same_25(self):
+    def test_the_listed_models_are_the_same_28(self):
         """The reviewed entries are what the rule is measured against, and the seed of its exceptions. Who changes one changes this digest with it, and looks at the vectors of schemas/settings_rule/v1/listed_models.json."""
-        self.assertEqual(len(index.MODELS), 25)
-        self.assertEqual(hashlib.sha256(json.dumps(index.MODELS, sort_keys=True, separators=(",", ":")).encode()).hexdigest(), "f97b64484ef616825a71d8497db3e463aab1d38530b22576e9122d9e10e372bf")
+        self.assertEqual(len(index.MODELS), 28)
+        self.assertEqual(hashlib.sha256(json.dumps(index.MODELS, sort_keys=True, separators=(",", ":")).encode()).hexdigest(), "39aa7cc6d509ec6be36e84413acb09c8e896fe9773d9ccc06d5f97bca42813e0")
 
-    def test_no_module_of_the_package_imports_the_rule(self):
+    def test_no_module_of_the_package_imports_the_rule_but_the_one_for_files_without_a_makers_settings(self):
+        """`capability_index_file_settings` reads the header of a file with it, for a run under capability-index-v0.2.1 and for no other: that it is not loaded otherwise is the next test."""
         for path in sorted(SOURCE.rglob("*.py")):
-            if path.name == "settings_rule.py":
+            if path.name in ("settings_rule.py", "capability_index_file_settings.py"):
                 continue
             text = path.read_text(encoding="utf-8")
             tree = ast.parse(text)

@@ -6,3 +6,5 @@ d31f5ba702158789c52ee590b27077854511aa4b:python/runner-core/tests/test_public_ha
 fff3fdfba6d6354406995578bcd818ce946dcef9:python/runner-core/tests/test_public_harness_tau2.py:generic-api-key:295
 # This file's own first version, whose comment quoted that line of test code.
 c246e54f763863afe272fc057af1137ab1914f0a:.gitleaksignore:generic-api-key:4
+# Synthetic command-line test for a value that resembles a switch, followed by a number.
+e1f28cb0b01966ab944a2bdb51d80ceb174c7f0a:python/runner-core/tests/test_shown_backend_flags.py:generic-api-key:20
