@@ -28,7 +28,7 @@ _IMAGE_REFERENCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$")
 # allow a compromised or malicious hub to run arbitrary executables on the
 # runner via ``shutil.which`` + ``subprocess.run``. Operators can still set
 # them via CLI flags, env vars, or a locally-authored request file.
-_HUB_FORBIDDEN_RUNTIME_FIELDS = (
+HUB_FORBIDDEN_RUNTIME_FIELDS = (
     "llama_cpp_cli_path",
     "llama_cpp_cli",
     "llama_cpp_server_path",
@@ -54,7 +54,7 @@ def sanitize_hub_supplied_payload(data: Any) -> Any:
     nested = sanitized.get("request") if isinstance(sanitized.get("request"), dict) else sanitized
     runtime = nested.get("runtime")
     if isinstance(runtime, dict):
-        for key in _HUB_FORBIDDEN_RUNTIME_FIELDS:
+        for key in HUB_FORBIDDEN_RUNTIME_FIELDS:
             value = runtime.get(key)
             if value:
                 raise ValueError(

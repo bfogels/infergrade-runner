@@ -7,6 +7,14 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **An uploaded result no longer holds private values of `--backend-flags`.** A key, a folder, a file or an address in an option is replaced by `[redacted]`, and so is every option that Runner does not know.
+  The result on disk keeps them as typed. A digest of the options is still sent, so that runs with other values are told apart. Results that were uploaded before are not changed.
+
+- **`publish-run-config` refuses private values in `--backend-flags`.** A key, a folder, a file, an address or a name in an option was sent to the Hub with the config. Now nothing is sent, and the message names the options without their values.
+  It also refuses `--artifact-cache-dir` and the `--llama-cpp-*-path` options, which name folders of this machine. Give those to `infergrade run`.
+  A request passed to `publish_run_config` in Python is refused if it names an output folder.
+  A model, a model file or a file name that holds a folder of this machine is refused too. Repositories, public addresses and plain file names are published as before.
+
 - **`infergrade unpair --print-path` only prints where the pairing is saved.** Before, it also removed the pairing.
 
 - **An index run weighs the time of one reply when it chooses how many questions to ask at once.** On a Mac it passes over numbers at which a reply of the full limit would probably not end within a request's
