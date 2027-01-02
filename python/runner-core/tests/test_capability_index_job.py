@@ -531,6 +531,26 @@ class StandInRun(Worker):
                 if sha != "0" * 64:
                     self.assertEqual(self.model_named, listed)
 
+    def test_a_second_file_of_a_listed_model_is_offered_and_taken_by_its_own_digest_alone(self):
+        machine = index_job.Machine(self.work / "files", True)
+        for name, sibling, sha in (("nanbeige4.3-3b-q8_0", "nanbeige4.3-3b", "ce7e36fe9782fbe45d960d3dcca0fce46026b7cffdc7c209ddb8b10b75aad097"),
+                                   ("cascade-3-30b-a3b-q8_0", "cascade-3-30b-a3b", "82900b52e767786fe6511b198df0c92202a45fbec642801479dcbc16b4f69537"),
+                                   ("nemochonk-nano-95b-a7b-ud-iq2_xxs", "nemochonk-nano-95b-a7b-ud-q2_k_xl", "72a642e0b534291b6af359d08813d31d674d33cd0c5312ee035c0dc081b55839")):
+            listed, refused = index.MODELS[name], "this Runner's built-in model %s is another file than the job names"
+            near = sha[:-1] + ("0" if sha[-1] != "0" else "1")
+            for builtin, named, wanted in ((name, sha, ("completed", None, 1)), (name, near, ("failed", refused % name, 0)), (name, index.MODELS[sibling]["sha256"], ("failed", refused % name, 0)),
+                                           (sibling, sha, ("failed", refused % sibling, 0))):
+                with self.subTest(builtin, sha=named), tempfile.TemporaryDirectory() as folder, mock.patch.object(index_job, "_free_bytes", return_value=10**12):
+                    self.work, self.calls = Path(folder), []
+                    hub = FakeHub(self.by_model({"builtin": builtin, "sha256": named}, sampler=listed["sampler"]))
+                    outcome = self.once(hub, machine=machine)
+                    self.assertEqual((outcome["status"], outcome.get("reason"), len(self.calls)), wanted)
+                    offered = hub.offer["capability_index"]["options"]["builtin_models"]
+                    self.assertEqual(offered[name], {"label": listed["label"], "sha256": sha, "size_bytes": listed["bytes"], "sampler": listed["sampler"]})
+                    self.assertEqual({key for key in offered[name] if offered[name][key] != offered[sibling][key]}, {"label", "sha256", "size_bytes"})
+                    if wanted[2]:
+                        self.assertEqual(self.model_named, listed)
+
     def test_a_job_that_names_its_model_is_refused_in_plain_words_where_it_cannot_run(self):
         on, off, other = index_job.Machine(None, True), index_job.Machine(), {"settings": {"temperature": 0.9}, "source": JOB["sampler"]["source"]}
         for machine, model, sampler, reason in (

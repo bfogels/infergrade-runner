@@ -856,6 +856,33 @@ MODELS: Dict[str, Dict[str, Any]] = {
                     "source": HF + "maritaca-ai/S5-nano/blob/fe3a3581c33cb22917770ef1987b7c6e30929425/README.md"},
         "reasoning": {"switch": True, "levels": [], "source": HF + "maritaca-ai/S5-nano/blob/fe3a3581c33cb22917770ef1987b7c6e30929425/README.md",
                       "off_settings": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0}}},
+    # Second files of three models above, listed on 1 January 2027. Each is of the same repository and revision as the file listed before it, and is asked with the same settings. The headers
+    # of both files were read at that revision: they have the same template, sampler keys, context length and architecture.
+    # By its card the file at Q4_K_M was trained further for its quantization and this one was not. So the two differ in more than the quantization. Its header calls itself Q4_K_M, and its
+    # tensors are Q8_0.
+    "nanbeige4.3-3b-q8_0": {
+        "label": "nanbeige4.3-3b-q8_0", "file": "Nanbeige4.3-3B-Q8_0.gguf", "bytes": 4434786912,
+        "sha256": "ce7e36fe9782fbe45d960d3dcca0fce46026b7cffdc7c209ddb8b10b75aad097", "cards": "0",
+        "url": HF + "Nanbeige/Nanbeige4.3-3B-GGUF/resolve/fe50591c889c2beeb957f0bc39a9bec23783846f/Nanbeige4.3-3B-Q8_0.gguf",
+        "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+                    "source": HF + "Nanbeige/Nanbeige4.3-3B-GGUF/blob/fe50591c889c2beeb957f0bc39a9bec23783846f/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "Nanbeige/Nanbeige4.3-3B-GGUF/blob/fe50591c889c2beeb957f0bc39a9bec23783846f/README.md"}},
+    "cascade-3-30b-a3b-q8_0": {
+        "label": "cascade-3-30b-a3b-q8_0", "file": "Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf", "bytes": 33585503488,
+        "sha256": "82900b52e767786fe6511b198df0c92202a45fbec642801479dcbc16b4f69537", "cards": "0,1",
+        "url": HF + "bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF/resolve/c7f1d2f6a84bee199e8f31f2d7ae92b308beb1f5/Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 0},
+                    "source": HF + "nvidia/Nemotron-Labs-Cascade-3-30B-A3B/blob/382ac0c782af4bf77e1648df08cbfd219b99dcf1/README.md"},
+        "reasoning": {"switch": True, "levels": [], "source": HF + "nvidia/Nemotron-Labs-Cascade-3-30B-A3B/blob/382ac0c782af4bf77e1648df08cbfd219b99dcf1/README.md"}},
+    # The file's own header has the sampler of its card: temperature 1.0, top_p 1.0, min_p 0.005. Its template takes low, high and max, asks at high where no level is named, and ignores
+    # enable_thinking=false. The card's default is high too. The reviewed setting is the one of the file at UD-Q2_K_XL: max, the highest level that the card names, which the server is started at.
+    "nemochonk-nano-95b-a7b-ud-iq2_xxs": {
+        "label": "nemochonk-nano-95b-a7b-ud-iq2_xxs", "file": "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf", "bytes": 26760020512,
+        "sha256": "72a642e0b534291b6af359d08813d31d674d33cd0c5312ee035c0dc081b55839", "cards": "0,1",
+        "url": HF + "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/230bd63684ec5070de38c6feecec8ce2767de429/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005},
+                    "source": HF + "mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/001e8a39c5a0559a4da5683056bcc5547f0a2a18/README.md"},
+        "reasoning": {"switch": True, "levels": ["low", "high", "max"], "no_off": "high", "source": HF + "mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/001e8a39c5a0559a4da5683056bcc5547f0a2a18/README.md"}},
 }
 
 

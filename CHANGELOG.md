@@ -7,6 +7,10 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **Second files of three listed models for the capability index.** Nanbeige4.3 3B at Q8_0, Nemotron-Labs-Cascade-3 30B-A3B at Q8_0 and NemoChonk Nano 95B-A7B at UD-IQ2_XXS. Each comes from the repository and
+  revision of the file that is listed already, and is asked with the same sampler and reasoning. Nothing changes for the 25 files listed before. Check fit before starting. Nanbeige's Q4_K_M was trained further for
+  its quantization, so its two files differ in more than that.
+
 - **An uploaded result no longer holds private values of `--backend-flags`.** A key, a folder, a file or an address in an option is replaced by `[redacted]`, and so is every option that Runner does not know.
   The result on disk keeps them as typed. A digest of the options is still sent, so that runs with other values are told apart. Results that were uploaded before are not changed.
 

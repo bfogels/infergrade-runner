@@ -1,7 +1,7 @@
 {
  "format": "infergrade.settings_rule_vectors.1",
  "settings_rule": "v1",
- "about": "The 25 files that the Runner lists by hand, by the rule alone, without their reviewed entries, each twice: as its documents were read, with what Hugging Face shows for the repository on the file's side, and as the rule would read it if the file's own header held that same template, which nobody has read. Beside them, three of the files with their reviewed entries, one file that is not listed, and one of the files with a line put into its file-side template that is not in the real one (documents marked `changed`, which name the line). A document is the repository's own, unchanged, only where the repository it was read from declares apache-2.0 on Hugging Face and holds no NOTICE file at that commit, and for a template on the file's side only where that also holds of the upstream, whose text it is: such a document names its repository, commit, licence and SHA-256. Every other document is a stand-in written for these tests, which keeps only what the rule reads of the original: the fields of a generation_config.json, and of a chat template whether it tests enable_thinking and what it does with reasoning_effort. Header values and lineage are facts of each file. Of a repository's tags only those that begin with base_model: are kept.",
+ "about": "The 28 files that the Runner lists by hand, by the rule alone, without their reviewed entries, each twice: as its documents were read, with what Hugging Face shows for the repository on the file's side, and as the rule would read it if the file's own header held that same template, which nobody has read but for the three second files listed on 1 January 2027. Beside them, three of the files with their reviewed entries, one file that is not listed, and one of the files with a line put into its file-side template that is not in the real one (documents marked `changed`, which name the line). A document is the repository's own, unchanged, only where the repository it was read from declares apache-2.0 on Hugging Face and holds no NOTICE file at that commit, and for a template on the file's side only where that also holds of the upstream, whose text it is: such a document names its repository, commit, licence and SHA-256. Every other document is a stand-in written for these tests, which keeps only what the rule reads of the original: the fields of a generation_config.json, and of a chat template whether it tests enable_thinking and what it does with reasoning_effort. Header values and lineage are facts of each file. Of a repository's tags only those that begin with base_model: are kept.",
  "documents": {
   "inclusionAI/Agent-Venus-35BA3B@f9604f120965:generation_config.json": {
    "origin": "verbatim",
@@ -2826,6 +2826,168 @@
    }
   },
   {
+   "name": "listed_nanbeige4_3_3b_q8_0",
+   "about": "nanbeige4.3-3b-q8_0, by the rule alone, as its documents were read: the template on the file's side is what Hugging Face shows for the repository, not the file's own header. Documents: the upstream's are copied unchanged, apache-2.0, the file's side is copied unchanged, apache-2.0.",
+   "covers": ["listed", "file_template_from", "S1", "R3", "step0_card"],
+   "input": {
+    "lineage": [
+     {
+      "repository": "Nanbeige/Nanbeige4.3-3B-GGUF",
+      "base_model": "Nanbeige/Nanbeige4.3-3B",
+      "tags": ["base_model:Nanbeige/Nanbeige4.3-3B", "base_model:quantized:Nanbeige/Nanbeige4.3-3B"]
+     },
+     {
+      "repository": "Nanbeige/Nanbeige4.3-3B",
+      "base_model": ["Nanbeige/Nanbeige4.2-3B"],
+      "tags": ["base_model:Nanbeige/Nanbeige4.2-3B", "base_model:finetune:Nanbeige/Nanbeige4.2-3B"]
+     }
+    ],
+    "upstream": {
+     "revision": "1839e48bbb22c1991b1b7ff53122a26d981fc82d",
+     "generation_config": {"document": "Nanbeige/Nanbeige4.3-3B@1839e48bbb22:generation_config.json"},
+     "templates": [{"path": "tokenizer_config.json", "text": {"document": "Nanbeige/Nanbeige4.3-3B@1839e48bbb22:tokenizer_config.json"}}]
+    },
+    "file": {
+     "repository": "Nanbeige/Nanbeige4.3-3B-GGUF",
+     "revision": "fe50591c889c2beeb957f0bc39a9bec23783846f",
+     "path": "Nanbeige4.3-3B-Q8_0.gguf",
+     "sha256": "ce7e36fe9782fbe45d960d3dcca0fce46026b7cffdc7c209ddb8b10b75aad097",
+     "sampling": {"general.sampling.top_k": 20, "general.sampling.top_p": 0.949999988079071, "general.sampling.temp": 0.6000000238418579},
+     "template": {"document": "Nanbeige/Nanbeige4.3-3B-GGUF@fe50591c889c:gguf.chat_template"},
+     "template_from": "repository_copy"
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": ["template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "Nanbeige/Nanbeige4.3-3B",
+     "revision": "1839e48bbb22c1991b1b7ff53122a26d981fc82d",
+     "found_by": "card",
+     "followed": [{"named": "Nanbeige/Nanbeige4.3-3B", "repository": "Nanbeige/Nanbeige4.3-3B"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+     "effective": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B/blob/1839e48bbb22c1991b1b7ff53122a26d981fc82d/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "file_template_not_read",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B/blob/1839e48bbb22c1991b1b7ff53122a26d981fc82d/tokenizer_config.json",
+     "file_template": "repository_copy",
+     "templates": [
+      {"from": "maker_template", "path": "tokenizer_config.json", "outcome": "switch", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Nanbeige4.3-3B-Q8_0.gguf", "outcome": "switch", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "listed_nanbeige4_3_3b_q8_0_if_its_header_says_the_same",
+   "about": "nanbeige4.3-3b-q8_0, by the rule alone, if the file's own header held the template that Hugging Face shows for its repository. The header of this file was read on 1 January 2027, and its template is the one in the header of the file of its model that was listed before it. Against the reviewed entry: upstream differs, sampler same, level asked at same, levels same. Documents: the upstream's are copied unchanged, apache-2.0, the file's side is copied unchanged, apache-2.0.",
+   "covers": ["listed_if_header", "S1", "R2", "step0_card"],
+   "input": {
+    "lineage": [
+     {
+      "repository": "Nanbeige/Nanbeige4.3-3B-GGUF",
+      "base_model": "Nanbeige/Nanbeige4.3-3B",
+      "tags": ["base_model:Nanbeige/Nanbeige4.3-3B", "base_model:quantized:Nanbeige/Nanbeige4.3-3B"]
+     },
+     {
+      "repository": "Nanbeige/Nanbeige4.3-3B",
+      "base_model": ["Nanbeige/Nanbeige4.2-3B"],
+      "tags": ["base_model:Nanbeige/Nanbeige4.2-3B", "base_model:finetune:Nanbeige/Nanbeige4.2-3B"]
+     }
+    ],
+    "upstream": {
+     "revision": "1839e48bbb22c1991b1b7ff53122a26d981fc82d",
+     "generation_config": {"document": "Nanbeige/Nanbeige4.3-3B@1839e48bbb22:generation_config.json"},
+     "templates": [{"path": "tokenizer_config.json", "text": {"document": "Nanbeige/Nanbeige4.3-3B@1839e48bbb22:tokenizer_config.json"}}]
+    },
+    "file": {
+     "repository": "Nanbeige/Nanbeige4.3-3B-GGUF",
+     "revision": "fe50591c889c2beeb957f0bc39a9bec23783846f",
+     "path": "Nanbeige4.3-3B-Q8_0.gguf",
+     "sha256": "ce7e36fe9782fbe45d960d3dcca0fce46026b7cffdc7c209ddb8b10b75aad097",
+     "sampling": {"general.sampling.top_k": 20, "general.sampling.top_p": 0.949999988079071, "general.sampling.temp": 0.6000000238418579},
+     "template": {"document": "Nanbeige/Nanbeige4.3-3B-GGUF@fe50591c889c:gguf.chat_template"},
+     "template_from": "header"
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2",
+    "kind": "makers",
+    "marks": [],
+    "exception": null,
+    "upstream": {
+     "repository": "Nanbeige/Nanbeige4.3-3B",
+     "revision": "1839e48bbb22c1991b1b7ff53122a26d981fc82d",
+     "found_by": "card",
+     "followed": [{"named": "Nanbeige/Nanbeige4.3-3B", "repository": "Nanbeige/Nanbeige4.3-3B"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S1",
+     "outcome": "maker_config",
+     "settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+     "effective": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {
+      "temperature": "maker_config",
+      "top_p": "maker_config",
+      "top_k": "maker_config",
+      "min_p": "off",
+      "repeat_penalty": "off",
+      "presence_penalty": "off",
+      "frequency_penalty": "off"
+     },
+     "source": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B/blob/1839e48bbb22c1991b1b7ff53122a26d981fc82d/generation_config.json",
+     "sources": {"maker_config": "valid", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R2",
+     "outcome": "switch",
+     "asked": "on",
+     "asked_as": "switch",
+     "level": null,
+     "worker_must_send": "enable_thinking",
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/Nanbeige/Nanbeige4.3-3B/blob/1839e48bbb22c1991b1b7ff53122a26d981fc82d/tokenizer_config.json",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "tokenizer_config.json", "outcome": "switch", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Nanbeige4.3-3B-Q8_0.gguf", "outcome": "switch", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
    "name": "listed_nemochonk_nano_95b_a7b_ud_q2_k_xl",
    "about": "nemochonk-nano-95b-a7b-ud-q2_k_xl, by the rule alone, as its documents were read: the template on the file's side is what Hugging Face shows for the repository, not the file's own header. Documents: the upstream's are stand-ins (licence other, or a NOTICE file), the file's side is a stand-in (licence other, or a NOTICE file there or in the upstream).",
    "covers": ["listed", "file_template_from", "S4", "R3", "step0_card"],
@@ -2963,6 +3125,146 @@
      ]
     },
     "notes": ["file_header:no_temperature"]
+   }
+  },
+  {
+   "name": "listed_nemochonk_nano_95b_a7b_ud_iq2_xxs",
+   "about": "nemochonk-nano-95b-a7b-ud-iq2_xxs, by the rule alone, as its documents were read: the template on the file's side is what Hugging Face shows for the repository, not the file's own header. Documents: the upstream's are stand-ins (licence other, or a NOTICE file), the file's side is a stand-in (licence other, or a NOTICE file there or in the upstream).",
+   "covers": ["listed", "file_template_from", "S3", "R3", "step0_card"],
+   "input": {
+    "lineage": [
+     {
+      "repository": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+      "base_model": ["mistralai/NemoChonk-Nano-95B-A7B-Preview"],
+      "tags": ["base_model:mistralai/NemoChonk-Nano-95B-A7B-Preview", "base_model:quantized:mistralai/NemoChonk-Nano-95B-A7B-Preview"]
+     },
+     {"repository": "mistralai/NemoChonk-Nano-95B-A7B-Preview", "base_model": null, "tags": []}
+    ],
+    "upstream": {"revision": "001e8a39c5a0559a4da5683056bcc5547f0a2a18", "generation_config": null, "templates": []},
+    "file": {
+     "repository": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+     "revision": "230bd63684ec5070de38c6feecec8ce2767de429",
+     "path": "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+     "sha256": "72a642e0b534291b6af359d08813d31d674d33cd0c5312ee035c0dc081b55839",
+     "sampling": {"general.sampling.temp": 1.0, "general.sampling.top_p": 1.0, "general.sampling.min_p": 0.004999999888241291},
+     "template": {"document": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF@230bd63684ec:gguf.chat_template"},
+     "template_from": "repository_copy"
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2.1",
+    "kind": "file",
+    "marks": ["file_settings", "template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+     "revision": "001e8a39c5a0559a4da5683056bcc5547f0a2a18",
+     "found_by": "card",
+     "followed": [{"named": "mistralai/NemoChonk-Nano-95B-A7B-Preview", "repository": "mistralai/NemoChonk-Nano-95B-A7B-Preview"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S3",
+     "outcome": "file_header",
+     "settings": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005},
+     "effective": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.005, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {"temperature": "file_header", "top_p": "file_header", "top_k": "off", "min_p": "file_header", "repeat_penalty": "off", "presence_penalty": "off", "frequency_penalty": "off"},
+     "source": "https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/blob/230bd63684ec5070de38c6feecec8ce2767de429/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+     "sources": {"maker_config": "none", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "no_maker_template",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "file_template",
+     "source": "https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/blob/230bd63684ec5070de38c6feecec8ce2767de429/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+     "file_template": "repository_copy",
+     "templates": [
+      {
+       "from": "file_template",
+       "path": "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+       "outcome": "declared_levels",
+       "levels": ["low", "high", "max"],
+       "levels_by": "list"
+      }
+     ]
+    },
+    "notes": []
+   }
+  },
+  {
+   "name": "listed_nemochonk_nano_95b_a7b_ud_iq2_xxs_if_its_header_says_the_same",
+   "about": "nemochonk-nano-95b-a7b-ud-iq2_xxs, by the rule alone, if the file's own header held the template that Hugging Face shows for its repository. The header of this file was read on 1 January 2027, and its template is the one in the header of the file of its model that was listed before it. Against the reviewed entry: upstream same, sampler same, level asked at differs, levels differs. Documents: the upstream's are stand-ins (licence other, or a NOTICE file), the file's side is a stand-in (licence other, or a NOTICE file there or in the upstream).",
+   "covers": ["listed_if_header", "S3", "R3", "step0_card"],
+   "input": {
+    "lineage": [
+     {
+      "repository": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+      "base_model": ["mistralai/NemoChonk-Nano-95B-A7B-Preview"],
+      "tags": ["base_model:mistralai/NemoChonk-Nano-95B-A7B-Preview", "base_model:quantized:mistralai/NemoChonk-Nano-95B-A7B-Preview"]
+     },
+     {"repository": "mistralai/NemoChonk-Nano-95B-A7B-Preview", "base_model": null, "tags": []}
+    ],
+    "upstream": {"revision": "001e8a39c5a0559a4da5683056bcc5547f0a2a18", "generation_config": null, "templates": []},
+    "file": {
+     "repository": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+     "revision": "230bd63684ec5070de38c6feecec8ce2767de429",
+     "path": "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+     "sha256": "72a642e0b534291b6af359d08813d31d674d33cd0c5312ee035c0dc081b55839",
+     "sampling": {"general.sampling.temp": 1.0, "general.sampling.top_p": 1.0, "general.sampling.min_p": 0.004999999888241291},
+     "template": {"document": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF@230bd63684ec:gguf.chat_template"},
+     "template_from": "header"
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2.1",
+    "kind": "file",
+    "marks": ["file_settings", "template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+     "revision": "001e8a39c5a0559a4da5683056bcc5547f0a2a18",
+     "found_by": "card",
+     "followed": [{"named": "mistralai/NemoChonk-Nano-95B-A7B-Preview", "repository": "mistralai/NemoChonk-Nano-95B-A7B-Preview"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S3",
+     "outcome": "file_header",
+     "settings": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005},
+     "effective": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.005, "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0},
+     "origins": {"temperature": "file_header", "top_p": "file_header", "top_k": "off", "min_p": "file_header", "repeat_penalty": "off", "presence_penalty": "off", "frequency_penalty": "off"},
+     "source": "https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/blob/230bd63684ec5070de38c6feecec8ce2767de429/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+     "sources": {"maker_config": "none", "file_header": "valid"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "no_maker_template",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "file_template",
+     "source": "https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/blob/230bd63684ec5070de38c6feecec8ce2767de429/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+     "file_template": "header",
+     "templates": [
+      {
+       "from": "file_template",
+       "path": "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+       "outcome": "declared_levels",
+       "levels": ["low", "high", "max"],
+       "levels_by": "list"
+      }
+     ]
+    },
+    "notes": []
    }
   },
   {
@@ -3414,6 +3716,152 @@
      "templates": [
       {"from": "maker_template", "path": "chat_template.jinja", "outcome": "switch", "levels": [], "levels_by": null},
       {"from": "file_template", "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M.gguf", "outcome": "switch", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": ["maker_config:no_temperature", "file_header:no_temperature"]
+   }
+  },
+  {
+   "name": "listed_cascade_3_30b_a3b_q8_0",
+   "about": "cascade-3-30b-a3b-q8_0, by the rule alone, as its documents were read: the template on the file's side is what Hugging Face shows for the repository, not the file's own header. Documents: the upstream's are stand-ins (licence other, or a NOTICE file), the file's side is a stand-in (licence other, or a NOTICE file there or in the upstream).",
+   "covers": ["listed", "file_template_from", "S4", "R3", "step0_card"],
+   "input": {
+    "lineage": [
+     {
+      "repository": "bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF",
+      "base_model": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+      "tags": ["base_model:nvidia/Nemotron-Labs-Cascade-3-30B-A3B", "base_model:quantized:nvidia/Nemotron-Labs-Cascade-3-30B-A3B"]
+     },
+     {
+      "repository": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+      "base_model": "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16",
+      "tags": ["base_model:nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16", "base_model:finetune:nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16"]
+     }
+    ],
+    "upstream": {
+     "revision": "382ac0c782af4bf77e1648df08cbfd219b99dcf1",
+     "generation_config": {"document": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B@382ac0c782af:generation_config.json"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B@382ac0c782af:chat_template.jinja"}}]
+    },
+    "file": {
+     "repository": "bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF",
+     "revision": "c7f1d2f6a84bee199e8f31f2d7ae92b308beb1f5",
+     "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf",
+     "sha256": "82900b52e767786fe6511b198df0c92202a45fbec642801479dcbc16b4f69537",
+     "sampling": {},
+     "template": {"document": "bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF@c7f1d2f6a84b:gguf.chat_template"},
+     "template_from": "repository_copy"
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2.1",
+    "kind": "default",
+    "marks": ["default_settings", "template_default_thinking"],
+    "exception": null,
+    "upstream": {
+     "repository": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+     "revision": "382ac0c782af4bf77e1648df08cbfd219b99dcf1",
+     "found_by": "card",
+     "followed": [{"named": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B", "repository": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S4",
+     "outcome": "default",
+     "settings": null,
+     "effective": null,
+     "origins": {},
+     "source": null,
+     "sources": {"maker_config": "absent", "file_header": "absent"}
+    },
+    "reasoning": {
+     "step": "R3",
+     "outcome": "file_template_not_read",
+     "asked": "template_default",
+     "asked_as": "template_default",
+     "level": null,
+     "worker_must_send": null,
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B/blob/382ac0c782af4bf77e1648df08cbfd219b99dcf1/chat_template.jinja",
+     "file_template": "repository_copy",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "switch", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf", "outcome": "switch", "levels": [], "levels_by": null}
+     ]
+    },
+    "notes": ["maker_config:no_temperature", "file_header:no_temperature"]
+   }
+  },
+  {
+   "name": "listed_cascade_3_30b_a3b_q8_0_if_its_header_says_the_same",
+   "about": "cascade-3-30b-a3b-q8_0, by the rule alone, if the file's own header held the template that Hugging Face shows for its repository. The header of this file was read on 1 January 2027, and its template is the one in the header of the file of its model that was listed before it. Against the reviewed entry: upstream same, sampler nothing found, level asked at same, levels same. Documents: the upstream's are stand-ins (licence other, or a NOTICE file), the file's side is a stand-in (licence other, or a NOTICE file there or in the upstream).",
+   "covers": ["listed_if_header", "S4", "R2", "step0_card"],
+   "input": {
+    "lineage": [
+     {
+      "repository": "bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF",
+      "base_model": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+      "tags": ["base_model:nvidia/Nemotron-Labs-Cascade-3-30B-A3B", "base_model:quantized:nvidia/Nemotron-Labs-Cascade-3-30B-A3B"]
+     },
+     {
+      "repository": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+      "base_model": "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16",
+      "tags": ["base_model:nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16", "base_model:finetune:nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16"]
+     }
+    ],
+    "upstream": {
+     "revision": "382ac0c782af4bf77e1648df08cbfd219b99dcf1",
+     "generation_config": {"document": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B@382ac0c782af:generation_config.json"},
+     "templates": [{"path": "chat_template.jinja", "text": {"document": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B@382ac0c782af:chat_template.jinja"}}]
+    },
+    "file": {
+     "repository": "bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF",
+     "revision": "c7f1d2f6a84bee199e8f31f2d7ae92b308beb1f5",
+     "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf",
+     "sha256": "82900b52e767786fe6511b198df0c92202a45fbec642801479dcbc16b4f69537",
+     "sampling": {},
+     "template": {"document": "bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF@c7f1d2f6a84b:gguf.chat_template"},
+     "template_from": "header"
+    }
+   },
+   "expected": {
+    "settings_rule": "v1",
+    "index": "capability-index-v0.2.1",
+    "kind": "default",
+    "marks": ["default_settings"],
+    "exception": null,
+    "upstream": {
+     "repository": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+     "revision": "382ac0c782af4bf77e1648df08cbfd219b99dcf1",
+     "found_by": "card",
+     "followed": [{"named": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B", "repository": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"}],
+     "maker_row": null
+    },
+    "sampler": {
+     "step": "S4",
+     "outcome": "default",
+     "settings": null,
+     "effective": null,
+     "origins": {},
+     "source": null,
+     "sources": {"maker_config": "absent", "file_header": "absent"}
+    },
+    "reasoning": {
+     "step": "R2",
+     "outcome": "switch",
+     "asked": "on",
+     "asked_as": "switch",
+     "level": null,
+     "worker_must_send": "enable_thinking",
+     "levels": [],
+     "from": "maker_template",
+     "source": "https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B/blob/382ac0c782af4bf77e1648df08cbfd219b99dcf1/chat_template.jinja",
+     "file_template": "header",
+     "templates": [
+      {"from": "maker_template", "path": "chat_template.jinja", "outcome": "switch", "levels": [], "levels_by": null},
+      {"from": "file_template", "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf", "outcome": "switch", "levels": [], "levels_by": null}
      ]
     },
     "notes": ["maker_config:no_temperature", "file_header:no_temperature"]
