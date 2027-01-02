@@ -465,7 +465,8 @@ class PinTests(unittest.TestCase):
                           for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence", "public_harness_documents",
                                                 "public_harness_card_sampling", "public_harness_kv_cache", "public_harness_livecodebench", "public_harness_mrcr", "public_harness_sandbox", "managed_vllm", "public_harness_vllm",
                                                 "public_harness_tau2", "public_harness_gpqa", "public_harness_automation", "public_harness_escalate", "public_harness_queue", "public_harness_scoring",
-                                                "split_model"})  # which files are one model. It imports nothing of Runner's and sees no question or answer
+                                                "split_model",  # which files are one model. It imports nothing of Runner's and sees no question or answer
+                                            "llama_cpp_sampler_defaults"})  # how a request names a pinned server's own sampler defaults. It reads their record, and sees no question or answer either
         # These two start and read a server. Their imports are relative, so those are counted here too.
         for name, allowed in (("managed_vllm", {"artifacts", "public_harness", "version_at_least", "runner_root", "verified_https_context"}),
                               ("public_harness_vllm", {"managed_vllm", "public_harness"})):

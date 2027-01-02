@@ -7,6 +7,24 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- **A capability index job can change one setting.** Experimental. Its `settings` hold exactly one change: `{"thinking": "off"}`, or `{"reply_limit": TOKENS}`, one number for every benchmark that the job asks, in a tier whose benchmarks all have the same limit. Such a job must
+  say how many questions are asked at once. A claim says in `options.settings` which reply limits each tier takes and which model files can be asked without thinking, so a Hub gives such a job only to a Runner
+  that takes it. The report names the change, and the maker's other sampler where thinking off brings one. A report that does not show the change for every benchmark is not sent, and a job does not continue a run with
+  another setting. A job without `settings` runs as before. By hand, `--reply-limit` now refuses a benchmark that is named twice, where the last one used to win.
+
+- **A capability index job can say how its model file is asked to think**, for a file that Runner does not list. Experimental. The job's `reasoning` has `asked` (`on`, or the highest level), `levels`, all that the maker
+  declares, and `source`, the page at a fixed commit that says so. It is how the reference run asks that file and no changed setting. Runner runs it as `--thinking-levels` and `--thinking-source` do by hand, goes on only in
+  a folder of a run with the same instruction, and sends no report that shows another. For a listed file its own entry decides, and a job that says anything else is refused. A claim says `job_reasoning`, and in
+  `job_reasoning_asks` the words that it takes. A Runner from before this refuses such a job. A job without `reasoning` runs as before.
+
+- **capability-index-v0.2.1, for model files where InferGrade could not establish the maker's sampler settings.** Experimental. It is v0.2 with one rule more: such a file is asked with the settings that its own header names
+  (`general.sampling.*`), and what the header does not name is switched off. Only a Hub job asks under it, and only a worker that fetches the models that jobs name offers it. Runner refuses a file that it lists, and one whose
+  header does not name exactly the settings that the job quotes. The report says in `setup.settings_rule` where each setting is from, with the mark `file_settings`. Such a run is never a reference run, is not pooled with a run of
+  v0.2 and is not compared with one. A file whose header names no usable settings is asked with the defaults of the pinned server, from a
+  reviewed record (`runtime/llama_cpp_sampler_defaults.json`). Its job has `sampler.defaults`, the step, the build and the digest of the record, in the place of `sampler.source`, and a claim says in `default_settings` which it
+  takes. So far only a Mac offers that: the record was held to no other server. Such a run has the mark `default_settings`. v0.2, its jobs and its runs
+  are as before. A run under v0.2.1 is the first that uses the settings rule's module, to read the header.
+
 - **Second files of three listed models for the capability index.** Nanbeige4.3 3B at Q8_0, Nemotron-Labs-Cascade-3 30B-A3B at Q8_0 and NemoChonk Nano 95B-A7B at UD-IQ2_XXS. Each comes from the repository and
   revision of the file that is listed already, and is asked with the same sampler and reasoning. Nothing changes for the 25 files listed before. Check fit before starting. Nanbeige's Q4_K_M was trained further for
   its quantization, so its two files differ in more than that.

@@ -100,7 +100,7 @@ def validate_job(job: Any) -> Dict[str, Any]:
         # The one job under reference_v1. It quotes the sampler with its source, a citation that neither side opens.
         # The model is that of a setup or one that the job names: `job_problem` holds it to exactly one of the two.
         _closed(job, "job", {"job_version": int, "type": str, "limits": dict, "index": str, "tier": str, "protocol": str, "sampler": dict},
-                {"setup": str, "model": dict, "batch": int, "slots": int, "index_sha256": str})
+                {"setup": str, "model": dict, "batch": int, "slots": int, "index_sha256": str, "settings": dict, "reasoning": dict})
         _closed(job["limits"], "limits", {"component_wall_seconds": int})
         problem = index_job.job_problem(job)
         if problem:
@@ -464,6 +464,8 @@ def asked_for(job: Any) -> str:
     what = [job["type"]]
     if job["type"] == index_job.JOB_TYPE:
         what += ([job["index"]] if job["index"] != index_job.definition.CURRENT else []) + ["tier %s" % index_job.tier_words(job)] + (["batch %d" % job["batch"]] if "batch" in job else [])
+        what += ["%s %s" % (name.replace("_", " "), value) for name, value in job.get("settings", {}).items()]
+        what += ["reasoning %s" % job["reasoning"]["asked"]] if "reasoning" in job else []
     else:
         what.append(job["panel"] if job["type"] == "public-benchmark" else job["workload"])
     model = job.get("model")

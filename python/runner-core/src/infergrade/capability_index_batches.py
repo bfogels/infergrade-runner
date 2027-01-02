@@ -289,9 +289,10 @@ def limits_path(identity: Mapping[str, Any]) -> Optional[List[Any]]:
 
 
 DEFINED = "definition"  # the index that the run was asked under, by the name and the digest that the run itself recorded. What a report was read with since says nothing of it
+FROM = "settings from"  # where the settings of a file without its maker's are from: the step, the origin of each, and the record of a server's defaults. None for every other run
 CACHE = "KV cache"  # its types change what is computed. By the server's log, so a folder without one does not record it, and then it is alike only with another that does not
 # What of a setup holds for a whole run, whichever benchmarks it asked, by the names of `setup_of`. The rest is a benchmark's own: its limit, context, tools and scoring version.
-RUN_WIDE = (DEFINED, "mode", "sampler", "sampling counts", "asked", "reasoning", "server build", CACHE)
+RUN_WIDE = (DEFINED, "mode", "sampler", FROM, "sampling counts", "asked", "reasoning", "server build", CACHE)
 
 
 def asked_by(setup: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -354,10 +355,10 @@ def same_run_setup(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
 def other_setup(mine: Mapping[str, Any], other: Mapping[str, Any]) -> List[str]:
     """What keeps a run of this model from being a batch of this setup, by what `same_run_setup` holds the two to, in words about the other run."""
     theirs = recorded_setup(other)
-    words = {DEFINED: "asked under %s" % (theirs[DEFINED]["index"] if theirs[DEFINED] else "an index that it does not record"), "mode": "another mode", "sampler": "another sampler", "sampling counts": "sampled in another way", "asked": theirs["asked"], "reasoning": level_words(level_of(other)), "server build": "another server",
+    words = {DEFINED: "asked under %s" % (theirs[DEFINED]["index"] if theirs[DEFINED] else "an index that it does not record"), "mode": "another mode", "sampler": "another sampler", FROM: "settings from another place", "sampling counts": "sampled in another way", "asked": theirs["asked"], "reasoning": level_words(level_of(other)), "server build": "another server",
              CACHE: "its KV cache is not recorded" if theirs.get(CACHE) is None else "another KV cache"}
     apart = run_wide_apart(recorded_setup(mine), theirs)
-    return [words[name] for name in (DEFINED, "reasoning", "sampler", "mode", "asked", "sampling counts", "server build", CACHE) if name in apart] + (["other reply limits"] if _limits_apart(mine, other) else [])
+    return [words[name] for name in (DEFINED, "reasoning", "sampler", FROM, "mode", "asked", "sampling counts", "server build", CACHE) if name in apart] + (["other reply limits"] if _limits_apart(mine, other) else [])
 
 
 def held_here(folders: Path, setup: Mapping[str, Any], tiers: Mapping[str, Mapping[str, str]], finished: Callable[[Path], Sequence[str]],
@@ -460,6 +461,13 @@ def server_in_doubt(identity: Mapping[str, Any], setup: Mapping[str, Any]) -> Op
     return None
 
 
+def settings_from(setup: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """Where a run's settings are from, by its own record (capability_index_file_settings). Two runs with the same numbers from two places, or from two records of a server's defaults, are
+    two setups. None for a run under any other index, which records nothing of it."""
+    held = setup.get("settings_rule")
+    return {name: held.get(name) for name in ("rule", "step", "origins", "defaults")} if held else None
+
+
 def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mapping[str, Any], sampling: Optional[str] = None) -> Dict[str, Any]:
     """What one benchmark's run was asked with, as far as it decides how a reply comes out: two runs are pooled only if all of it is the same.
 
@@ -484,6 +492,7 @@ def setup_of(identity: Mapping[str, Any], setup: Mapping[str, Any], spec: Mappin
     return {"model file": split_model.identity_of(identity.get("model")) or split_model.identity_of(model),
             "mode": identity.get("protocol") or setup.get("protocol"),
             "sampler": ((identity.get("sampler") or model.get("sampler") or {}).get("settings")),
+            FROM: settings_from(setup),
             "request settings": generation or None,
             "sampling counts": sampling,
             "reply limits": limits_path(identity),

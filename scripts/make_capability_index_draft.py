@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Make the definition of index v0.2, and the two drafts before it, from the definition of candidate.16.
+"""Make the definitions of index v0.2 and v0.2.1, and the two drafts before them, from the definition of candidate.16.
 
   python3 scripts/make_capability_index_draft.py --v0.2          # writes runtime/capability_index/capability-index-v0.2.json
+  python3 scripts/make_capability_index_draft.py --v0.2.1        # writes capability-index-v0.2.1.json, from v0.2's own file
   python3 scripts/make_capability_index_draft.py                 # writes capability-index-v0.1.json
   python3 scripts/make_capability_index_draft.py --stable-ids    # writes capability-index-v0.1-stable-ids.json
   python3 scripts/make_capability_index_draft.py --check         # exit 1 if the file is not what this script writes
@@ -11,11 +12,15 @@ gives each the name that a person reads, and types after --tier-name: Standard a
 
 v0.2 is the second draft with one reply limit for both tiers, every question asked once. It is frozen: its name never points to another file.
 capability-index-v0.2.json.sha256 beside it holds its digest, and a test holds the file to it. This script stays as the record of how
-the file was made. A change, also one of a harness lock or a scoring version, is a new name (v0.2.1) with a file of its own.
+the file was made. A change, also one of a harness lock or a scoring version, is a new name with a file of its own.
+
+v0.2.1 is v0.2 for the model files where InferGrade could not establish the maker's sampler settings. It says with which settings those are
+asked (`settings_without_a_maker`), and is v0.2 in everything else (`without_a_maker` has every place where it is not).
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -205,6 +210,31 @@ def frozen(d):
         'Every counted benchmark: the first two or three batches of the four that Standard asks, and tau2 retail, 36 conversations at 8,192 tokens a reply. It covers tool use, which Standard does not, so the two indexes are of '
         'different things and are not compared as one number.')
     return d
+
+
+def without_a_maker(d, sha256):
+    """v0.2.1 from v0.2, whose file has this digest. Five places differ: the two names, what it goes back to, what it answers, and the one added rule."""
+    d = dict(d, index="capability-index-v0.2.1", name="Capability index v0.2.1",
+             what_it_answers="How capable is this model file on the kinds of work people use local models for, run with the settings that the file itself names, or with the defaults of the llama-server build that Runner pins where it names no usable ones? "
+                             "For files where InferGrade could not establish the maker's settings from the available records.")
+    added = {
+        "succeeds": {"based_on": {"index": "capability-index-v0.2", "sha256": sha256}},
+        "protocol": {"settings_without_a_maker": {
+            "rule": "v1",
+            "what": "For a model file where InferGrade could not establish the maker's sampler settings from the available records. Which files those are is what the settings rule says (schemas/settings_rule/v1, its steps S3 and S4). "
+                    "A file whose maker's settings are established is not asked under this index: it is asked under capability-index-v0.2.",
+            "steps": {
+                "S3": {"outcome": "file_header", "mark": "file_settings",
+                       "what": "The file's own header names usable settings (general.sampling.*, with a temperature), and nobody has established that its publisher is the model's maker. "
+                               "The model is asked with those settings. A setting that the header does not name is switched off."},
+                "S4": {"outcome": "default", "mark": "default_settings",
+                       "what": "InferGrade could not establish the maker's settings, and the file's header names no usable settings: a header that names some and no temperature names none that are used. "
+                               "The model is asked with the defaults of the llama-server build that Runner pins. They are taken from a reviewed record of that very build's defaults. Without such a record no file is asked this way."}},
+            "sent": "Every setting is sent with each request, also one that is switched off and one that is the server's default. So a later change of a server's defaults changes no run.",
+            "recorded": "The setup of a run records the step, and for each setting where it came from: file_header, default, or off. With a server's defaults it also records the build and the digest of their record.",
+            "never_a_reference": "Such a run carries the mark of its step and is never a reference result. It is never pooled with a run of capability-index-v0.2, and never compared with one as the same measurement. "
+                                 "The name of the protocol, reference_v1, is that of the mode in which questions are asked, and says nothing else."}}}
+    return {name: value for key, one in d.items() for name, value in ((key, one), *added.get(key, {}).items())}
 
 
 def build(d, harness, stable_ids=False):
@@ -406,11 +436,15 @@ def main(argv=None) -> int:
     parser.add_argument("--harnesses", type=Path, default=ROOT / "runtime/public_harness/harnesses.json", help="the harness locks")
     parser.add_argument("--stable-ids", action="store_true", help="make the draft whose tiers keep candidate.16's ids and carry new names")
     parser.add_argument("--v0.2", dest="v02", action="store_true", help="make v0.2, which is frozen: for --check and --output")
+    parser.add_argument("--v0.2.1", dest="v021", action="store_true", help="make v0.2.1, which is v0.2 for files without their maker's settings: for --check and --output")
     parser.add_argument("--output", type=Path, help="the file to write, or to check. Default: the draft's own file")
     parser.add_argument("--check", action="store_true", help="write nothing, and exit 1 if the file differs")
     args = parser.parse_args(argv)
-    args.output = args.output or DEFINITIONS / ("capability-index-v0.%s.json" % ("2" if args.v02 else "1-stable-ids" if args.stable_ids else "1"))
-    if args.v02:  # from the draft as its file is, so that a later change of a harness lock makes no other file under this name
+    args.output = args.output or DEFINITIONS / ("capability-index-v0.%s.json" % ("2.1" if args.v021 else "2" if args.v02 else "1-stable-ids" if args.stable_ids else "1"))
+    if args.v021:
+        before = (DEFINITIONS / "capability-index-v0.2.json").read_bytes()
+        found = without_a_maker(json.loads(before), hashlib.sha256(before).hexdigest())
+    elif args.v02:  # from the draft as its file is, so that a later change of a harness lock makes no other file under this name
         found = frozen(json.loads((DEFINITIONS / "capability-index-v0.1-stable-ids.json").read_text(encoding="utf-8")))
     else:
         found = build(json.loads(args.source.read_text(encoding="utf-8")), json.loads(args.harnesses.read_text(encoding="utf-8"))["harnesses"], args.stable_ids)

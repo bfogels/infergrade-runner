@@ -80,6 +80,65 @@ def read_gguf_architecture(path: str) -> Optional[str]:
         return None
 
 
+SAMPLING_PREFIX = "general.sampling."
+_MOST_KEYS, _MOST_KEY_BYTES, _MOST_ITEMS = 10000, 1024, 4000000
+_SAMPLING_FORMATS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
+
+
+def read_gguf_sampling(path: str) -> Optional[dict]:
+    """The `general.sampling.*` keys of a GGUF file's header with their values as the file holds them, or None where it has none.
+
+    Every key is read, since a setting can stand anywhere among them. Raises ValueError or OSError for a header that cannot be read to its end: such a file never
+    counts as one that names no settings. A value that is no number is given as a text, which is no setting either."""
+    size = os.path.getsize(path)
+    found = {}
+    with open(path, "rb") as handle:
+        def skip(length: int) -> None:
+            if handle.tell() + length > size:
+                raise ValueError("Unexpected end of GGUF metadata.")
+            handle.seek(length, os.SEEK_CUR)
+
+        def number(kind: int) -> Any:
+            layout = _SAMPLING_FORMATS[kind]
+            return struct.unpack(layout, _read_exact(handle, struct.calcsize(layout)))[0]
+
+        if _read_exact(handle, 4) != b"GGUF" or _read_u32(handle) not in (2, 3):
+            raise ValueError("Not a GGUF file of a known version.")
+        _read_u64(handle)
+        count, seen = _read_u64(handle), set()
+        if count > _MOST_KEYS:
+            raise ValueError("GGUF metadata has too many keys.")
+        for _ in range(count):
+            length = _read_u64(handle)
+            if length > _MOST_KEY_BYTES:
+                raise ValueError("A GGUF metadata key is unexpectedly long.")
+            raw = _read_exact(handle, length)
+            if raw in seen:
+                raise ValueError("A GGUF metadata key stands twice.")
+            seen.add(raw)
+            key, kind, value = raw.decode("utf-8", errors="replace"), _read_u32(handle), None
+            if kind == 8:
+                skip(_read_u64(handle))
+                value = "a text"
+            elif kind == 9:
+                item, items = _read_u32(handle), _read_u64(handle)
+                if items > _MOST_ITEMS or item != 8 and item not in _SAMPLING_FORMATS:
+                    raise ValueError("A GGUF metadata array is unexpectedly large or of an unknown kind.")
+                if item == 8:
+                    for _item in range(items):
+                        skip(_read_u64(handle))
+                else:
+                    skip(struct.calcsize(_SAMPLING_FORMATS[item]) * items)
+                value = "a list"
+            elif kind in _SAMPLING_FORMATS:
+                value = number(kind)
+            else:
+                raise ValueError("Unsupported GGUF metadata value type: %s" % kind)
+            if key.startswith(SAMPLING_PREFIX):
+                found[key] = value
+    return found or None
+
+
 def infer_llama_cpp_architecture(request: Any) -> Optional[str]:
     hints = dict(getattr(request, "ontology_hints", {}) or {})
     explicit = (

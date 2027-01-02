@@ -388,6 +388,10 @@ def command(args: argparse.Namespace, index: Any) -> int:
     found = diff(old, new)
     print(diff_text(found), end="")
     if folder:
+        asked = definition.of_folders([folder])
+        under = definition.load(asked) if asked and (definition.FOLDER / (asked + ".json")).is_file() else {}
+        if definition.without_a_maker(under) != definition.without_a_maker(new):  # the same questions, asked with settings that are not the maker's
+            raise index.IndexError_("a run under %s is worth nothing under %s: only the one of the two asks model files with settings that are not their makers'" % (asked or "an index that it does not record", new["index"]))
         with index.working_by(new):  # the one that the differences above were read from
             found["run"] = worth(index, folder, tier)
         print("\n" + worth_text(found["run"], new["index"]), end="")

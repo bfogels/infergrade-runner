@@ -83,11 +83,22 @@ describe` prints it. A published definition is never edited. A change is a new f
 definition and that file's digest.
 
 **Every version is kept in** `runtime/capability_index/index_history.json`: 0.1, the original benchmarks, which can still be
-run, then 0.2. Scores of the two are not comparable. The candidates and drafts on the way to 0.2 are listed there as development versions. A new definition needs an entry in it.
+run, then 0.2, and 0.2.1 beside it. Scores of 0.1 and 0.2 are not comparable. The candidates and drafts on the way to 0.2 are listed there as development versions. A new definition needs an entry in it.
 
 **Runs of an earlier definition** keep their own index and are never pooled with new ones. `migrate <run>` says what differs. v0.2 is the index.
 The last definition before it can still be asked by hand, with `--index capability-index-v1.0-candidate.16 --tier quick`, and is no
 longer taken as a Hub job.
+
+**v0.2.1 is for model files where InferGrade could not establish the maker's settings** from the available records. It asks the questions of v0.2 and differs from it in one rule:
+the model is asked with the sampler that the file's own header names (`general.sampling.*`), and what the header does not
+name is switched off. Only a Hub job asks it, because the Hub looks for the makers' settings. A model file in JSON cannot ask it either, also not one that a job wrote. Runner
+refuses a file that it lists, and one whose header does not name exactly the settings that the job quotes. The report says under
+`settings_rule` where each setting is from, with the mark `file_settings`. Such a run is never a reference run, and is never
+pooled or compared with a run of v0.2. A file whose header names no usable settings is asked with the defaults
+of the pinned llama-server build, all seven sent with each request. They are on record in `runtime/llama_cpp_sampler_defaults.json`, read from
+that build's source and held to its running server. The job names the build and the digest of its record, and the report repeats both, with the
+mark `default_settings`. Another build or record is refused, also where the numbers are the same. So far the record was held to the Metal
+server alone: a worker on CUDA or on a processor does not offer these defaults.
 
 ## How a model is asked
 
