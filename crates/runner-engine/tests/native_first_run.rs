@@ -164,7 +164,7 @@ fn native_first_run_builds_hub_bundle_payload_with_experimental_evidence() {
         status: "completed".to_string(),
         evidence_kind: "native_first_run".to_string(),
         uploaded: false,
-        model_path: "/models/Qwen2.5-Coder-14B-Q4_K_M.gguf".to_string(),
+        model_path: "/Users/TestAccount99/Zeta Team/Qwen2.5-Coder-14B-Q4_K_M.gguf".to_string(),
         runtime_id: "llama.cpp-auto".to_string(),
         runtime_hint: Some("auto".to_string()),
         metrics: NativeFirstRunMetrics {
@@ -174,8 +174,8 @@ fn native_first_run_builds_hub_bundle_payload_with_experimental_evidence() {
             generated_tokens: 32,
             peak_memory_bytes: Some(2_147_483_648),
         },
-        stdout_preview: "hello".to_string(),
-        stderr_preview: String::new(),
+        stdout_preview: "hello from /Users/TestAccount99".to_string(),
+        stderr_preview: "loading /Users/TestAccount99/Zeta Team/model".to_string(),
     };
 
     let payload = native_first_run_bundle_payload(
@@ -231,9 +231,19 @@ fn native_first_run_builds_hub_bundle_payload_with_experimental_evidence() {
         "infergrade_native_first_run"
     );
     let rendered = serde_json::to_string(&payload).expect("payload JSON");
-    assert!(!rendered.contains("/tmp/model.gguf"));
-    assert!(!rendered.to_ascii_lowercase().contains("runner_token"));
-    assert!(!rendered.to_ascii_lowercase().contains("access_token"));
+    assert_eq!(
+        record["configuration"]["model_base"],
+        "Qwen2.5-Coder-14B-Q4_K_M"
+    );
+    // Of the model's path only the file's name is sent. Ids are made from names, in small letters and without spaces.
+    let letters: String = rendered
+        .to_lowercase()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    for private in ["testaccount99", "zetateam", "runnertoken", "accesstoken"] {
+        assert!(!letters.contains(private), "{private}");
+    }
 }
 
 #[test]
