@@ -401,16 +401,24 @@ class QueueTests(unittest.TestCase):
 
     def test_in_a_queue_too_every_saved_answer_has_its_prompt_counted_when_it_stops_and_when_it_is_continued(self):
         quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
-        request = {**self.request(delay=0.3, thinks=True, counts=[5, 6]), "protocol": "reference_v1", "sampler": quoted}
+        # The last question of the first benchmark is not answered before the run is stopped, however long anything takes: so that benchmark is stopped with
+        # some of its answers and not all. The stop comes once it has saved one and the second benchmark, whose first question is the ninth, is asked too.
+        gate = self.work / "stopped"
+        request = {**self.request(delay=0.3, thinks=True, counts=[5, 6], holds=[["question 7.", str(gate)]]), "protocol": "reference_v1", "sampler": quoted}
+
+        def saved():
+            return sum(len(lane._jsonl(path)) for path in (self.work / "runs" / FIRST / "private/harness").rglob("*_default.jsonl") if "predictions" in path.parts)
 
         def after_some():
-            while not (self.work / "model.gguf.requests").is_file() or len(self.sent()) < 9:
+            while not (self.work / "model.gguf.requests").is_file() or len(self.sent()) < 9 or not saved():
                 time.sleep(0.01)
             lane.os.kill(lane.os.getpid(), signal.SIGTERM)
         stop = threading.Thread(target=after_some, daemon=True)
         stop.start()
         stopped = {name: report for name, report in self.ask(request).items() if isinstance(report, dict)}
         stop.join()
+        gate.touch()
+        self.assertEqual(sum("output_tokens" in item for item in stopped[FIRST]["items"]) in range(1, 8), True, stopped[FIRST]["attempts"])
         again = self.ask(request, panels=[name for name in (FIRST, SECOND, THIRD) if (stopped.get(name) or {}).get("state") != "complete"])
         partial = 0
         for report in [*stopped.values(), *again.values()]:
